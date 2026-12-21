@@ -1,3 +1,20 @@
+export async function post(path, body) {
+  const isForm = body instanceof FormData;
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    headers: isForm ? {} : { "Content-Type": "application/json" },
+    body: isForm ? body : JSON.stringify(body),
+  });
+  if (response.status === 204) return;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(result.error || "Не удалось связаться с Plane.");
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
 async function accountRequest(path = "", options) {
   const response = await fetch("/api/accounts" + path, options);
   if (!response.ok) {

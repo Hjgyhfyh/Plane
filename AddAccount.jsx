@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FileKey, FolderOpen, Send } from "lucide-react";
+import { Send } from "lucide-react";
 import { PhoneFlag } from "./PhoneFlag.jsx";
+import { BackupImport } from "./BackupImport.jsx";
+import { post } from "./profiles.js";
 
 const methods = [
   { id: "phone", label: "По коду" },
-  { id: "session", label: ".session" },
-  { id: "tdata", label: "tdata" },
+  { id: "backups", label: "Файлы и папки" },
 ];
 const deliveryText = {
   app: "Введите код из сообщения от Telegram.",
@@ -16,35 +17,13 @@ const deliveryText = {
   sms_phrase: "Введите фразу из SMS.",
   fragment: "Введите код, полученный в Fragment.",
 };
-const desktopFile = /^(key_data|[a-f0-9]{16})[s01]$/i;
-
-async function post(path, body) {
-  const isForm = body instanceof FormData;
-  const response = await fetch("/api/" + path, {
-    method: "POST",
-    headers: isForm ? {} : { "Content-Type": "application/json" },
-    body: isForm ? body : JSON.stringify(body),
-  });
-  if (response.status === 204) return;
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(result.error || "Не удалось связаться с Plane.");
-    error.status = response.status;
-    throw error;
-  }
-  return result;
-}
-
-export function AddAccount({ configured, busy, setBusy, onAdded }) {
-  const [method, setMethod] = useState("phone");
+export function AddAccount({ initialFiles, busy, setBusy, onAdded }) {
+  const [method, setMethod] = useState(initialFiles ? "backups" : "phone");
   const [phone, setPhone] = useState("");
   const [flow, setFlow] = useState(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const [folder, setFolder] = useState("");
-  const [sessionFile, setSessionFile] = useState(null);
-  const [passcode, setPasscode] = useState("");
-  const [result, setResult] = useState(null);
+  const dropped = useRef(initialFiles);
   const flowId = useRef(null);
   const submitting = useRef(false);
   const verification = useRef();
@@ -65,33 +44,14 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
 
   async function submit(event) {
     event.preventDefault();
-    if (!configured || submitting.current) return;
+    if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      let response = result;
-      if (!response && method === "session") {
-        if (!sessionFile) throw new Error("Выберите файл .session.");
-        const body = new FormData();
-        body.set("session", sessionFile);
-        response = await post("import/session", body);
-      } else if (!response && method === "tdata") {
-        const files = Array.from(event.currentTarget.elements.folder.files).filter((file) => {
-          return file.webkitRelativePath.split("/").length === 2 && desktopFile.test(file.name);
-        });
-        if (!files.some((file) => /^key_data[s01]$/i.test(file.name))) {
-          throw new Error("Выберите папку tdata с файлом key_datas.");
-        }
-        const body = new FormData();
-        body.set("passcode", passcode);
-        files.forEach((file) => body.append("files", file));
-        response = await post("import/tdata", body);
-      } else if (!response) {
-        response = flow
-          ? await post("phone/verify", { id: flow.id, value })
-          : await post("phone/start", { phone: phone.replace(/[\s()-]/g, "") });
-      }
+      const response = flow
+        ? await post("phone/verify", { id: flow.id, value })
+        : await post("phone/start", { phone: phone.replace(/[\s()-]/g, "") });
 
       if (response.stage) {
         flowId.current = response.id;
@@ -99,8 +59,7 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
         setValue("");
       } else {
         flowId.current = null;
-        setResult(response);
-        await onAdded(response);
+        onAdded(response);
       }
     } catch (failure) {
       if (failure.status === 410) resetFlow();
@@ -112,20 +71,18 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
   }
 
   const password = flow?.stage === "password";
-  const action = result ? "Сохранить профиль" : method !== "phone" ? "Добавить" : flow ? "Подтвердить" : "Получить код";
+  const action = flow ? "Подтвердить" : "Получить код";
   return (
     <>
       <h2 id="account-dialog-title">Добавить аккаунт</h2>
       <div className="methods" role="group" aria-label="Способ добавления">
         {methods.map(({ id, label }) => (
-          <button key={id} type="button" aria-pressed={method === id} disabled={busy || Boolean(result)}
+          <button key={id} type="button" aria-pressed={method === id} disabled={busy}
             onClick={() => {
               if (method === id) return;
               resetFlow();
               setMethod(id);
-              setSessionFile(null);
-              setFolder("");
-              setPasscode("");
+              dropped.current = null;
               setError("");
             }}
           >
@@ -133,43 +90,12 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
           </button>
         ))}
       </div>
-      {!configured && (
-        <p className="account-help">
-          Укажите TELEGRAM_API_ID и TELEGRAM_API_HASH в файле .env и перезапустите Plane.
-        </p>
-      )}
+      {method === "backups" ? (
+        <BackupImport initialFiles={dropped.current} busy={busy} setBusy={setBusy} onAdded={onAdded} />
+      ) : (
       <form className="account-form" onSubmit={submit} aria-busy={busy}>
-        <fieldset disabled={busy || Boolean(result)}>
-          {method === "session" && (
-            <label className="account-field">
-              <span>Файл Telethon или Pyrogram</span>
-              <span className="file-picker">
-                <FileKey size={18} />
-                <span>{sessionFile?.name || "Выбрать файл .session"}</span>
-                <input type="file" accept=".session" required
-                  onChange={(event) => setSessionFile(event.target.files[0] || null)} />
-              </span>
-            </label>
-          )}
-          {method === "tdata" && (
-            <>
-              <label className="account-field">
-                <span>Папка Telegram Desktop</span>
-                <span className="file-picker">
-                  <FolderOpen size={18} />
-                  <span>{folder || "Выбрать папку tdata"}</span>
-                  <input type="file" name="folder" webkitdirectory="" required
-                    onChange={(event) => setFolder(event.target.files[0]?.webkitRelativePath.split("/")[0] || "")} />
-                </span>
-              </label>
-              <label className="account-field">
-                <span>Локальный код-пароль, если задан</span>
-                <input type="password" autoComplete="off" maxLength={256} value={passcode}
-                  onChange={(event) => setPasscode(event.target.value)} />
-              </label>
-            </>
-          )}
-          {method === "phone" && !flow && (
+        <fieldset disabled={busy}>
+          {!flow && (
             <label className="account-field">
               <span>Номер телефона</span>
               <span className="phone-field">
@@ -179,7 +105,7 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
               </span>
             </label>
           )}
-          {method === "phone" && flow && (
+          {flow && (
             <label className="account-field">
               <span>{password ? "Пароль двухэтапной проверки" : "Код подтверждения"}</span>
               {!password && <span className="account-help">{deliveryText[flow.delivery] || "Введите код, полученный от Telegram."}</span>}
@@ -192,11 +118,11 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
           )}
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="primary" type="submit" disabled={!configured || busy}>
-          {method === "phone" && !busy && <Send />}
+        <button className="primary" type="submit" disabled={busy}>
+          {!busy && <Send />}
           {busy ? "Подождите…" : action}
         </button>
-        {flow && !result && (
+        {flow && (
           <button className="change-phone" type="button" disabled={busy} onClick={() => {
             setError("");
             resetFlow();
@@ -205,6 +131,7 @@ export function AddAccount({ configured, busy, setBusy, onAdded }) {
           </button>
         )}
       </form>
+      )}
     </>
   );
 }

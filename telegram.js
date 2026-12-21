@@ -6,6 +6,7 @@ import { convertFromTdata, DC_MAPPING_PROD, Tdata } from "@mtcute/convert";
 import { ChatPhoto, MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
 import { Long } from "@mtcute/core";
 import { desktopBackup, openBackups, telethonBackup } from "./backups.js";
+import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -15,7 +16,7 @@ class RequestError extends Error {
 }
 
 function telegramError(error) {
-  if (error instanceof RequestError) return error;
+  if (error instanceof RequestError || error instanceof BackupInputError) return error;
   const code = error?.text || error?.message || "";
   if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
     return new RequestError(504, "Сервер Plane не дождался ответа от Telegram. Проверьте подключение и повторите попытку.");
@@ -24,7 +25,7 @@ function telegramError(error) {
   if (/FLOOD|PHONE_NUMBER_BANNED/.test(code))
     return new RequestError(429, "Telegram ограничил вход. Повторите попытку позже.");
   if (/API_ID_INVALID|API_HASH_INVALID/.test(code))
-    return new RequestError(503, "Проверьте TELEGRAM_API_ID и TELEGRAM_API_HASH в .env.");
+    return new RequestError(503, "Проверьте API ID и API Hash в настройках Plane.");
   if (/PHONE_CODE_INVALID|PHONE_CODE_EMPTY|EMAIL_VERIFY_EXPIRED|EMAIL_CODE_INVALID/.test(code))
     return new RequestError(400, "Проверьте код и попробуйте ещё раз.");
   if (/PASSWORD_HASH_INVALID/.test(code))
@@ -98,6 +99,27 @@ async function openTdata(files, passcode) {
   }
 }
 
+async function desktopSessions(files, passcode) {
+  const tdata = await openTdata(files, passcode);
+  const indices = [...new Set(tdata.keyData.order)];
+  if (!indices.length || indices.length > 10 || indices.some((id) => !Number.isInteger(id) || id < 0 || id >= 10)) {
+    throw new RequestError(400, "В папке tdata нет корректного списка аккаунтов.");
+  }
+  return indices.map((index) => async () => {
+    try {
+      const session = await convertFromTdata(tdata, index);
+      if (!session.primaryDcs) throw new Error();
+      return session;
+    } catch {
+      throw new RequestError(400, "Проверьте, что в папке tdata есть файлы всех сессий.");
+    }
+  });
+}
+
+function validCredentials({ apiId, apiHash }) {
+  return Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash);
+}
+
 async function getProfile(client) {
   const profileClient = client.withParams({
     timeout: 15_000,
@@ -135,12 +157,11 @@ async function getProfile(client) {
   };
 }
 
-export function telegramRoutes(credentials) {
+export function telegramRoutes(environmentCredentials) {
   const api = Router();
   const backups = openBackups();
   const proxyUrl = process.env.PLANE_TELEGRAM_PROXY;
-  const configured = Number.isInteger(credentials.apiId) && credentials.apiId > 0 &&
-    credentials.apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(credentials.apiHash);
+  let credentials = backups.credentials() ?? environmentCredentials;
   const flows = new Map();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
@@ -160,9 +181,20 @@ export function telegramRoutes(credentials) {
   const destroy = (client) => client.destroy().catch(() => {});
 
   api.get("/config", (_, res) => res.json({
-    configured,
+    configured: validCredentials(credentials),
     version: process.env.PLANE_VERSION || null,
   }));
+  api.post("/config", json({ limit: "4kb" }), (req, res) => {
+    const id = typeof req.body?.apiId === "string" ? req.body.apiId.trim() : "";
+    const hash = typeof req.body?.apiHash === "string" ? req.body.apiHash.trim().toLowerCase() : "";
+    const next = { apiId: /^\d+$/.test(id) ? Number(id) : NaN, apiHash: hash };
+    if (!validCredentials(next)) {
+      throw new RequestError(400, "Введите числовой API ID и API Hash из 32 шестнадцатеричных символов.");
+    }
+    backups.saveCredentials(next.apiId, next.apiHash);
+    credentials = next;
+    res.json({ configured: true });
+  });
   api.get("/accounts", (_, res) => res.json(backups.list()));
   api.delete("/accounts/:id", (req, res) => {
     backups.remove(req.params.id);
@@ -180,8 +212,8 @@ export function telegramRoutes(credentials) {
     res.attachment(`plane-${id}.${desktop ? "tdata.zip" : "session"}`).send(bytes);
   });
   api.use((_, res, next) => {
-    if (!configured) {
-      return res.status(503).json({ error: "Укажите TELEGRAM_API_ID и TELEGRAM_API_HASH в .env." });
+    if (!validCredentials(credentials)) {
+      return res.status(503).json({ error: "Добавьте API ID и API Hash в настройках Plane." });
     }
     next();
   }, json({ limit: "4kb" }));
@@ -241,21 +273,8 @@ export function telegramRoutes(credentials) {
   api.post("/import/tdata", limitImports, upload(32, 128 * 1024, 1).array("files", 32), async (req, res) => {
     const passcode = req.body?.passcode || "";
     if (typeof passcode !== "string") throw new RequestError(400, "Проверьте локальный код-пароль.");
-    const tdata = await openTdata(req.files || [], passcode);
-    const indices = [...new Set(tdata.keyData.order)];
-    if (!indices.length || indices.length > 10 || indices.some((id) => !Number.isInteger(id) || id < 0 || id >= 10)) {
-      throw new RequestError(400, "В папке tdata нет корректного списка аккаунтов.");
-    }
-    const results = await Promise.allSettled(indices.map(async (index) => {
-      let session;
-      try {
-        session = await convertFromTdata(tdata, index);
-        if (!session.primaryDcs) throw new Error();
-      } catch {
-        throw new RequestError(400, "Проверьте, что в папке tdata есть файлы всех сессий.");
-      }
-      return importProfile(session);
-    }));
+    const jobs = await desktopSessions(req.files || [], passcode);
+    const results = await Promise.allSettled(jobs.map(async (read) => importProfile(await read())));
     const profiles = new Map(results.flatMap((result) =>
       result.status === "fulfilled" ? [[result.value.id, result.value]] : [],
     ));
@@ -264,6 +283,40 @@ export function telegramRoutes(credentials) {
       profiles: [...profiles.values()],
       skipped: results.filter((result) => result.status === "rejected").length,
     });
+  });
+
+  api.post("/import/backups", limitImports, uploadBackups, async (req, res) => {
+    const passcode = req.body?.passcode ?? "";
+    if (typeof passcode !== "string" || passcode.length > 256) {
+      throw new RequestError(400, "Проверьте локальный код-пароль tdata.");
+    }
+    const { sources, issues } = await collectBackupSources(req.files || []);
+    const jobs = [];
+    for (const source of sources) {
+      if (source.type === "session") {
+        jobs.push(async () => readSession(source.file));
+      } else {
+        try {
+          jobs.push(...await desktopSessions(source.files, passcode));
+        } catch (error) {
+          issues.push(telegramError(error).message);
+        }
+      }
+    }
+    if (jobs.length > 100) {
+      throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
+    }
+
+    const profiles = new Map();
+    for (let offset = 0; offset < jobs.length && !res.destroyed; offset += 3) {
+      const results = await Promise.allSettled(jobs.slice(offset, offset + 3).map(async (read) => importProfile(await read())));
+      for (const result of results) {
+        if (result.status === "fulfilled") profiles.set(result.value.id, result.value);
+        else issues.push(telegramError(result.reason).message);
+      }
+    }
+    if (!profiles.size) throw new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
+    res.json({ profiles: [...profiles.values()], skipped: issues.length, issues: [...new Set(issues)].slice(0, 3) });
   });
 
   async function closeFlow(id) {

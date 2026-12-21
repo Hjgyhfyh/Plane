@@ -12,13 +12,25 @@ export function openBackups() {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new Database(join(directory, "accounts.sqlite"));
   db.pragma("secure_delete = ON");
-  db.exec(`CREATE TABLE IF NOT EXISTS accounts (
-    id TEXT PRIMARY KEY, profile TEXT NOT NULL, session TEXT NOT NULL, updated INTEGER NOT NULL
-  )`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY, profile TEXT NOT NULL, session TEXT NOT NULL, updated INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS telegram_credentials (
+      id INTEGER PRIMARY KEY CHECK (id = 1), apiId INTEGER NOT NULL, apiHash TEXT NOT NULL
+    );
+  `);
   const upsert = db.prepare(`INSERT INTO accounts VALUES (?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET profile = excluded.profile,
     session = excluded.session, updated = excluded.updated`);
   return {
+    credentials() {
+      return db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1").get();
+    },
+    saveCredentials(apiId, apiHash) {
+      db.prepare(`INSERT INTO telegram_credentials VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET apiId = excluded.apiId, apiHash = excluded.apiHash`).run(apiId, apiHash);
+    },
     save(profile, session) {
       upsert.run(profile.id, JSON.stringify(profile), session, Date.now());
     },
