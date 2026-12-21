@@ -1,4 +1,4 @@
-import { fork, spawn } from "node:child_process";
+import { execFile, fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { constants, createWriteStream } from "node:fs";
@@ -8,11 +8,12 @@ import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { parseEnv } from "node:util";
+import { parseEnv, promisify } from "node:util";
 
 const repository = "Hjgyhfyh/Plane";
 const branch = "main";
 const versionPattern = /^[a-f0-9]{40}$/;
+const installedVersionPattern = /^(?:[a-f0-9]{40}|local-[a-f0-9]{64})$/;
 const updateInterval = 120_000;
 const source = dirname(fileURLToPath(import.meta.url));
 const data = resolve(process.env.LOCALAPPDATA || join(process.env.USERPROFILE, "AppData", "Local"), "Plane");
@@ -33,6 +34,10 @@ let server;
 let address = "";
 let port;
 let current;
+
+class GitHubError extends Error {}
+
+const exec = promisify(execFile);
 
 async function optionalText(path) {
   try {
@@ -63,15 +68,60 @@ async function prepareSettings() {
   return configured;
 }
 
+async function requestGitHub(url, { file, timeout }) {
+  const accept = file ? "application/zip" : "application/vnd.github+json";
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: accept },
+      signal: AbortSignal.timeout(timeout * 1000),
+    });
+    if (!response.ok) throw new GitHubError(`${new URL(url).hostname} вернул HTTP ${response.status}.`);
+    if (file) await pipeline(response.body, createWriteStream(file));
+    else return await response.text();
+  } catch (error) {
+    if (error instanceof GitHubError) throw error;
+    try {
+      const { stdout } = await exec(join(system, "curl.exe"), [
+        "--disable", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "8", "--max-time", String(timeout),
+        "--header", "Accept: " + accept,
+        ...(file ? ["--output", file] : []),
+        url,
+      ], { env: shellEnv, windowsHide: true });
+      return stdout;
+    } catch (fallback) {
+      const detail = error.cause?.code ?? fallback.code ?? error.name;
+      throw new GitHubError(`Не удалось подключиться к ${new URL(url).hostname} (${detail}).`);
+    }
+  }
+}
+
 async function getGithubVersion() {
-  const response = await fetch(`https://api.github.com/repos/${repository}/commits/${branch}`, {
-    headers: { Accept: "application/vnd.github+json" },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) throw new Error(`GitHub вернул HTTP ${response.status}.`);
-  const { sha } = await response.json();
-  if (!versionPattern.test(sha)) throw new Error("GitHub вернул неизвестную версию.");
+  const metadata = await requestGitHub(`https://api.github.com/repos/${repository}/commits/${branch}`, { timeout: 15 });
+  let sha;
+  try {
+    sha = JSON.parse(metadata).sha;
+  } catch {
+    throw new GitHubError("Не удалось прочитать ответ GitHub.");
+  }
+  if (!versionPattern.test(sha)) throw new GitHubError("GitHub вернул неизвестную версию.");
   return sha;
+}
+
+async function readBundledSources() {
+  const entries = await readdir(source, { withFileTypes: true });
+  const names = entries.filter((entry) => entry.isFile() && (
+    /^[\w-]+\.(?:jsx?|css|html)$/.test(entry.name) ||
+    ["package.json", "package-lock.json"].includes(entry.name)
+  )).map((entry) => entry.name).sort();
+  if (!["server.js", "index.html", "package.json", "package-lock.json"].every((name) => names.includes(name))) {
+    throw new Error("Для локального запуска распакуйте весь ZIP-архив Plane и запустите Start Plane.cmd из этой папки.");
+  }
+  const files = await Promise.all(names.map(async (name) => [name, await readFile(join(source, name))]));
+  const hash = createHash("sha256");
+  for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);
+  return { version: "local-" + hash.digest("hex"), files };
 }
 
 function run(command, args, cwd) {
@@ -91,22 +141,25 @@ async function removeInstallDirectory(path) {
   await rm(target, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function prepareVersion(version) {
+async function prepareVersion(version, bundle) {
   const target = join(versions, version);
   const abi = process.versions.modules;
   if (await optionalText(join(target, ".node-abi")) === abi) return;
 
-  console.log(`Plane · подготовка версии ${version.slice(0, 7)}`);
+  const isBundled = version.startsWith("local-");
+  console.log(isBundled ? "Plane · сборка из скачанной папки" : `Plane · подготовка версии ${version.slice(0, 7)}`);
   const stage = await mkdtemp(join(versions, "staging-"));
-  const archive = join(stage, "source.zip");
   try {
-    const response = await fetch(`https://codeload.github.com/${repository}/zip/${version}`, {
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!response.ok) throw new Error(`Архив GitHub недоступен. HTTP ${response.status}.`);
-    await pipeline(response.body, createWriteStream(archive));
-    await run(join(system, "tar.exe"), ["-xf", archive, "--strip-components", "1"], stage);
-    await rm(archive);
+    if (isBundled) {
+      const snapshot = bundle ?? await readBundledSources();
+      if (snapshot.version !== version) throw new Error("Исходники локальной версии изменились.");
+      await Promise.all(snapshot.files.map(([name, bytes]) => writeFile(join(stage, name), bytes)));
+    } else {
+      const archive = join(stage, "source.zip");
+      await requestGitHub(`https://codeload.github.com/${repository}/zip/${version}`, { file: archive, timeout: 45 });
+      await run(join(system, "tar.exe"), ["-xf", archive, "--strip-components", "1"], stage);
+      await rm(archive);
+    }
     await run(process.execPath, [npm, "ci", "--include=dev", "--no-audit", "--no-fund"], stage);
     await run(process.execPath, [npm, "run", "build"], stage);
     await writeFile(join(stage, ".node-abi"), abi);
@@ -173,10 +226,10 @@ async function startServer(version) {
   }
 }
 
-async function installUpdate(version) {
+async function installUpdate(version, bundle) {
   if (version === current && server?.exitCode === null) return;
   const previous = current;
-  await prepareVersion(version);
+  await prepareVersion(version, bundle);
   await stopServer();
   try {
     await startServer(version);
@@ -194,7 +247,7 @@ async function installUpdate(version) {
   }
 
   for (const entry of await readdir(versions, { withFileTypes: true })) {
-    if (entry.isDirectory() && versionPattern.test(entry.name) && entry.name !== version && entry.name !== previous) {
+    if (entry.isDirectory() && installedVersionPattern.test(entry.name) && entry.name !== version && entry.name !== previous) {
       await removeInstallDirectory(join(versions, entry.name)).catch(() => {});
     }
   }
@@ -237,7 +290,7 @@ async function main() {
   address = `http://127.0.0.1:${port}`;
   if (port !== preferred) console.log(`Порт ${preferred} занят. Plane откроется на ${port}.`);
   const saved = await optionalText(currentFile);
-  if (versionPattern.test(saved)) {
+  if (installedVersionPattern.test(saved)) {
     try {
       await prepareVersion(saved);
       await startServer(saved);
@@ -246,7 +299,16 @@ async function main() {
       console.log(`Не удалось запустить установленную версию. ${error.message}`);
     }
   }
-  if (!current) await installUpdate(await getGithubVersion());
+  if (!current) {
+    try {
+      await installUpdate(await getGithubVersion());
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      console.log(`Plane · ${error.message} Запускаю скачанную копию.`);
+      const bundle = await readBundledSources();
+      await installUpdate(bundle.version, bundle);
+    }
+  }
   openBrowser(address);
 
   while (true) {

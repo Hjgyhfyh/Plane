@@ -44,5 +44,6 @@ if errorlevel 1 (
 
 :launch
 set "PATH=%PLANE_NODE_HOME%;%PATH%"
+if not defined NODE_USE_SYSTEM_CA set "NODE_USE_SYSTEM_CA=1"
 "%PLANE_NODE_HOME%\node.exe" "%~dp0launcher.mjs"
 if errorlevel 1 pause
