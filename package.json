@@ -1,0 +1,29 @@
+{
+  "name": "plane",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "vite build",
+    "start": "node server.js --prod"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@mtcute/convert": "^0.32.9",
+    "@mtcute/node": "^0.32.9",
+    "archiver": "^8.0.0",
+    "better-sqlite3": "^12.10.0",
+    "country-flag-icons": "^1.6.20",
+    "express": "^5.3.0",
+    "libphonenumber-js": "^1.13.19",
+    "lucide-react": "^1.94.0",
+    "multer": "^2.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.5"
+  }
+}

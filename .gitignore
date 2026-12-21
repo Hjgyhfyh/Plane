@@ -1,0 +1,10 @@
+.env*
+!.env.example
+node_modules/
+dist/
+tdata/
+*.session*
+*.sqlite*
+*.db*
+*.zip
+*.log
