@@ -1,13 +1,84 @@
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import { tl } from "@mtcute/core";
 import { readStringSession, writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
 import { loginHistoryWindow } from "../login-events.js";
+import { schemaVersion } from "../migrations.js";
 import { startPlane } from "../plane-server.js";
 import { createTelegramQueue, floodWait, interrupted } from "../telegram-queue.js";
 import { fixtureCredentials, fixtureSession, sessionFile, temporaryDirectory } from "./fixtures.js";
+
+function databaseContents(directory) {
+  const db = new Database(join(directory, "accounts.sqlite"), { readonly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").pluck().all();
+    return tables.map((table) =>
+      JSON.stringify(db.prepare(`SELECT * FROM "${table.replaceAll('"', '""')}"`).all())).join("\n");
+  } finally { db.close(); }
+}
+
+function schemaColumns(db) {
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").pluck().all();
+  return tables.flatMap((table) => db.pragma(`table_info("${table.replaceAll('"', '""')}")`).map(({ name }) => `${table}.${name}`));
+}
+
+function legacyHistoryDatabase(directory) {
+  const db = new Database(join(directory, "accounts.sqlite"));
+  try {
+    db.exec(`
+      CREATE TABLE accounts (id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE telegram_credentials (id INTEGER PRIMARY KEY CHECK (id = 1), apiId INTEGER NOT NULL, apiHash TEXT NOT NULL);
+      CREATE TABLE session_connections (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE account_sessions (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        session TEXT NOT NULL, version TEXT NOT NULL
+      );
+      CREATE TABLE account_local (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        added_at INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+        notes TEXT NOT NULL DEFAULT '', premium_ends_on TEXT,
+        premium_source TEXT CHECK (premium_source = 'manual' OR premium_source IS NULL)
+      );
+      CREATE INDEX account_local_order ON account_local(added_at DESC);
+      CREATE TABLE tags (name TEXT NOT NULL PRIMARY KEY);
+      CREATE TABLE account_tags (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL REFERENCES tags(name) ON DELETE CASCADE,
+        PRIMARY KEY (account_id, tag)
+      );
+      CREATE INDEX account_tags_lookup ON account_tags(tag, account_id);
+      CREATE TABLE account_state (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        health TEXT, freshness TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE network_pauses (
+        scope TEXT NOT NULL PRIMARY KEY, code TEXT NOT NULL, retry_at INTEGER, resume_after INTEGER
+      );
+      CREATE TABLE app_settings (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL);
+      PRAGMA user_version = 3;
+    `);
+    db.prepare("INSERT INTO telegram_credentials (id, apiId, apiHash) VALUES (1, ?, ?)")
+      .run(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    const addAccount = db.prepare("INSERT INTO accounts (id, profile, updated) VALUES (?, ?, 123)");
+    const addLocal = db.prepare("INSERT INTO account_local (account_id, added_at) VALUES (?, 123)");
+    const addSession = db.prepare("INSERT INTO account_sessions (account_id, session, version) VALUES (?, ?, ?)");
+    const addState = db.prepare("INSERT INTO account_state (account_id, health) VALUES (?, ?)");
+    for (const number of [1, 2]) {
+      const id = String(100 + number);
+      addAccount.run(id, JSON.stringify({ id, name: "Legacy " + id }));
+      addLocal.run(id);
+      addSession.run(id, writeStringSession(fixtureSession(number)), `legacy-version-${id}`);
+      addState.run(id, JSON.stringify({ state: "active", checkedAt: 123 }));
+    }
+    db.prepare("INSERT INTO app_settings (name, value) VALUES (?, ?)").run("login-event-history",
+      JSON.stringify([{ type: "login_code", receivedAt: 958_000 }, { type: "new_login", receivedAt: 950_000 }]));
+    return schemaColumns(db);
+  } finally { db.close(); }
+}
 
 async function eventually(check) {
   for (let attempt = 0; attempt < 150; attempt++) {
@@ -144,8 +215,10 @@ test("only the selected recent event reveals a value, and history stores only ti
   }), { desktopToken: "synthetic-desktop-token" });
   const read = () => plane.api("accounts/101/login-messages", { method: "POST" });
   const reveal = (account, id) => plane.api(`accounts/${account}/login-messages/reveal`, { method: "POST", data: { id } });
-  const history = () => plane.api("login-history");
-  const setHistory = (enabled) => plane.api("login-history", { method: "POST", data: { enabled } });
+  const history = (account = 101) => plane.api(`accounts/${account}/login-history`);
+  const setHistory = (account, enabled) => plane.api(`accounts/${account}/login-history`, {
+    method: "POST", data: { enabled },
+  });
   assert.equal((await reveal(101, 17)).status, 404);
   assert.deepEqual(calls, []);
   const listed = await read();
@@ -153,7 +226,8 @@ test("only the selected recent event reveals a value, and history stores only ti
     { id: 17, type: "login_code", receivedAt: 958_000, canReveal: true },
     { id: 16, type: "new_login", receivedAt: 950_000, canReveal: false },
   ] });
-  assert.deepEqual((await history()).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(101)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
   assert.equal((await reveal(102, 17)).status, 404);
   assert.equal((await reveal(101, 16)).status, 404);
   assert.equal((await reveal(101, "17")).status, 400);
@@ -161,23 +235,150 @@ test("only the selected recent event reveals a value, and history stores only ti
   assert.deepEqual((await reveal(101, 17)).body, { code: "12345" });
   detail = serviceMessage(17, "Login code: 67890", { fromId: { _: "peerUser", userId: 12 } });
   assert.equal((await reveal(101, 17)).body.code, "LOGIN_EVENT_UNAVAILABLE");
-  assert.equal((await setHistory("true")).status, 400);
-  assert.deepEqual((await setHistory(true)).body, { enabled: true, events: [] });
+  assert.equal((await setHistory(101, "true")).status, 400);
+  assert.deepEqual((await setHistory(101, true)).body, { enabled: true, events: [] });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
   await read();
   await read();
   await plane.restart();
   assert.equal((await reveal(101, 17)).status, 404);
-  assert.deepEqual((await history()).body, { enabled: true, events: [
+  assert.deepEqual((await history(101)).body, { enabled: true, events: [
     { type: "login_code", receivedAt: 958_000 }, { type: "new_login", receivedAt: 950_000 },
   ] });
-  const saved = openBackups(plane.directory);
-  try {
-    assert.equal(saved.setting("login-event-history"),
-      '[{"type":"login_code","receivedAt":958000},{"type":"new_login","receivedAt":950000}]');
-  } finally { saved.close(); }
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
+  assert.doesNotMatch(databaseContents(plane.directory), /12345|Synthetic message/);
   plane.advance(loginHistoryWindow);
-  assert.deepEqual((await history()).body, { enabled: true, events: [] });
-  assert.deepEqual((await setHistory(false)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(101)).body, { enabled: true, events: [] });
+  assert.deepEqual((await setHistory(101, false)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(101)).body, { enabled: false, events: [] });
+  assert.deepEqual((await setHistory(101, true)).body, { enabled: true, events: [] });
+});
+
+test("keeps per-account history settings and records isolated when event times and types match", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 2, fakeTelegram(calls, (method, _, id) => {
+    if (method !== "getHistory") return;
+    return id === 101
+      ? [
+        serviceMessage(17, "Login code: 86420. Synthetic private message.", { date: 958 }),
+        serviceMessage(16, "New login. Synthetic.", { date: 950 }),
+      ]
+      : [
+        serviceMessage(27, "Login code: 86421. Other private message.", { date: 958 }),
+        serviceMessage(26, "New login. Other account.", { date: 950 }),
+      ];
+  }), { desktopToken: "synthetic-desktop-token" });
+  const history = (id) => plane.api(`accounts/${id}/login-history`);
+  const setHistory = (id, enabled) => plane.api(`accounts/${id}/login-history`, {
+    method: "POST", data: { enabled },
+  });
+  const read = (id) => plane.api(`accounts/${id}/login-messages`, { method: "POST" });
+  const events = [
+    { type: "login_code", receivedAt: 958_000 }, { type: "new_login", receivedAt: 950_000 },
+  ];
+  assert.deepEqual((await history(101)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
+  assert.deepEqual((await setHistory(101, true)).body, { enabled: true, events: [] });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
+  assert.equal((await read(101)).status, 200);
+  assert.equal((await read(102)).status, 200);
+  assert.deepEqual((await history(101)).body, { enabled: true, events });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
+  assert.deepEqual((await setHistory(102, true)).body, { enabled: true, events: [] });
+  assert.equal((await read(102)).status, 200);
+  assert.deepEqual((await history(101)).body, { enabled: true, events });
+  assert.deepEqual((await history(102)).body, { enabled: true, events });
+  assert.deepEqual((await setHistory(102, false)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
+  assert.deepEqual((await history(101)).body, { enabled: true, events });
+  assert.deepEqual((await setHistory(102, true)).body, { enabled: true, events: [] });
+  assert.doesNotMatch(databaseContents(plane.directory),
+    /86420|86421|Synthetic private message|Other private message/);
+});
+
+test("deleting accounts explicitly or through inactive cleanup removes their history", async (t) => {
+  const calls = [];
+  let revoked = false;
+  const plane = await setup(t, 3, fakeTelegram(calls, (method) => {
+    if (method !== "getHistory") return;
+    if (revoked) throw new tl.RpcError(401, "SESSION_REVOKED");
+    return [serviceMessage(17, "Login code: 86420. Synthetic.")];
+  }), { desktopToken: "synthetic-desktop-token" });
+  const history = (id) => plane.api(`accounts/${id}/login-history`);
+  const setHistory = (id, enabled) => plane.api(`accounts/${id}/login-history`, {
+    method: "POST", data: { enabled },
+  });
+  const read = (id) => plane.api(`accounts/${id}/login-messages`, { method: "POST" });
+  for (const id of ["101", "102", "103"]) {
+    assert.deepEqual((await setHistory(id, true)).body, { enabled: true, events: [] });
+    assert.equal((await read(id)).status, 200);
+    assert.deepEqual((await history(id)).body, {
+      enabled: true, events: [{ type: "login_code", receivedAt: 958_000 }],
+    });
+  }
+  assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  assert.equal((await history(101)).status, 404);
+  revoked = true;
+  assert.equal((await read("102")).status, 401);
+  assert.equal((await read("103")).status, 401);
+  revoked = false;
+  assert.deepEqual((await plane.api("accounts/102/inactive", { method: "DELETE" })).body, { removed: ["102"] });
+  assert.deepEqual((await plane.api("accounts/inactive", { method: "DELETE" })).body, { removed: ["103"] });
+  for (const [id, number] of [["101", 1], ["102", 2], ["103", 3]]) {
+    const form = new FormData();
+    form.append("session", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+    const imported = await plane.api("import/session", { method: "POST", data: form });
+    assert.equal(imported.status, 200, `${id}: ${JSON.stringify(imported.body)}`);
+    assert.deepEqual(imported.body.profiles.map((profile) => profile.id), [id]);
+    assert.deepEqual((await history(id)).body, { enabled: false, events: [] });
+    assert.deepEqual((await setHistory(id, true)).body, { enabled: true, events: [] });
+  }
+});
+
+test("migrates schema 3 global history to schema 4 without assigning old events or adding secret fields", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const beforeColumns = legacyHistoryDatabase(directory);
+  assert.equal(schemaVersion, 4);
+  let server;
+  t.after(() => server?.shutdown());
+  const calls = [];
+  server = await startPlane({
+    directory, assets: directory, port: 0, desktopToken: "synthetic-desktop-token",
+    clientFactory: fakeTelegram(calls), queueOptions: { now: () => 1_000_000 },
+  });
+  const api = async (path, { method = "GET", data } = {}) => {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const response = await fetch(origin + "/api/" + path, {
+      method, headers: {
+        Origin: origin, "X-Plane-Desktop": "synthetic-desktop-token",
+        ...(data !== undefined && { "Content-Type": "application/json" }),
+      },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
+  };
+  for (const id of ["101", "102"]) {
+    assert.deepEqual((await api(`accounts/${id}/login-history`)).body, { enabled: true, events: [] });
+  }
+  const form = new FormData();
+  form.append("session", new Blob([sessionFile({ number: 3 }).buffer]), "fixture-3.session");
+  const imported = await api("import/session", { method: "POST", data: form });
+  assert.equal(imported.status, 200);
+  assert.deepEqual(imported.body.profiles.map((profile) => profile.id), ["103"]);
+  assert.deepEqual((await api("accounts/103/login-history")).body, { enabled: false, events: [] });
+  assert.deepEqual((await api("accounts/103/login-history", {
+    method: "POST", data: { enabled: true },
+  })).body, { enabled: true, events: [] });
+  await server.shutdown();
+  server = undefined;
+  const db = new Database(join(directory, "accounts.sqlite"), { readonly: true });
+  try {
+    assert.equal(db.pragma("user_version", { simple: true }), 4);
+    const added = schemaColumns(db).filter((column) => !beforeColumns.includes(column));
+    assert.deepEqual(added.filter((column) =>
+      /code|secret|token|password|message|text|content|session|auth|hash|phone/i.test(column)), []);
+    assert.doesNotMatch(databaseContents(directory), /login_code|new_login/);
+  } finally { db.close(); }
 });
 
 test("browser mode returns metadata only, and the login poll stops at its first network error", async (t) => {
@@ -192,7 +393,7 @@ test("browser mode returns metadata only, and the login poll stops at its first 
   const post = (part = "", data) => plane.api("accounts/101/login-messages" + part, { method: "POST", data });
   assert.deepEqual((await post()).body, { events: [{ id: 17, type: "login_code", receivedAt: 958_000, canReveal: false }] });
   assert.equal((await post("/reveal", { id: 17 })).status, 403);
-  assert.equal((await plane.api("login-history", { method: "POST", data: { enabled: true } })).status, 403);
+  assert.equal((await plane.api("accounts/101/login-history", { method: "POST", data: { enabled: true } })).status, 403);
   calls.length = 0;
   offline = true;
   const error = await post();

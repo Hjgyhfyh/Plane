@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createReleaseChecker } from "../desktop/releases.mjs";
@@ -22,7 +22,7 @@ test("release status is offline and a manual check uses stable semantic versions
       return Response.json([
         release("v1.9.8"), release("v1.10.0", { body: note, html_url: "https://example.invalid/" }),
         release("v8.0.0-beta.1", { prerelease: true }), release("v9.0.0", { draft: true }),
-        release("v7.0.0-rc.1"), release("continuous"), release("v6.0.0", { published_at: null }),
+        release("v7.0.0-rc.1"), release("continuous"), release("v6.0.0", { draft: true, published_at: null }),
       ]);
     },
   };
@@ -100,4 +100,134 @@ test("the newest stable release remains available when pre-releases fill the rec
   assert.deepEqual(await checker.check(), { ...found, error: "limited" });
   const path = "/repos/Hjgyhfyh/Plane/releases";
   assert.deepEqual(requests, [path, `${path}/latest`, path, `${path}/latest`]);
+});
+
+test("rejects stable releases with a missing or invalid publication date and preserves the last success and disk cache", async (t) => {
+  for (const [label, publishedAt] of [
+    ["null", null], ["missing", undefined], ["empty", ""], ["unparseable", "not-a-date"],
+    ["invalid month", "2026-13-01T10:00:00Z"], ["numeric", 12345],
+  ]) {
+    const cacheFile = join(await temporaryDirectory(t), "releases.json");
+    const responses = [
+      () => Response.json([release("v1.2.0")]),
+      () => Response.json([release("v1.3.0", { published_at: publishedAt })]),
+    ];
+    let time = 100;
+    const checker = createReleaseChecker({
+      currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    });
+    const baseline = await checker.check();
+    assert.equal(baseline.availableVersion, "1.2.0");
+    assert.equal(baseline.lastCheckedAt, 100);
+    const cached = await readFile(cacheFile, "utf8");
+    const before = await checker.status();
+    assert.deepEqual(await checker.check(), { ...before, error: "invalid" }, label);
+    assert.deepEqual(await checker.status(), before, label);
+    assert.equal(await readFile(cacheFile, "utf8"), cached, label);
+    const restarted = createReleaseChecker({ currentVersion: "1.1.0", cacheFile });
+    assert.deepEqual(await restarted.status(), before, label);
+  }
+});
+
+test("rejects mixed release documents with an invalid stable record without replacing history", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const responses = [
+    () => Response.json([release("v1.2.0")]),
+    () => Response.json([
+      release("v1.5.0"),
+      release("v1.4.0", { published_at: "not-a-date" }),
+      release("v9.0.0-rc.1", { prerelease: true, published_at: "not-a-date" }),
+    ]),
+    () => Response.json([
+      release("v1.6.0", { published_at: null }),
+      release("v1.3.0"),
+    ]),
+  ];
+  let time = 100;
+  const checker = createReleaseChecker({
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+  });
+  const baseline = await checker.check();
+  assert.equal(baseline.availableVersion, "1.2.0");
+  const cached = await readFile(cacheFile, "utf8");
+  const before = await checker.status();
+  for (const _ of responses.slice(0, 2)) {
+    assert.deepEqual(await checker.check(), { ...before, error: "invalid" });
+    assert.deepEqual(await checker.status(), before);
+    assert.equal(await readFile(cacheFile, "utf8"), cached);
+  }
+});
+
+test("keeps pre-releases and drafts with missing dates out of the stable history validation", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const responses = [
+    () => Response.json([release("v1.2.0")]),
+    () => Response.json([
+      release("v3.0.0-beta.1", { prerelease: true, published_at: null }),
+      release("v3.1.0", { draft: true, published_at: "not-a-date" }),
+      release("v2.0.0"),
+      release("v1.2.0"),
+    ]),
+  ];
+  let time = 100;
+  const checker = createReleaseChecker({
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+  });
+  assert.equal((await checker.check()).availableVersion, "1.2.0");
+  assert.deepEqual(await checker.check(), {
+    currentVersion: "1.1.0", lastCheckedAt: 101, availableVersion: "2.0.0",
+    releases: [
+      { version: "2.0.0", publishedAt: Date.parse(publishedAt), notes: "" },
+      { version: "1.2.0", publishedAt: Date.parse(publishedAt), notes: "" },
+    ],
+  });
+});
+
+test("an empty release list stays valid after a successful check and updates the cache", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const responses = [
+    () => Response.json([release("v1.2.0")]),
+    () => Response.json([]),
+  ];
+  let time = 100;
+  const checker = createReleaseChecker({
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+  });
+  assert.equal((await checker.check()).availableVersion, "1.2.0");
+  const empty = { currentVersion: "1.1.0", lastCheckedAt: 101, availableVersion: null, releases: [] };
+  assert.deepEqual(await checker.check(), empty);
+  assert.deepEqual(await checker.status(), empty);
+  assert.deepEqual(JSON.parse(await readFile(cacheFile, "utf8")), { lastCheckedAt: 101, releases: [] });
+  const restarted = createReleaseChecker({ currentVersion: "1.1.0", cacheFile });
+  assert.deepEqual(await restarted.status(), empty);
+});
+
+test("a full history page rejects an invalid latest stable release and preserves the last success", async (t) => {
+  for (const publishedAt of [null, "not-a-date"]) {
+    const cacheFile = join(await temporaryDirectory(t), "releases.json");
+    const list = Array.from({ length: 20 }, (_, number) =>
+      release(`v2.0.0-rc.${number}`, { prerelease: true }));
+    const requests = [];
+    let first = true;
+    const checker = createReleaseChecker({
+      currentVersion: "1.1.0", cacheFile,
+      fetcher: async (url) => {
+        requests.push(new URL(url).pathname + new URL(url).search);
+        if (first) return Response.json([release("v1.2.0")]);
+        return url.endsWith("/latest")
+          ? Response.json(release("v1.3.0", { published_at: publishedAt }))
+          : Response.json(list);
+      },
+    });
+    const baseline = await checker.check();
+    first = false;
+    assert.equal(baseline.availableVersion, "1.2.0");
+    const cached = await readFile(cacheFile, "utf8");
+    const before = await checker.status();
+    assert.deepEqual(await checker.check(), { ...before, error: "invalid" });
+    assert.deepEqual(await checker.status(), before);
+    assert.equal(await readFile(cacheFile, "utf8"), cached);
+    const path = "/repos/Hjgyhfyh/Plane/releases";
+    assert.deepEqual(requests, [`${path}?per_page=20`, `${path}?per_page=20`, `${path}/latest`]);
+  }
 });

@@ -266,7 +266,7 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
     assert.equal(await optIn.isChecked(), true);
     await optIn.click();
     await page.getByText("The history is empty.").waitFor({ state: "hidden" });
-    const historyPath = "**/api/login-history";
+    const historyPath = "**/api/accounts/101/login-history";
     let writeFailed = false;
     await page.route(historyPath, (route) => {
       if (route.request().method() === "GET") return route.fallback();
@@ -274,7 +274,7 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
       return route.fulfill({ status: 503, json: {} });
     });
     const refreshedHistory = page.waitForResponse((response) => writeFailed &&
-      response.url().endsWith("/api/login-history") && response.request().method() === "GET");
+      response.url().endsWith("/api/accounts/101/login-history") && response.request().method() === "GET");
     await optIn.click();
     await (await refreshedHistory).finished();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
