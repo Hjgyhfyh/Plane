@@ -10,7 +10,7 @@ import { loginHistoryWindow } from "../login-events.js";
 import { schemaVersion } from "../migrations.js";
 import { startPlane } from "../plane-server.js";
 import { createTelegramQueue, floodWait, interrupted } from "../telegram-queue.js";
-import { fixtureCredentials, fixtureSession, sessionFile, temporaryDirectory } from "./fixtures.js";
+import { fixtureCredentials, fixtureSession, sessionFile, tdataFiles, temporaryDirectory } from "./fixtures.js";
 
 function databaseContents(directory) {
   const db = new Database(join(directory, "accounts.sqlite"), { readonly: true });
@@ -127,6 +127,7 @@ function fakeTelegram(calls, intercept = () => undefined) {
           getMessages: (peer, ids) => run("getMessages", [], { peer, ids }),
           sendCode: () => run("sendCode", { phoneCodeHash: "fixture-code-hash", type: "app" }),
           signIn: () => run("signIn", {}),
+          checkPassword: () => run("checkPassword", {}),
           downloadChunk: ({ abortSignal }) => {
             assert.equal(abortSignal, options.abortSignal);
             return run("photo", Buffer.from("synthetic image"));
@@ -372,6 +373,62 @@ test("migrates schema 3 global history to the current schema without assigning o
       /code|secret|token|password|message|text|content|session|auth|hash|phone/i.test(column)), []);
     assert.doesNotMatch(databaseContents(directory), /login_code|new_login/);
   } finally { db.close(); }
+});
+
+test("a failed reveal with FLOOD_WAIT pauses every later login read without opening a client", async (t) => {
+  const calls = [];
+  let flood = false;
+  const message = serviceMessage(17, "Login code: 7305942. Synthetic message.");
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getHistory") return [message];
+    if (method === "getMessages") {
+      if (flood) throw new tl.RpcError(420, "FLOOD_WAIT_100");
+      return [message];
+    }
+  }), { desktopToken: "synthetic-desktop-token" });
+  const read = () => plane.api("accounts/101/login-messages", { method: "POST" });
+  const reveal = () => plane.api("accounts/101/login-messages/reveal", { method: "POST", data: { id: 17 } });
+  assert.equal((await read()).status, 200);
+  flood = true;
+  const paused = await reveal();
+  assert.equal(paused.status, 429);
+  assert.equal(paused.body.retryAt, 1_100_000);
+  const before = [...calls];
+  const next = await read();
+  assert.equal(next.status, 429);
+  assert.equal(next.body.retryAt, 1_100_000);
+  assert.deepEqual(calls, before);
+});
+
+test("entered 2FA passwords and tdata passcodes are never persisted in the database", async (t) => {
+  let needPassword = true;
+  const calls = [];
+  const plane = await setup(t, 0, fakeTelegram(calls, (method) => {
+    if (method === "signIn" && needPassword) {
+      needPassword = false;
+      throw new tl.RpcError(401, "SESSION_PASSWORD_NEEDED");
+    }
+  }));
+  const firstCode = "synthetic-sign-in-code-778899";
+  const twoFactor = "synthetic-two-factor-password-445566";
+  const { body: flow } = await plane.api("phone/start", { method: "POST", data: { phone: "+12025550123" } });
+  const codeStep = await plane.api("phone/verify", { method: "POST", data: { id: flow.id, value: firstCode } });
+  assert.deepEqual(codeStep.body, { id: flow.id, stage: "password" });
+  const verified = await plane.api("phone/verify", { method: "POST", data: { id: flow.id, value: twoFactor } });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.equal(verified.body.profiles[0].id, "101");
+
+  const passcode = "synthetic-tdata-passcode-112233";
+  const files = await tdataFiles(passcode, [fixtureSession(2)]);
+  const form = new FormData();
+  for (const file of files) form.append("files", new Blob([file.buffer]), file.originalname);
+  form.append("passcode", passcode);
+  const imported = await plane.api("import/backups", { method: "POST", data: form });
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  assert.deepEqual(imported.body.profiles.map(({ id }) => id), ["102"]);
+
+  const dump = databaseContents(plane.directory);
+  for (const secret of [firstCode, twoFactor, passcode]) assert.equal(dump.includes(secret), false);
 });
 
 test("browser mode returns metadata only, and the login poll stops at its first network error", async (t) => {
