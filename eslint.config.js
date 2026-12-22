@@ -16,4 +16,15 @@ export default [
       "no-undef": "error",
     },
   },
+  {
+    files: ["desktop/stage-files.mjs", "test/contracts.test.js", "test/packaging.test.js"],
+    rules: {
+      eqeqeq: ["error", "always"],
+      "no-var": "error",
+      "prefer-const": ["error", { ignoreReadBeforeAssign: true }],
+      "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrors: "none" }],
+      "no-shadow": "error",
+      "no-implicit-coercion": "error",
+    },
+  },
 ];
