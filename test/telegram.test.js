@@ -799,7 +799,7 @@ test("shares identical SDK work until the last subscriber cancels", async (t) =>
     const b = queue.run({ key: "shared", target: "fixture" }, work);
     await eventually(() => complete);
     first.abort(interrupted());
-    await assert.rejects(a, /отменена/);
+    await assert.rejects(a, { code: "CANCELLED" });
     complete("done");
     assert.equal(await b, "done");
     assert.equal(executions, 1);

@@ -12,14 +12,17 @@ export function compareStars(first, second) {
   return delta > 0n ? 1 : delta < 0n ? -1 : 0;
 }
 
-/** @param {Stars | null | undefined} balance */
-export function formatStars(balance) {
-  if (!balance) return "Недоступно";
+/** @param {Stars | null | undefined} balance @param {string} [locale] */
+export function formatStars(balance, locale = "ru") {
+  if (!balance) return null;
   const total = starsValue(balance);
   const absolute = total < 0n ? -total : total;
-  const whole = (absolute / 1_000_000_000n).toLocaleString("ru-RU");
+  const whole = absolute / 1_000_000_000n;
   const fraction = String(absolute % 1_000_000_000n).padStart(9, "0").replace(/0+$/, "");
-  return (total < 0n ? "−" : "") + whole + (fraction ? "," + fraction : "");
+  const decimal = new Intl.NumberFormat(locale).formatToParts(1.1)
+    .find((part) => part.type === "decimal")?.value ?? ".";
+  const wholeText = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(whole);
+  return (total < 0n ? "−" : "") + wholeText + (fraction ? decimal + fraction : "");
 }
 
 /** @param {Date} date */

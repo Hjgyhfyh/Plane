@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Eye, EyeOff } from "lucide-react";
-import { loginEventAge, loginEventText } from "./login-event-text.js";
+import { loginEventAge } from "./login-event-text.js";
 
 const pollInterval = 10_000;
 const revealDuration = 15_000;
@@ -33,7 +34,8 @@ function pollingIssue(error) {
   return { kind: "failed" };
 }
 
-function LoginHistory({ accountId, text, time, revision }) {
+function LoginHistory({ accountId, time, revision }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -73,18 +75,18 @@ function LoginHistory({ accountId, text, time, revision }) {
 
   return (
     <details className="login-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{text.history}</summary>
+      <summary>{t("login.history")}</summary>
       <label>
         <input type="checkbox" checked={result?.enabled ?? false} disabled={!result || saving} onChange={change} />
-        {text.historyOptIn}
+        {t("login.historyOptIn")}
       </label>
-      <p>{text.historyInfo}</p>
-      {(loadFailed || saveFailed) && <p className="form-error" role="alert">{text.historyError}</p>}
-      {result?.enabled && !result.events.length && <p>{text.historyEmpty}</p>}
+      <p>{t("login.historyInfo")}</p>
+      {(loadFailed || saveFailed) && <p className="form-error" role="alert">{t("login.historyError")}</p>}
+      {result?.enabled && !result.events.length && <p>{t("login.historyEmpty")}</p>}
       {result?.events.length > 0 && (
-        <ul className="login-messages-list" aria-label={text.history}>
+        <ul className="login-messages-list" aria-label={t("login.history")}>
           {result.events.map(({ type, receivedAt }) => (
-            <li className="login-message" key={`${receivedAt}/${type}`}><span>{text[type]}</span>{time(receivedAt)}</li>
+            <li className="login-message" key={`${receivedAt}/${type}`}><span>{t(`login.${type}`)}</span>{time(receivedAt)}</li>
           ))}
         </ul>
       )}
@@ -93,10 +95,11 @@ function LoginHistory({ accountId, text, time, revision }) {
 }
 
 export function LoginMessages({ accountId, locale, pause, inactive }) {
+  const { t, i18n } = useTranslation();
+  const activeLocale = locale || i18n.resolvedLanguage || i18n.language || "ru";
   const desktop = window.planeDesktop;
-  const text = loginEventText[locale];
-  const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
-  const relative = useMemo(() => new Intl.RelativeTimeFormat(locale, { style: "short" }), [locale]);
+  const date = useMemo(() => new Intl.DateTimeFormat(activeLocale, { dateStyle: "medium", timeStyle: "short" }), [activeLocale]);
+  const relative = useMemo(() => new Intl.RelativeTimeFormat(activeLocale, { style: "short" }), [activeLocale]);
   const [now, setNow] = useState(Date.now);
   const [events, setEvents] = useState(null);
   const [issue, setIssue] = useState(null);
@@ -233,34 +236,34 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
 
   function time(receivedAt) {
     return <time dateTime={new Date(receivedAt).toISOString()} title={date.format(receivedAt)}>
-      {text.received(loginEventAge(now, receivedAt, relative))}
+      {t("login.received", { age: loginEventAge(now, receivedAt, relative) })}
     </time>;
   }
 
   const failure = pause ? { kind: "paused", retryAt: pause.retryAt } : inactive ? { kind: "inactive" } : issue;
   const until = failure?.kind === "paused" && failure.retryAt > 0 && failure.retryAt <= 8.64e15 ? date.format(failure.retryAt) : null;
   return (
-    <div className="login-messages" lang={locale}>
+    <div className="login-messages" lang={activeLocale}>
       <div className="login-actions">
-        {running && !pause && !inactive ? <button type="button" onClick={() => stop()}>{text.stop}</button>
-          : <button type="button" disabled={Boolean(pause) || inactive} onClick={start}>{text.start}</button>}
+        {running && !pause && !inactive ? <button type="button" onClick={() => stop()}>{t("login.stop")}</button>
+          : <button type="button" disabled={Boolean(pause) || inactive} onClick={start}>{t("login.start")}</button>}
       </div>
-      {failure ? <p className="form-error" role="alert">{until ? text.pausedUntil(until) : text[failure.kind]}</p>
-        : !events?.length && <p role="status">{events ? text.empty : running ? text.waiting : text.instructions}</p>}
-      {!desktop && <p>{text.desktopOnly}</p>}
-      {desktop && protectedWindow === false && <p>{text.protectionError}</p>}
+      {failure ? <p className="form-error" role="alert">{until ? t("login.pausedUntil", { date: until }) : t(`login.${failure.kind}`)}</p>
+        : !events?.length && <p role="status">{events ? t("login.empty") : running ? t("login.waiting") : t("login.instructions")}</p>}
+      {!desktop && <p>{t("login.desktopOnly")}</p>}
+      {desktop && protectedWindow === false && <p>{t("login.protectionError")}</p>}
       {events?.length > 0 && (
-        <ul className="login-messages-list" aria-label={text.list}>
+        <ul className="login-messages-list" aria-label={t("login.list")}>
           {events.map(({ id, receivedAt, type, canReveal }) => {
             const showSecret = running && !pause && !inactive && revealed?.id === id;
             return (
               <li className="login-message" key={id}>
-                <span>{text[type]}</span>{time(receivedAt)}
+                <span>{t(`login.${type}`)}</span>{time(receivedAt)}
                 {canReveal && running && protectedWindow && !pause && !inactive && (
                   <button type="button" className="login-message-code" disabled={opening === id}
                     onClick={() => { if (showSecret) hideCode(); else void reveal(id); }}>
                     {showSecret ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                    {showSecret ? text.hide : opening === id ? text.showing : text.show}
+                    {showSecret ? t("login.hide") : opening === id ? t("login.showing") : t("login.show")}
                   </button>
                 )}
                 {showSecret && <span className="login-secret" onCopy={(event) => event.preventDefault()}
@@ -270,7 +273,7 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
           })}
         </ul>
       )}
-      {desktop && <LoginHistory accountId={accountId} text={text} time={time} revision={events} />}
+      {desktop && <LoginHistory accountId={accountId} time={time} revision={events} />}
     </div>
   );
 }

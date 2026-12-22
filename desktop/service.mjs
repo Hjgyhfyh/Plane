@@ -19,7 +19,7 @@ process.once("message", async ({ token, keyBytes, recover }) => {
   try {
     if (typeof token !== "string" || !Array.isArray(keyBytes) || keyBytes.length !== 32 ||
         keyBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
-      throw new Error("Служба Plane не получила ключ хранилища.");
+      throw Object.assign(new Error("Служба Plane не получила ключ хранилища."), { code: "VAULT_KEY_NOT_RECEIVED" });
     }
     key = Buffer.from(keyBytes);
     keyBytes.fill(0);
@@ -50,8 +50,9 @@ process.once("message", async ({ token, keyBytes, recover }) => {
       EBUSY: "Файл базы занят. Закройте другой экземпляр Plane.",
       EPERM: "Plane не удалось заменить файл базы. Проверьте, закрыт ли другой экземпляр приложения.",
     };
+    const code = error.code && Object.hasOwn(errors, error.code) ? error.code : "VAULT_SERVICE_START_FAILED";
     const message = errors[error.code] || (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message);
-    if (process.connected) process.send({ error: message }, () => process.exit(1));
+    if (process.connected) process.send({ error: message, code }, () => process.exit(1));
     else process.exit(1);
   } finally {
     key?.fill(0);

@@ -4,7 +4,9 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
+import { validLanguage } from "../language.js";
 import { planeDataDirectory } from "../plane-paths.js";
+import { uiText } from "../ui-text.js";
 import { vaultPaths } from "../vault-paths.js";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
@@ -26,9 +28,23 @@ let generation = 0;
 let unlocking = false;
 let lastActivity = Date.now();
 let quitting = false;
+let uiLocale = "ru";
+let localeChosen = false;
 const icon = fileURLToPath(new URL("./icon.ico", import.meta.url));
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const lockedPage = new URL("./locked.html", import.meta.url).href;
+const texts = (locale = uiLocale) => uiText[validLanguage(locale) ? locale : "ru"];
+const systemLocale = () => {
+  const language = app.getLocale().toLowerCase();
+  if (language.startsWith("zh")) return "zh-CN";
+  if (language.startsWith("ru")) return "ru";
+  if (language.startsWith("es")) return "es";
+  if (language.startsWith("en")) return "en";
+  return "ru";
+};
+function codedError(code, message = code) {
+  return Object.assign(new Error(message), { code });
+}
 const releaseChecker = createReleaseChecker({
   currentVersion: app.getVersion(), cacheFile: join(desktopData, "releases.json"),
   fetcher: (url, options) => net.fetch(url, options),
@@ -64,10 +80,10 @@ function startService(desktopToken, key, recover) {
       if (error) reject(error);
       else resolve(port);
     };
-    const timer = setTimeout(() => finish(new Error("Локальная служба Plane не ответила.")), 120_000);
+    const timer = setTimeout(() => finish(codedError("VAULT_SERVICE_TIMEOUT")), 120_000);
     child.once("error", (error) => finish(error));
     child.once("exit", () => {
-      finish(new Error("Локальная служба Plane остановилась."));
+      finish(codedError("VAULT_SERVICE_STOPPED"));
       if (service !== child) return;
       service = null;
       if (origin && !quitting) void lockVault().catch(() => {});
@@ -83,7 +99,7 @@ function startService(desktopToken, key, recover) {
           if (error) finish(error);
         });
       } else if (Number.isInteger(result?.port) && result.port > 0) finish(null, result.port);
-      else finish(new Error(result?.error || "Не удалось открыть хранилище Plane."));
+      else finish(codedError(result?.code || "VAULT_SERVICE_START_FAILED", result?.error));
     });
   });
 }
@@ -125,7 +141,7 @@ async function lockVault(navigate = true) {
 
 async function unlock(event, password, recover = false) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
-    return { error: "Разблокировка уже выполняется или окно недоступно." };
+    return { error: "VAULT_UNLOCK_BUSY" };
   }
   unlocking = true;
   const attempt = generation;
@@ -133,12 +149,13 @@ async function unlock(event, password, recover = false) {
   try {
     await stopping;
     if (recover) {
-      if (!existsSync(paths.recovery)) throw new Error("Копия миграции не найдена.");
+      if (!existsSync(paths.recovery)) throw codedError("VAULT_RECOVERY_MISSING");
+      const lock = texts().lock;
       const confirm = await dialog.showMessageBox(window, {
-        type: "warning", title: "Восстановление Plane",
-        message: "Восстановить состояние хранилища на момент миграции?",
-        detail: "Текущая зашифрованная база будет сохранена отдельным файлом.",
-        buttons: ["Отмена", "Восстановить"], cancelId: 0, defaultId: 0,
+        type: "warning", title: lock.recoveryTitle,
+        message: lock.recoveryMessage,
+        detail: lock.recoveryDetail,
+        buttons: [lock.recoveryCancel, lock.recoveryConfirm], cancelId: 0, defaultId: 0,
       });
       if (confirm.response !== 1) return {};
     }
@@ -159,7 +176,8 @@ async function unlock(event, password, recover = false) {
     token = null;
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
-    return { error: error.message || "Не удалось открыть хранилище Plane." };
+    const code = error?.code && texts().errors[error.code] ? error.code : "VAULT_OPEN_FAILED";
+    return { error: code, message: error?.message };
   } finally {
     key?.fill(0);
     unlocking = false;
@@ -262,13 +280,24 @@ if (!app.requestSingleInstanceLock()) {
       configured: existsSync(paths.key),
       canRecover: existsSync(paths.key) && existsSync(paths.recovery),
       legacySettings: existsSync(join(data, ".env")),
+      locale: uiLocale,
+      text: texts(),
     };
+  });
+  ipcMain.handle("plane:set-locale", (event, locale) => {
+    if (!trustedFrame(event, isAppPage) || !validLanguage(locale)) return false;
+    uiLocale = locale;
+    localeChosen = true;
+    return true;
   });
   ipcMain.handle("plane:unlock", (event, password) => unlock(event, password));
   ipcMain.handle("plane:recover", (event, password) => unlock(event, password, true));
-  app.whenReady().then(openWindow).catch((error) => {
+  app.whenReady().then(() => {
+    if (!localeChosen) uiLocale = systemLocale();
+    return openWindow();
+  }).catch((error) => {
     void stopService();
-    dialog.showErrorBox("Plane", "Не удалось открыть приложение.\n\n" + error.message);
+    dialog.showErrorBox("Plane", `${texts().lock.openFailed}\n\n${error.message}`);
     app.exit(1);
   });
   app.on("window-all-closed", () => app.quit());

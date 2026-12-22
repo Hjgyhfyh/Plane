@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Check, FolderOpen, LoaderCircle, UploadCloud } from "lucide-react";
 import { batchForm, selectedBackups } from "./backup-files.js";
+import { codeMessage, failureMessage } from "./i18n.js";
 import { post } from "./profiles.js";
 
 export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAdded }) {
+  const { t } = useTranslation();
   const [files, setFiles] = useState([]);
   const [passcode, setPasscode] = useState("");
   const [feedback, setFeedback] = useState(null);
@@ -20,10 +23,11 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
       const result = await post("import/backups", batchForm(inputs, password));
       onAdded(result, Boolean(result.skipped));
       if (result.skipped) {
-        setFeedback({ added: result.profiles.length, error: result.issues?.join(" ") || "Часть файлов пропущена." });
+        const issues = result.issues?.map((issue) => codeMessage(issue, t)).filter(Boolean).join(" ");
+        setFeedback({ added: result.profiles.length, error: issues || t("import.someSkipped") });
       }
     } catch (failure) {
-      setFeedback({ error: failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message });
+      setFeedback({ error: failureMessage(failure, t) });
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -40,7 +44,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
 
   function append(incoming) {
     if (!incoming.length) {
-      setFeedback({ error: "В выбранных файлах нет .session, ZIP или tdata." });
+      setFeedback({ error: t("import.noFiles") });
       return files;
     }
     const group = ++batch.current;
@@ -63,34 +67,34 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
       <fieldset disabled={busy}>
         <div className="backup-drop-area" data-importing={busy}>
           <UploadCloud aria-hidden="true" />
-          <p>Перетащите .session, ZIP или папки tdata</p>
+          <p>{t("import.dropHint")}</p>
         </div>
         <div className="backup-pickers">
           <label className="file-picker">
-            <UploadCloud aria-hidden="true" />Выбрать файлы
-            <input type="file" aria-label="Выбрать файлы" accept=".session,.zip" multiple onChange={pick} />
+            <UploadCloud aria-hidden="true" />{t("import.chooseFiles")}
+            <input type="file" aria-label={t("import.chooseFiles")} accept=".session,.zip" multiple onChange={pick} />
           </label>
           <label className="file-picker">
-            <FolderOpen aria-hidden="true" />Выбрать папку
-            <input type="file" aria-label="Выбрать папку" webkitdirectory="" onChange={pick} />
+            <FolderOpen aria-hidden="true" />{t("import.chooseFolder")}
+            <input type="file" aria-label={t("import.chooseFolder")} webkitdirectory="" onChange={pick} />
           </label>
         </div>
         {files.length > 0 && (
           <div className="backup-selection">
-            <span>Файлов выбрано: {files.length}</span>
-            <button type="button" onClick={() => { setFiles([]); setFeedback(null); }}>Очистить</button>
+            <span>{t("import.filesSelected", { count: files.length })}</span>
+            <button type="button" onClick={() => { setFiles([]); setFeedback(null); }}>{t("import.clear")}</button>
           </div>
         )}
         <label className="account-field">
-          <span>Локальный пароль tdata, если задан</span>
+          <span>{t("import.passcodeLabel")}</span>
           <input type="password" autoComplete="off" maxLength={256} value={passcode} onChange={(event) => setPasscode(event.target.value)} />
         </label>
       </fieldset>
-      {feedback?.added && <p className="backup-success" role="status"><Check aria-hidden="true" />Добавлено: {feedback.added}</p>}
+      {feedback?.added && <p className="backup-success" role="status"><Check aria-hidden="true" />{t("import.added", { count: feedback.added })}</p>}
       {feedback?.error && <p className="form-error" role="alert">{feedback.error}</p>}
       <button className="primary" type="submit" disabled={busy || !files.length}>
         {busy && <LoaderCircle className="import-spinner" aria-hidden="true" />}
-        {busy ? "Добавляем аккаунты…" : "Добавить аккаунты"}
+        {busy ? t("import.adding") : t("import.addButton")}
       </button>
     </form>
   );

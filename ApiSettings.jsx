@@ -1,23 +1,26 @@
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ArrowUpRight, KeyRound } from "lucide-react";
+import { failureMessage } from "./i18n.js";
 import { post } from "./profiles.js";
 
 export function ApiSettings({ onSaved, onBusy }) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
 
   async function save(event) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     onBusy?.(true);
-    setError("");
+    setError(null);
     const fields = new FormData(event.currentTarget);
     try {
       await post("config", { apiId: fields.get("apiId"), apiHash: fields.get("apiHash") });
       onSaved();
     } catch (failure) {
-      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message);
+      setError(failure);
     } finally {
       setBusy(false);
       onBusy?.(false);
@@ -36,12 +39,12 @@ export function ApiSettings({ onSaved, onBusy }) {
           <input name="apiHash" type="password" pattern="[a-fA-F0-9]{32}" autoComplete="off" maxLength={32} required />
         </label>
       </fieldset>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert">{failureMessage(error, t)}</p>}
       <button className="primary" type="submit" disabled={busy}>
-        <KeyRound aria-hidden="true" />{busy ? "Сохранение…" : "Сохранить настройки"}
+        <KeyRound aria-hidden="true" />{busy ? t("api.saving") : t("api.save")}
       </button>
       <a className="api-link" href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">
-        Получить API ID и API Hash <ArrowUpRight aria-hidden="true" />
+        {t("api.getCredentials")} <ArrowUpRight aria-hidden="true" />
       </a>
     </form>
   );

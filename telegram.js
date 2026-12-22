@@ -22,33 +22,33 @@ function telegramError(error) {
   if (error instanceof RequestError || error instanceof BackupInputError) return error;
   const code = error?.text || error?.message || "";
   const inactive = inactiveSession(error);
-  if (inactive) return new RequestError(401, `${inactive.reason} (${inactive.code})`);
+  if (inactive) return new RequestError(401, inactive.code);
   if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
-    return new RequestError(504, "Сервер Plane не дождался ответа от Telegram. Проверьте подключение и повторите попытку.");
+    return new RequestError(504, "TELEGRAM_TIMEOUT");
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(error?.code || code))
-    return new RequestError(502, "Сервер Plane не смог подключиться к Telegram. Проверьте доступ к Telegram с этого компьютера.");
+    return new RequestError(502, "TELEGRAM_UNREACHABLE");
   if (/PHONE_NUMBER_BANNED/.test(code))
-    return new RequestError(403, "Этот номер заблокирован Telegram.");
+    return new RequestError(403, "PHONE_BANNED");
   const floodSeconds = code.match(/\bFLOOD_(?:PREMIUM_)?WAIT_(\d+)\b/)?.[1];
-  if (floodSeconds) return new RequestError(429, `Telegram ограничил запросы на ${floodSeconds} с.`);
-  if (/FLOOD/.test(code)) return new RequestError(429, "Telegram временно ограничил запросы.");
+  if (floodSeconds) return new RequestError(429, "FLOOD_WAIT_SECONDS", { seconds: Number(floodSeconds) });
+  if (/FLOOD/.test(code)) return new RequestError(429, "FLOOD_WAIT");
   if (/API_ID_INVALID|API_HASH_INVALID/.test(code))
-    return new RequestError(503, "Проверьте API ID и API Hash в настройках Plane.");
+    return new RequestError(503, "API_CREDENTIALS_INVALID");
   if (/PHONE_CODE_INVALID|PHONE_CODE_EMPTY|EMAIL_VERIFY_EXPIRED|EMAIL_CODE_INVALID/.test(code))
-    return new RequestError(400, "Проверьте код и попробуйте ещё раз.");
+    return new RequestError(400, "CODE_INVALID");
   if (/PASSWORD_HASH_INVALID/.test(code))
-    return new RequestError(400, "Неверный пароль двухэтапной проверки.");
+    return new RequestError(400, "PASSWORD_INVALID");
   if (/PHONE_NUMBER_INVALID|PHONE_NUMBER_UNOCCUPIED|sign.?up/i.test(code))
-    return new RequestError(400, "Проверьте номер существующего аккаунта Telegram.");
+    return new RequestError(400, "PHONE_INVALID");
   if (/PHONE_CODE_EXPIRED|PHONE_CODE_HASH_INVALID/.test(code))
-    return new RequestError(410, "Срок действия кода истёк. Запросите новый.");
+    return new RequestError(410, "CODE_EXPIRED");
   if (/SESSION_PASSWORD_NEEDED/.test(code))
-    return new RequestError(401, "Для этой сессии Telegram требует пароль двухэтапной проверки.");
+    return new RequestError(401, "PASSWORD_REQUIRED");
   if (/AUTH_KEY_PERM_EMPTY/.test(code))
-    return new RequestError(401, "В копии нет постоянного ключа сессии Telegram.");
+    return new RequestError(401, "SESSION_KEY_MISSING");
   if (/Payment is required/.test(code))
-    return new RequestError(422, "Telegram требует подтвердить вход в официальном приложении.");
-  return new RequestError(502, "Не удалось получить ответ от Telegram. Повторите попытку.");
+    return new RequestError(422, "CONFIRM_IN_APP");
+  return new RequestError(502, "TELEGRAM_FAILED");
 }
 
 function validCredentials({ apiId, apiHash } = {}) {
@@ -140,7 +140,7 @@ export function telegramRoutes({
 
   const batch = createRefreshJobs({ backups, queue, refresh });
 
-  api.use((_, res, next) => closing ? res.status(423).json({ error: "Хранилище Plane закрывается." }) : next());
+  api.use((_, res, next) => closing ? res.status(423).json({ error: "STORAGE_CLOSING", code: "STORAGE_CLOSING", params: {} }) : next());
   api.get("/config", (_, res) => {
     const locale = backups.setting("language");
     res.json({
@@ -152,31 +152,31 @@ export function telegramRoutes({
   });
   api.post("/preferences/language", json({ limit: "1kb" }), (req, res) => {
     const locale = req.body?.locale;
-    if (!validLanguage(locale)) throw new RequestError(400, "Язык не поддерживается.");
+    if (!validLanguage(locale)) throw new RequestError(400, "LANGUAGE_UNSUPPORTED");
     backups.saveSetting("language", locale);
     res.sendStatus(204);
   });
   api.get("/accounts/:id/login-history", (req, res) => {
     const { id } = req.params;
-    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     res.json(allowCodeReveal ? backups.loginHistory(id, queue.now()) : { enabled: false, events: [] });
   });
   api.post("/accounts/:id/login-history", json({ limit: "1kb" }), (req, res) => {
-    if (!allowCodeReveal) throw new RequestError(403, "История входов доступна в приложении Plane для Windows.");
+    if (!allowCodeReveal) throw new RequestError(403, "HISTORY_DESKTOP_ONLY");
     const { id } = req.params;
-    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "Аккаунт не найден.");
-    if (typeof req.body?.enabled !== "boolean") throw new RequestError(400, "Укажите состояние истории входов.");
+    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
+    if (typeof req.body?.enabled !== "boolean") throw new RequestError(400, "HISTORY_STATE_REQUIRED");
     backups.setLoginHistory(id, req.body.enabled);
     res.json(backups.loginHistory(id, queue.now()));
   });
   api.post("/telegram/pause/acknowledge", json({ limit: "4kb" }), (req, res) => {
-    if (req.body?.confirm !== true) throw new RequestError(400, "Подтвердите ручное возобновление запросов.");
+    if (req.body?.confirm !== true) throw new RequestError(400, "PAUSE_CONFIRM_REQUIRED");
     const now = queue.now();
     const pause = backups.pause("global", now);
     if (pause) {
       if (pause.code !== "FLOOD_WAIT_UNKNOWN" || pause.resumeAfter > now) throw pauseFailure(pause);
       if (activeImports || flows.size || batch.isRunning() || !queue.isIdle()) {
-        throw new RequestError(409, "Дождитесь остановки операций Telegram.");
+        throw new RequestError(409, "TELEGRAM_BUSY");
       }
       backups.clearUnknownPause(now);
     }
@@ -189,7 +189,7 @@ export function telegramRoutes({
     const hash = typeof req.body?.apiHash === "string" ? req.body.apiHash.trim().toLowerCase() : "";
     const next = { apiId: /^\d+$/.test(id) ? Number(id) : NaN, apiHash: hash };
     if (!validCredentials(next)) {
-      throw new RequestError(400, "Введите числовой API ID и API Hash из 32 шестнадцатеричных символов.");
+      throw new RequestError(400, "API_CREDENTIALS_FORMAT");
     }
     backups.saveCredentials(next.apiId, next.apiHash);
     credentials = next;
@@ -205,14 +205,14 @@ export function telegramRoutes({
     res.json({ removed });
   });
   api.delete("/accounts/:id/inactive", (req, res) => {
-    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(req.params.id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     const removed = backups.removeInactive(req.params.id);
-    if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
+    if (!removed.length) throw new RequestError(409, "SESSION_NOT_INACTIVE");
     queue.cancelAccount(req.params.id);
     res.json({ removed });
   });
   api.delete("/accounts/:id", (req, res) => {
-    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(req.params.id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     queue.cancelAccount(req.params.id);
     backups.remove(req.params.id);
     loginSnapshots.delete(req.params.id);
@@ -221,10 +221,10 @@ export function telegramRoutes({
   api.post("/accounts/:id/backup/:format", async (req, res) => {
     const { id, format } = req.params;
     if (!accountId(id) || !["session", "tdata"].includes(format)) {
-      throw new RequestError(404, "Формат резервной копии не найден.");
+      throw new RequestError(404, "BACKUP_FORMAT_NOT_FOUND");
     }
     const entry = backups.sessionEntry(id);
-    if (!entry) throw new RequestError(404, "Локальная сессия не найдена.");
+    if (!entry) throw new RequestError(404, "LOCAL_SESSION_NOT_FOUND");
     const desktop = format === "tdata";
     const bytes = desktop ? await desktopBackup(entry.session) : telethonBackup(entry.session);
     if (closing || backups.sessionVersion(id) !== entry.version) throw staleSession();
@@ -233,20 +233,20 @@ export function telegramRoutes({
 
   api.get("/accounts/:id/premium", (req, res) => {
     const profile = accountId(req.params.id) && backups.profile(req.params.id);
-    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    if (!profile) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     res.json(profile.premiumDetails ?? { active: Boolean(profile.premium), months: null, status: null, date: null });
   });
   api.post("/accounts/:id/premium-end", json({ limit: "4kb" }), (req, res) => {
     const { date } = req.body ?? {};
-    if (date !== null && !isCalendarDate(date)) throw new RequestError(400, "Укажите дату окончания Premium.");
+    if (date !== null && !isCalendarDate(date)) throw new RequestError(400, "PREMIUM_DATE_REQUIRED");
     if (!accountId(req.params.id) || !backups.setPremiumEnd(req.params.id, date)) {
-      throw new RequestError(404, "Аккаунт не найден.");
+      throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     }
     res.json({ date });
   });
 
   api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {
-    if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
+    if (!validCredentials(credentials)) throw new RequestError(503, "CREDENTIALS_MISSING");
     res.status(202).json(batch.start(req.body ?? {}));
   });
   api.get("/accounts/refresh/:job", (req, res) => res.json(batch.get(req.params.job)));
@@ -254,15 +254,15 @@ export function telegramRoutes({
 
   api.use((_, res, next) => {
     if (!validCredentials(credentials)) {
-      return res.status(503).json({ error: "Добавьте API ID и API Hash в настройках Plane." });
+      return res.status(503).json({ error: "CREDENTIALS_MISSING", code: "CREDENTIALS_MISSING", params: {} });
     }
     next();
   }, json({ limit: "4kb" }));
 
   function loginSession(id) {
-    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     const stored = backups.sessionEntry(id);
-    if (!stored) throw new RequestError(404, "Локальная сессия не найдена.");
+    if (!stored) throw new RequestError(404, "LOCAL_SESSION_NOT_FOUND");
     return stored;
   }
 
@@ -313,12 +313,12 @@ export function telegramRoutes({
   });
 
   api.post("/accounts/:id/login-messages/reveal", async (req, res) => {
-    if (!allowCodeReveal) throw new RequestError(403, "Коды можно открыть в приложении Plane для Windows.");
+    if (!allowCodeReveal) throw new RequestError(403, "REVEAL_DESKTOP_ONLY");
     const { id } = req.params;
     const stored = loginSession(id);
     const selected = req.body?.id;
-    if (!messageId(selected)) throw new RequestError(400, "Выберите событие входа.");
-    const unavailable = () => new TelegramFailure(404, "LOGIN_EVENT_UNAVAILABLE", "Код больше недоступен в Plane.");
+    if (!messageId(selected)) throw new RequestError(400, "LOGIN_EVENT_REQUIRED");
+    const unavailable = () => new TelegramFailure(404, "LOGIN_EVENT_UNAVAILABLE");
     const snapshot = loginSnapshots.get(id);
     const event = snapshot?.events.find((item) => item.id === selected && item.canReveal);
     const now = queue.now();
@@ -368,7 +368,7 @@ export function telegramRoutes({
   function limitImports(_, res, next) {
     const pause = queue.pause();
     if (pause) throw pauseFailure(pause);
-    if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
+    if (activeImports >= 2) throw new RequestError(429, "IMPORT_BUSY");
     const write = backups.beginAccountWrite();
     res.locals.accountWrite = write;
     activeImports++;
@@ -399,11 +399,11 @@ export function telegramRoutes({
         skipped++;
         failures = [lastFailure];
       }
-      issues.push(...failures.map((failure) => failure.message));
+      issues.push(...failures.map((failure) => failure.code));
       stop = failures.find((failure) => failure.scope === "global");
       if (!stop && failures.some((failure) => failure.transient) && ++networkFailures >= maxBatchNetworkFailures) {
-        stop = new TelegramFailure(502, "GROUP_UNAVAILABLE", "Импорт остановлен после трёх ошибок подключения.");
-        issues.push(stop.message);
+        stop = new TelegramFailure(502, "GROUP_UNAVAILABLE");
+        issues.push(stop.code);
       }
       if (stop) {
         skipped += jobs.length - index - 1;
@@ -415,9 +415,9 @@ export function telegramRoutes({
       profiles.delete(id);
       skipped++;
       lastFailure = staleSession();
-      issues.push(lastFailure.message);
+      issues.push(lastFailure.code);
     }
-    if (!profiles.size) throw stop ?? lastFailure ?? new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
+    if (!profiles.size) throw stop ?? lastFailure ?? new RequestError(400, issues[0] || "IMPORT_EMPTY");
     res.json({
       profiles: [...profiles.values()].map(({ profile }) => profile), skipped, issues: [...new Set(issues)].slice(0, 3),
       ...(stop && { code: stop.code, retryAt: stop.retryAt, scope: stop.scope }),
@@ -429,14 +429,14 @@ export function telegramRoutes({
   });
   api.post("/import/tdata", limitImports, upload(32, 128 * 1024, 1).array("files", 32), async (req, res) => {
     const passcode = req.body?.passcode ?? "";
-    if (typeof passcode !== "string" || passcode.length > 256) throw new RequestError(400, "Проверьте локальный код-пароль.");
+    if (typeof passcode !== "string" || passcode.length > 256) throw new RequestError(400, "PASSCODE_INVALID");
     await finishImport(res, await desktopSessions(req.files || [], passcode));
   });
 
   api.post("/import/backups", limitImports, uploadBackups, async (req, res) => {
     const passcode = req.body?.passcode ?? "";
     if (typeof passcode !== "string" || passcode.length > 256) {
-      throw new RequestError(400, "Проверьте локальный код-пароль tdata.");
+      throw new RequestError(400, "TDATA_PASSCODE_INVALID");
     }
     const { sources, issues } = await collectBackupSources(req.files || []);
     const jobs = [];
@@ -446,11 +446,11 @@ export function telegramRoutes({
         try {
           jobs.push(...await desktopSessions(source.files, passcode));
         } catch (error) {
-          issues.push(telegramError(error).message);
+          issues.push(telegramError(error).code);
         }
       }
     }
-    if (jobs.length > 100) throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
+    if (jobs.length > 100) throw new RequestError(400, "IMPORT_LIMIT", { max: 100 });
     await finishImport(res, jobs, issues);
   });
 
@@ -494,10 +494,10 @@ export function telegramRoutes({
   api.post("/phone/start", async (req, res) => {
     const phone = req.body?.phone;
     if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) {
-      throw new RequestError(400, "Введите номер в международном формате, начиная с +.");
+      throw new RequestError(400, "PHONE_FORMAT");
     }
     if (flows.size >= 6 || [...flows.values()].some((flow) => flow.phone === phone)) {
-      throw new RequestError(429, "Для этого входа уже запрошен код. Дождитесь завершения попытки.");
+      throw new RequestError(429, "PHONE_FLOW_EXISTS");
     }
     const id = randomUUID();
     const flow = {
@@ -510,7 +510,7 @@ export function telegramRoutes({
         const code = await call((client) => client.sendCode({ phone }));
         if (!("phoneCodeHash" in code)) return finishPhone(id, flow, ctx);
         if (code.type === "email_required" || code.type === "firebase") {
-          throw new RequestError(422, "Завершите настройку входа в официальном приложении Telegram и повторите попытку.");
+          throw new RequestError(422, "LOGIN_SETUP_IN_APP");
         }
         flow.hash = code.phoneCodeHash;
         flow.delivery = code.type;
@@ -528,10 +528,10 @@ export function telegramRoutes({
   api.post("/phone/verify", async (req, res) => {
     const { id, value } = req.body || {};
     const flow = flows.get(id);
-    if (!flow) throw new RequestError(410, "Срок действия кода истёк. Запросите новый.");
-    if (flow.busy) throw new RequestError(409, "Дождитесь завершения проверки.");
+    if (!flow) throw new RequestError(410, "CODE_EXPIRED");
+    if (flow.busy) throw new RequestError(409, "PHONE_VERIFY_BUSY");
     if (typeof value !== "string" || !value.trim() || value.length > (flow.stage === "password" ? 256 : 80)) {
-      throw new RequestError(400, flow.stage === "password" ? "Введите пароль Telegram." : "Введите код Telegram.");
+      throw new RequestError(400, flow.stage === "password" ? "PASSWORD_INPUT_REQUIRED" : "CODE_INPUT_REQUIRED");
     }
     flow.busy = true;
     const outcome = await phoneStep(res, id, flow, async (ctx, call) => {
@@ -565,7 +565,7 @@ export function telegramRoutes({
       if (failure.status === 410 || failure.scope === "global" || flow.attempts >= 5 || flow.closed) {
         await closeFlow(id);
         if (flow.attempts >= 5 && failure.status === 400) {
-          throw new RequestError(410, "Слишком много попыток. Запросите новый код.");
+          throw new RequestError(410, "TOO_MANY_ATTEMPTS");
         }
       }
       throw failure;
@@ -581,15 +581,19 @@ export function telegramRoutes({
     if (res.headersSent) return next(error);
     let failure = telegramError(error);
     if (error instanceof multer.MulterError) {
-      failure = new RequestError(400, "Не удалось принять файлы. Проверьте формат и размер.");
+      failure = new RequestError(400, "IMPORT_FILES_INVALID");
     } else if (error.type?.startsWith("entity.")) {
-      failure = new RequestError(400, "Проверьте данные для запроса.");
+      failure = new RequestError(400, "REQUEST_INVALID");
     }
     if (res.destroyed) return;
+    const code = failure.code ?? "UNKNOWN_ERROR";
     res.status(failure.status).json({
-      error: failure.message,
-      ...(failure.code && { code: failure.code, retryAt: failure.retryAt ?? null, scope: failure.scope ?? null,
-        resumeAfter: failure.resumeAfter }),
+      error: code,
+      code,
+      params: failure.params ?? {},
+      ...(failure.retryAt !== undefined && {
+        retryAt: failure.retryAt ?? null, scope: failure.scope ?? null, resumeAfter: failure.resumeAfter,
+      }),
     });
   });
   api.stop = async () => {

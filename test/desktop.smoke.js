@@ -5,17 +5,25 @@ import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
 import { _electron as electron } from "playwright";
 import { openBackups } from "../backups.js";
+import { uiText } from "../ui-text.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
 import { writeStringSession } from "@mtcute/core/utils.js";
 
 const masterPassword = "Synthetic Windows test password";
 
+async function lockLocale(page) {
+  await page.waitForFunction(() => document.documentElement.lang && !document.getElementById("submit").disabled);
+  return page.evaluate(() => document.documentElement.lang);
+}
+
 async function unlock(page, setup) {
   await page.waitForURL(/\/locked\.html$/);
-  await page.getByLabel("Мастер-пароль", { exact: true }).fill(masterPassword);
-  if (setup) await page.getByLabel("Повторите мастер-пароль").fill(masterPassword);
-  await page.getByRole("button", { name: setup ? "Создать хранилище" : "Разблокировать" }).click();
+  const locale = await lockLocale(page);
+  const lock = uiText[locale].lock;
+  await page.getByLabel(lock.passwordLabel, { exact: true }).fill(masterPassword);
+  if (setup) await page.getByLabel(lock.confirmLabel, { exact: true }).fill(masterPassword);
+  await page.getByRole("button", { name: setup ? lock.create : lock.unlock, exact: true }).click();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:/, { timeout: 15_000 }).catch(async (error) => {
     const text = await page.locator("#error").textContent().catch(() => "");
     throw new Error(text ? "Desktop unlock failed: " + text : error.message);
@@ -103,9 +111,11 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
       await disconnected(prior);
       await assert.rejects(() => fetch(exportUrl, { method: "POST", signal: AbortSignal.timeout(500) }));
 
-      await page.getByLabel("Мастер-пароль", { exact: true }).fill("Wrong synthetic password");
-      await page.getByRole("button", { name: "Разблокировать" }).click();
-      await page.getByText(/Неверный мастер-пароль/).waitFor();
+      const lockLocaleBefore = await lockLocale(page);
+      const firstLock = uiText[lockLocaleBefore].lock;
+      await page.locator("#password").fill("Wrong synthetic password");
+      await page.getByRole("button", { name: firstLock.unlock, exact: true }).click();
+      await page.getByText(uiText[lockLocaleBefore].errors.VAULT_WRONG_PASSWORD).waitFor();
       await unlock(page, false);
       await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
     } finally {
@@ -199,7 +209,10 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
     await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
     await modal.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.getByRole("button", { name: "Lock vault", exact: true }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await lockLocale(page), "en");
+    await page.getByRole("button", { name: "Unlock", exact: true }).waitFor();
     await unlock(page, false);
     await page.getByRole("button", { name: "Update available" }).waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke), {

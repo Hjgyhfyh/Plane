@@ -3,9 +3,9 @@ import { tl } from "@mtcute/core";
 import { RequestError } from "./request-error.js";
 
 export class TelegramFailure extends RequestError {
-  constructor(status, code, message, { retryAt = null, scope = null, transient = false, resumeAfter } = {}) {
-    super(status, message);
-    this.code = code;
+  constructor(status, code, params = {}, { retryAt = null, scope = null, transient = false, resumeAfter } = {}) {
+    super(status, code, params);
+    this.name = "TelegramFailure";
     this.retryAt = retryAt;
     this.scope = scope;
     this.transient = transient;
@@ -13,21 +13,17 @@ export class TelegramFailure extends RequestError {
   }
 }
 
-export const interrupted = () => new TelegramFailure(409, "CANCELLED", "Операция отменена.");
-export const staleSession = () => new TelegramFailure(409, "SESSION_CHANGED", "Сессия изменена или удалена.");
+export const interrupted = () => new TelegramFailure(409, "CANCELLED");
+export const staleSession = () => new TelegramFailure(409, "SESSION_CHANGED");
 export const maxBatchNetworkFailures = 3;
 const unknownFloodCooldown = 60 * 60_000;
 
 export function pauseFailure(pause) {
   const { code, retryAt, scope, resumeAfter } = pause;
   if (code === "AUTH_KEY_DUPLICATED") {
-    return new TelegramFailure(401, code, "Telegram аннулировал дублированную сессию. Войдите заново.", {
-      scope: "session",
-    });
+    return new TelegramFailure(401, code, {}, { scope: "session" });
   }
-  return new TelegramFailure(429, code, retryAt === null
-    ? "Telegram ограничил запросы и не указал срок ожидания."
-    : "Telegram приостановил запросы. Дождитесь окончания паузы.", { retryAt, scope, resumeAfter });
+  return new TelegramFailure(429, retryAt === null ? "FLOOD_WAIT_UNKNOWN" : code, {}, { retryAt, scope, resumeAfter });
 }
 
 export function floodWait(error, now) {
@@ -97,7 +93,7 @@ export function createTelegramQueue({
         const failure = requestSignal.aborted ? requestSignal.reason : error;
         if (!temporaryFailure(failure)) throw failure;
         if (index >= retries) {
-          throw new TelegramFailure(502, "NETWORK_UNAVAILABLE", "Не удалось получить ответ от Telegram.", { transient: true });
+          throw new TelegramFailure(502, "NETWORK_UNAVAILABLE", {}, { transient: true });
         }
         await wait([5_000, 15_000][index] + jitter(), signal);
       }
@@ -110,7 +106,7 @@ export function createTelegramQueue({
     if (active) return Promise.reject(pauseFailure(active));
     let job = jobs.get(key);
     if (!job || job.controller.signal.aborted) {
-      if (jobs.size >= 256) return Promise.reject(new TelegramFailure(409, "QUEUE_FULL", "Дождитесь завершения запросов."));
+      if (jobs.size >= 256) return Promise.reject(new TelegramFailure(409, "QUEUE_FULL"));
       const controller = new AbortController();
       job = { controller, accountId, subscribers: 0 };
       const entry = job;

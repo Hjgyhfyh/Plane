@@ -6,10 +6,14 @@ import { databaseKind, vaultPaths } from "../vault-paths.js";
 const kdf = { memory: 65_536, passes: 3, parallelism: 1, tagLength: 32 };
 const aad = Buffer.from("Plane vault key v1");
 
+function vaultError(code, message, params = {}) {
+  return Object.assign(new Error(message), { code, params });
+}
+
 function bytes(value, length) {
   const buffer = Buffer.from(value, "base64");
   if (buffer.length !== length || buffer.toString("base64") !== value) {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED", "Повреждён заголовок ключа Plane.");
   }
   return buffer;
 }
@@ -46,7 +50,7 @@ async function wrapKey(secret, password) {
 async function unwrapKey(value, password) {
   const envelope = JSON.parse(value);
   if (envelope.version !== 1 || Object.entries(kdf).some(([field, amount]) => envelope.kdf?.[field] !== amount)) {
-    throw new Error("Версия ключа Plane несовместима с приложением.");
+    throw vaultError("VAULT_VERSION_INCOMPATIBLE", "Версия ключа Plane несовместима с приложением.");
   }
   const salt = bytes(envelope.salt, 16);
   const iv = bytes(envelope.iv, 12);
@@ -63,7 +67,7 @@ async function unwrapKey(value, password) {
       return secret;
     } catch {
       secret.fill(0);
-      throw new Error("Неверный мастер-пароль или повреждён ключ Plane.");
+      throw vaultError("VAULT_WRONG_PASSWORD", "Неверный мастер-пароль или повреждён ключ Plane.");
     }
   } finally {
     key.fill(0);
@@ -87,10 +91,10 @@ async function saveKey(path, value, safeStorage, replace) {
 export async function unlockVaultKey({ directory, password, safeStorage, allowCreate = true }) {
   const paths = vaultPaths(directory);
   if (typeof password !== "string" || !password.length || Buffer.byteLength(password) > 1024) {
-    throw new Error("Введите мастер-пароль длиной до 1024 байт.");
+    throw vaultError("VAULT_PASSWORD_LENGTH", "Введите мастер-пароль длиной до 1024 байт.");
   }
   if (!await safeStorage.isAsyncEncryptionAvailable()) {
-    throw new Error("Защита ключей Windows сейчас недоступна.");
+    throw vaultError("VAULT_PROTECTOR_UNAVAILABLE", "Защита ключей Windows сейчас недоступна.");
   }
   if (existsSync(paths.key)) {
     let decoded;
@@ -102,7 +106,7 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
       decoded = await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64"));
       if (decoded.isTemporarilyUnavailable || !decoded.result) throw new Error("Key unavailable");
     } catch {
-      throw new Error("Ключ Plane недоступен в этом профиле Windows или повреждён.");
+      throw vaultError("VAULT_KEY_UNAVAILABLE", "Ключ Plane недоступен в этом профиле Windows или повреждён.");
     }
     const secret = await unwrapKey(decoded.result, password);
     if (decoded.shouldReEncrypt) {
@@ -116,9 +120,12 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
     return secret;
   }
   if (!allowCreate || existsSync(paths.marker) || existsSync(paths.recovery) || databaseKind(paths.database) === "protected") {
-    throw new Error("Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
+    throw vaultError("VAULT_KEY_MISSING",
+      "Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
   }
-  if ([...password].length < 12) throw new Error("Новый мастер-пароль должен содержать не менее 12 символов.");
+  if ([...password].length < 12) {
+    throw vaultError("VAULT_PASSWORD_SHORT", "Новый мастер-пароль должен содержать не менее 12 символов.");
+  }
   const secret = randomBytes(32);
   try {
     await saveKey(paths.key, await wrapKey(secret, password), safeStorage, false);

@@ -1,5 +1,9 @@
 import { backupFileType, maxImportBytes, maxImportFiles } from "./import-formats.js";
 
+export function codedError(code, params = {}) {
+  return Object.assign(new Error(code), { code, params });
+}
+
 export function selectedBackups(files) {
   return Array.from(files, (file) => ({ file, path: file.webkitRelativePath || file.name }))
     .filter(({ path }) => backupFileType(path));
@@ -13,7 +17,7 @@ export async function droppedBackups(transfer) {
   let inspected = 0;
   async function walk(entry) {
     if (++inspected > 10_000 || files.length > maxImportFiles) {
-      throw new Error("Слишком много файлов. Разделите резервные копии на несколько партий.");
+      throw codedError("IMPORT_FILES_LIMIT");
     }
     if (entry.isFile) {
       if (backupFileType(entry.name)) {
@@ -39,9 +43,9 @@ export async function droppedBackups(transfer) {
 }
 
 export function batchForm(files, passcode) {
-  if (!files.length) throw new Error("Добавьте .session, ZIP или папку tdata.");
+  if (!files.length) throw codedError("IMPORT_EMPTY");
   if (files.length > maxImportFiles || files.reduce((total, { file }) => total + file.size, 0) > maxImportBytes) {
-    throw new Error("Разделите резервные копии на партии до 100 файлов и 96 МБ.");
+    throw codedError("IMPORT_BATCH_INVALID");
   }
   const body = new FormData();
   body.set("passcode", passcode);
