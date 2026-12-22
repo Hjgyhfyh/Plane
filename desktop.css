@@ -256,3 +256,6 @@
 .plane-desktop .account-filters {
   font-size: 11px;
 }
+.plane-desktop .account-notes-wrap {
+  width: min(390px, 100%);
+}

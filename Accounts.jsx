@@ -14,6 +14,9 @@ import {
   UserRound,
   FileKey,
   FolderArchive,
+  Folder,
+  FolderPlus,
+  Pencil,
   ArrowDownWideNarrow,
   KeyRound,
   Settings,
@@ -23,6 +26,7 @@ import {
   SlidersHorizontal,
   Tag,
 } from "lucide-react";
+import LiquidGlass from "liquid-glass-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
@@ -52,8 +56,21 @@ import {
   validateSavedFilters,
 } from "./filters.js";
 import {
-  deleteInactive, deleteProfile, downloadBackup, listProfiles, listSavedFilters, post, saveSavedFilters,
-  setFavorite as saveFavorite, setTags as saveTags,
+  createFolder,
+  deleteFolder,
+  deleteInactive,
+  deleteProfile,
+  downloadBackup,
+  listFolders,
+  listProfiles,
+  listSavedFilters,
+  moveAccount,
+  post,
+  renameFolder,
+  saveNotes,
+  saveSavedFilters,
+  setFavorite as saveFavorite,
+  setTags as saveTags,
 } from "./profiles.js";
 
 function Username({ user }) {
@@ -69,6 +86,8 @@ function Username({ user }) {
   );
 }
 
+const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
+const sortedFolders = (rows) => [...rows].sort((first, second) => names.compare(first.name, second.name));
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
 const errorMessage = (error) => error instanceof TypeError
@@ -104,6 +123,44 @@ function Avatar({ user }) {
     </span>
   );
 }
+function AccountNote({ account, onSaved, onError }) {
+  const saved = account.notes ?? "";
+  const [draft, setDraft] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const pending = draft.trim() !== saved;
+  async function save() {
+    if (!pending || saving) return;
+    setSaving(true);
+    try {
+      const result = await saveNotes(account.id, draft);
+      setDraft(result.notes);
+      onSaved(result.notes);
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="account-notes-wrap">
+      <LiquidGlass className="account-notes-glass" cornerRadius={16} padding="0" blurAmount={0.06}
+        displacementScale={10} saturation={115} aberrationIntensity={1} elasticity={0} mode="standard">
+        <div className="account-notes">
+          <label htmlFor={`account-note-${account.id}`}>Заметка</label>
+          <textarea id={`account-note-${account.id}`} rows={3} maxLength={4000} value={draft}
+            placeholder="Только на этом компьютере" disabled={saving}
+            onChange={(event) => setDraft(event.target.value)} />
+          <div className="account-notes-footer">
+            <small>Локально, не отправляется в Telegram</small>
+            <button type="button" className="notes-save" disabled={!pending || saving} onClick={save}>
+              {saving ? "Сохранение…" : "Сохранить"}
+            </button>
+          </div>
+        </div>
+      </LiquidGlass>
+    </div>
+  );
+}
 export function Accounts({ configured: initialConfigured, pause, initialLocale, onPauseAcknowledged }) {
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
@@ -130,13 +187,25 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [tagInput, setTagInput] = useState("");
   const [savingTags, setSavingTags] = useState(false);
   const [savingFavorite, setSavingFavorite] = useState(false);
+  const [folders, setFolders] = useState([]);
+  const [folderFilter, setFolderFilter] = useState("all");
+  const [folderName, setFolderName] = useState("");
+  const [folderError, setFolderError] = useState("");
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [renaming, setRenaming] = useState(null);
+  const [movingFolder, setMovingFolder] = useState(false);
   const [initialFiles, setInitialFiles] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
+  const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
-  const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
+  const activeFolderFilter = folderFilter === "all" || folderFilter === "none" ||
+    folders.some((folder) => folder.id === folderFilter) ? folderFilter : "all";
+  const folderList = activeFolderFilter === "all" ? list
+    : list.filter((row) => activeFolderFilter === "none" ? !row.folderId : row.folderId === activeFolderFilter);
+  const visible = filterAccounts(folderList, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
   const tagOptions = Array.from(new Set([
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
@@ -234,6 +303,15 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       clearTimeout(animationTimer.current);
     };
   }, [guard]);
+  useEffect(() => {
+    let active = true;
+    listFolders().then((rows) => {
+      if (active) setFolders(sortedFolders(rows));
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   function modal(m, files = null) {
     say("");
     setCodesFor(null);
@@ -430,6 +508,80 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setSavingLanguage(false);
     }
   }
+  function openFolders() {
+    setFolderName("");
+    setFolderError("");
+    setRenaming(null);
+    modal("folders");
+  }
+  async function addFolder(event) {
+    event.preventDefault();
+    const name = folderName.trim();
+    if (!name) {
+      setFolderError("Введите название папки.");
+      return;
+    }
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      const folder = await createFolder(name);
+      setFolders((rows) => sortedFolders([...rows.filter((row) => row.id !== folder.id), folder]));
+      setFolderName("");
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function saveFolderRename(event) {
+    event.preventDefault();
+    if (!renaming) return;
+    const name = renaming.name.trim();
+    if (!name) {
+      setFolderError("Введите название папки.");
+      return;
+    }
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      const folder = await renameFolder(renaming.id, name);
+      setFolders((rows) => sortedFolders(rows.map((row) => row.id === folder.id ? folder : row)));
+      setRenaming(null);
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function removeFolder(folderId) {
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      await deleteFolder(folderId);
+      setFolders((rows) => rows.filter((row) => row.id !== folderId));
+      guard.invalidate();
+      set((rows) => rows.map((row) => row.folderId === folderId ? { ...row, folderId: null } : row));
+      setFolderFilter((current) => current === folderId ? "all" : current);
+      setRenaming((current) => current?.id === folderId ? null : current);
+      toast("Папка удалена");
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function changeAccountFolder(folderId) {
+    if (!id || movingFolder) return;
+    setMovingFolder(true);
+    try {
+      const result = await moveAccount(id, folderId);
+      changeProfile(id, "folderId", result.folderId);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      setMovingFolder(false);
+    }
+  }
   const settings = (
     <div className="app-tools">
       <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
@@ -539,6 +691,24 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </button>
                 )}
               </div>
+              <div className="folder-bar">
+                <label className="folder-filter">
+                  <Folder aria-hidden="true" />
+                  <select aria-label="Папка" value={activeFolderFilter} onChange={(event) => {
+                    setFolderFilter(event.target.value);
+                    nav.current.scrollTop = 0;
+                  }}>
+                    <option value="all">Все аккаунты</option>
+                    <option value="none">Без папки</option>
+                    {folders.map((folder) => (
+                      <option key={folder.id} value={folder.id}>{folder.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" className="folder-manage" aria-label="Папки" title="Папки" onClick={openFolders}>
+                  <FolderPlus aria-hidden="true" />
+                </button>
+              </div>
               <div className="account-list-controls">
                 <label className="account-sort">
                   <ArrowDownWideNarrow aria-hidden="true" />
@@ -647,7 +817,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               {pauseNotice}
               <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
-                {!visible.length && <p>Ничего не найдено</p>}
+                {!visible.length && (
+                  <p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки"
+                    : activeFolderFilter !== "all" ? "В папке пока нет аккаунтов"
+                      : "Ничего не найдено"}</p>
+                )}
                 {visible.map((u, index) => (
                   <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
                     <input type="checkbox" className="refresh-account-select" checked={marked.has(u.id)}
@@ -780,8 +954,26 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
                       <dd>{formatStars(user.stars)}</dd>
                     </div>
+                    <div className="account-folder-row">
+                      <dt><Folder aria-hidden="true" />Папка</dt>
+                      <dd>
+                        <select className="account-folder-select" aria-label="Папка аккаунта"
+                          value={folders.some((folder) => folder.id === user.folderId) ? user.folderId : ""}
+                          disabled={movingFolder}
+                          onChange={(event) => changeAccountFolder(event.target.value || null)}>
+                          <option value="">Без папки</option>
+                          {folders.map((folder) => (
+                            <option key={folder.id} value={folder.id}>{folder.name}</option>
+                          ))}
+                        </select>
+                      </dd>
+                    </div>
                     {!isInactive(user) && <PremiumDetails user={user} onProfileChange={changeProfile} />}
                   </dl>
+                  <AccountNote key={id} account={user} onSaved={(notes) => {
+                    changeProfile(id, "notes", notes);
+                    toast("Заметка сохранена");
+                  }} onError={toast} />
                   <div className="account-backups" role="group" aria-label="Резервные копии">
                     <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
                       <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Скачать .session"}
@@ -795,7 +987,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
                 </div>
               </div>
-            </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
+            </section> : <section><p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки."
+              : activeFolderFilter !== "all" ? "В этой папке пока нет аккаунтов."
+                : premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
           </div>
         )}
         {dragging && (
@@ -827,6 +1021,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setBusy(false);
           setDialogDragging(false);
           setInitialFiles(null);
+          setFolderName("");
+          setFolderError("");
+          setRenaming(null);
+          setFolderBusy(false);
         }}
       >
         <button
@@ -850,6 +1048,80 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           </div>
         ) : mode === "add" && (
           <AddAccount initialFiles={initialFiles} onDropHandled={() => setInitialFiles(null)} busy={busy} setBusy={setBusy} onAdded={added} />
+        )}
+        {mode === "folders" && (
+          <div className="folders-dialog">
+            <h2 id="account-dialog-title">Папки</h2>
+            <p className="account-help">Папки и заметки хранятся в Plane локально и не отправляются в Telegram.</p>
+            <form className="folder-create" onSubmit={addFolder}>
+              <input aria-label="Название новой папки" placeholder="Название папки" maxLength={60}
+                value={folderName} disabled={folderBusy}
+                onChange={(event) => {
+                  setFolderName(event.target.value);
+                  setFolderError("");
+                }} />
+              <button type="submit" className="folder-submit" disabled={folderBusy || !folderName.trim()}>
+                Создать
+              </button>
+            </form>
+            {folderError && <p className="form-error" role="alert">{folderError}</p>}
+            {folders.length ? (
+              <ul className="folder-list">
+                {folders.map((folder) => (
+                  <li key={folder.id}>
+                    {renaming?.id === folder.id ? (
+                      <form className="folder-rename" onSubmit={saveFolderRename}>
+                        <input aria-label={`Новое название папки ${folder.name}`} maxLength={60} autoFocus
+                          value={renaming.name} disabled={folderBusy}
+                          onChange={(event) => {
+                            setRenaming({ id: folder.id, name: event.target.value });
+                            setFolderError("");
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Escape") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setRenaming(null);
+                            setFolderError("");
+                          }} />
+                        <button type="submit" aria-label="Сохранить название"
+                          disabled={folderBusy || !renaming.name.trim()}>
+                          <Check aria-hidden="true" />
+                        </button>
+                        <button type="button" aria-label="Отмена" disabled={folderBusy}
+                          onClick={() => {
+                            setRenaming(null);
+                            setFolderError("");
+                          }}>
+                          <X aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="folder-name">
+                          <Folder aria-hidden="true" />
+                          {folder.name}
+                        </span>
+                        <button type="button" aria-label={`Переименовать папку ${folder.name}`}
+                          title="Переименовать" disabled={folderBusy}
+                          onClick={() => {
+                            setRenaming({ id: folder.id, name: folder.name });
+                            setFolderError("");
+                          }}>
+                          <Pencil aria-hidden="true" />
+                        </button>
+                        <button type="button" aria-label={`Удалить папку ${folder.name}`}
+                          title="Удалить" disabled={folderBusy}
+                          onClick={() => removeFolder(folder.id)}>
+                          <Trash2 aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="folders-empty">Папок пока нет</p>}
+          </div>
         )}
         {mode === "settings" && (
           <>
