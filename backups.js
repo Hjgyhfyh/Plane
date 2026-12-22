@@ -19,10 +19,17 @@ export function openBackups() {
     CREATE TABLE IF NOT EXISTS telegram_credentials (
       id INTEGER PRIMARY KEY CHECK (id = 1), apiId INTEGER NOT NULL, apiHash TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_connections (
+      key TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL
+    );
   `);
   const upsert = db.prepare(`INSERT INTO accounts VALUES (?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET profile = excluded.profile,
     session = excluded.session, updated = excluded.updated`);
+  const getProfile = db.prepare("SELECT profile FROM accounts WHERE id = ?");
+  const connection = db.prepare(`INSERT INTO session_connections VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET owner = excluded.owner, expires = excluded.expires
+    WHERE session_connections.expires < ?`);
   return {
     credentials() {
       return db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1").get();
@@ -32,7 +39,40 @@ export function openBackups() {
         ON CONFLICT(id) DO UPDATE SET apiId = excluded.apiId, apiHash = excluded.apiHash`).run(apiId, apiHash);
     },
     save(profile, session) {
-      upsert.run(profile.id, JSON.stringify(profile), session, Date.now());
+      const previous = getProfile.get(profile.id);
+      const premiumEndsOn = previous ? JSON.parse(previous.profile).premiumEndsOn : profile.premiumEndsOn;
+      const saved = { ...profile, ...(premiumEndsOn && { premiumEndsOn }) };
+      upsert.run(profile.id, JSON.stringify(saved), session, Date.now());
+      return saved;
+    },
+    setPremiumEnd(id, date) {
+      return db.prepare("UPDATE accounts SET profile = json_set(profile, '$.premiumEndsOn', ?) WHERE id = ?")
+        .run(date, id).changes > 0;
+    },
+    setPremiumActive(id, active) {
+      db.prepare("UPDATE accounts SET profile = json_set(profile, '$.premium', json(?)) WHERE id = ?")
+        .run(JSON.stringify(active), id);
+    },
+    health() {
+      return db.prepare("SELECT id, json_extract(profile, '$.sessionHealth') AS health FROM accounts")
+        .all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null }));
+    },
+    setHealth(id, session, health) {
+      db.prepare(`UPDATE accounts SET profile = json_set(profile, '$.sessionHealth', json(?))
+        WHERE id = ? AND session = ?`).run(JSON.stringify(health), id, session);
+    },
+    acquireConnection(key, owner, now) {
+      return connection.run(key, owner, now + 120_000, now).changes > 0;
+    },
+    releaseConnection(key, owner) {
+      db.prepare("DELETE FROM session_connections WHERE key = ? AND owner = ?").run(key, owner);
+    },
+    removeInactive(id) {
+      const state = "json_extract(profile, '$.sessionHealth.state') = 'inactive'";
+      const removed = id
+        ? db.prepare(`DELETE FROM accounts WHERE id = ? AND ${state} RETURNING id`).all(id)
+        : db.prepare(`DELETE FROM accounts WHERE ${state} RETURNING id`).all();
+      return removed.map((row) => row.id);
     },
     list() {
       return db.prepare("SELECT profile FROM accounts ORDER BY updated DESC, rowid DESC")

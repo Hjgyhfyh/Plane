@@ -28,6 +28,19 @@ export async function listProfiles() {
   return (await accountRequest()).json();
 }
 
+export async function listSessionHealth(signal) {
+  return (await accountRequest("/health", { signal })).json();
+}
+
+export async function deleteInactive(id) {
+  const path = id ? `/${id}/inactive` : "/inactive";
+  return (await accountRequest(path, { method: "DELETE" })).json();
+}
+
+export async function accountPremium(id, signal) {
+  return (await accountRequest(`/${id}/premium`, { signal })).json();
+}
+
 export async function deleteProfile(id) {
   await accountRequest("/" + id, { method: "DELETE" });
 }

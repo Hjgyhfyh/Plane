@@ -43,6 +43,10 @@ if errorlevel 1 (
 )
 
 :launch
+if /i "%~1"=="--runtime-path" (
+  echo "%PLANE_NODE_HOME%"
+  exit /b 0
+)
 set "PATH=%PLANE_NODE_HOME%;%PATH%"
 if not defined NODE_USE_SYSTEM_CA set "NODE_USE_SYSTEM_CA=1"
 "%PLANE_NODE_HOME%\node.exe" "%~dp0launcher.mjs"

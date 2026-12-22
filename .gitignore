@@ -2,6 +2,7 @@
 !.env.example
 node_modules/
 dist/
+release/
 tdata/
 *.session*
 *.sqlite*

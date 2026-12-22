@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useState, useRef } from "react";
 
 import {
   Plus,
@@ -18,6 +18,8 @@ import {
   KeyRound,
   Settings,
   UploadCloud,
+  Ghost,
+  CircleAlert,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
@@ -26,7 +28,9 @@ import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
-import { deleteProfile, downloadBackup, listProfiles } from "./profiles.js";
+import { PremiumDetails } from "./PremiumDetails.jsx";
+import { WindowControls } from "./WindowControls.jsx";
+import { deleteInactive, deleteProfile, downloadBackup, listProfiles, listSessionHealth } from "./profiles.js";
 
 function Username({ user }) {
   return (
@@ -42,7 +46,8 @@ function Username({ user }) {
 }
 
 const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
-const hasFiles = (event) => Array.from(event.dataTransfer.types).includes("Files");
+const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
 
 function starsValue(balance) {
   return BigInt(balance.amount) * 1_000_000_000n + BigInt(balance.nanos);
@@ -63,32 +68,18 @@ function formatStars(balance) {
   return (total < 0n ? "−" : "") + whole + (fraction ? "," + fraction : "");
 }
 
-function Silk() {
+function PlaneBrand() {
   return (
-    <svg
-      className="silk"
-      viewBox="0 0 1440 900"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      {Array.from({ length: 210 }, (_, i) => {
-        const t = i / 210;
-        return (
-          <path
-            key={i}
-            d={`M-50 ${190 + 570 * t} C280 ${140 + 740 * t} 410 ${1000 - 110 * t} 850 ${590 - 180 * t} S1220 ${100 + 540 * t} 1500 ${170 + 490 * t}`}
-            fill="none"
-            stroke="white"
-            opacity={0.035 + 0.45 * Math.pow(1 - t, 6) + 0.13 * Math.pow(t, 6)}
-            strokeWidth=".85"
-          />
-        );
-      })}
-    </svg>
+    <strong className="plane-brand">
+      <span className="brand-icon"><Send fill="currentColor" aria-hidden="true" /></span>
+      Plane
+    </strong>
   );
 }
 function Avatar({ user }) {
   const [failed, fail] = useState(null);
+  if (isInactive(user)) return <span className="avatar avatar-inactive"><Ghost aria-hidden="true" /></span>;
+  const initials = user.name?.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase();
   return (
     <span className="avatar">
       {user.photo && failed !== user.photo ? (
@@ -99,13 +90,12 @@ function Avatar({ user }) {
           onError={() => fail(user.photo)}
           alt=""
         />
-      ) : (
-        <UserRound aria-hidden="true" />
-      )}
+      ) : initials ? <span aria-hidden="true">{initials}</span> : <UserRound aria-hidden="true" />}
     </span>
   );
 }
 export function Accounts({ configured: initialConfigured }) {
+  const desktop = Boolean(window.planeDesktop);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -117,6 +107,7 @@ export function Accounts({ configured: initialConfigured }) {
   const [premiumOnly, setPremiumOnly] = useState(false);
   const [initialFiles, setInitialFiles] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
   const dragDepth = useRef(0);
   const animationTimer = useRef();
@@ -132,7 +123,7 @@ export function Accounts({ configured: initialConfigured }) {
   if (sort === "stars") visible.sort(compareStars);
   const nav = useRef();
   function navigate(e) {
-    const buttons = Array.from(nav.current.querySelectorAll("button"));
+    const buttons = Array.from(nav.current.querySelectorAll(".account-item"));
     const i = buttons.indexOf(e.target);
     const next = {
       ArrowDown: i + 1,
@@ -150,6 +141,36 @@ export function Accounts({ configured: initialConfigured }) {
   const [selected, select] = useState(null);
   const user = visible.find((u) => u.id === selected) || visible[0];
   const id = user?.id;
+  const inactiveCount = list.filter(isInactive).length;
+  const changeProfile = useCallback((accountId, field, value) => {
+    set((rows) => rows.map((row) => row.id === accountId && row[field] !== value ? { ...row, [field]: value } : row));
+  }, []);
+  useEffect(() => {
+    if (!configured || loading) return;
+    const controller = new AbortController();
+    let timerId;
+    async function check() {
+      try {
+        const health = new Map((await listSessionHealth(controller.signal)).map((row) => [row.id, row.health]));
+        if (!controller.signal.aborted) {
+          set((rows) => rows.map((row) => {
+            const next = health.get(row.id);
+            return next && next.checkedAt > (row.sessionHealth?.checkedAt ?? 0)
+              ? { ...row, sessionHealth: next } : row;
+          }));
+        }
+      } catch {
+        // A temporary connection failure leaves the last verified status in place.
+      } finally {
+        if (!controller.signal.aborted) timerId = setTimeout(check, 5000);
+      }
+    }
+    void check();
+    return () => {
+      controller.abort();
+      clearTimeout(timerId);
+    };
+  }, [configured, loading]);
   const [mode, show] = useState(""),
     dialog = useRef(),
     [note, say] = useState(""),
@@ -202,16 +223,18 @@ export function Accounts({ configured: initialConfigured }) {
     dialog.current.close();
     toast(skipped ? `Добавлено: ${profiles.length}. Пропущено: ${skipped}.` : `Добавлено: ${profiles.length}`);
   }
-  async function dropOnWindow(event) {
+  async function dropFiles(event, insideDialog = false) {
     if (!hasFiles(event)) return;
     event.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!configured || busy || dialog.current.open) return;
+    setDialogDragging(false);
+    if (!configured || busy || (insideDialog ? mode !== "add" : dialog.current.open)) return;
     try {
       const files = await droppedBackups(event.dataTransfer);
       if (!files.length) throw new Error("Перетащите .session, ZIP или папку tdata.");
-      if (!dialog.current.open) modal("add", files);
+      if (insideDialog && dialog.current.open) setInitialFiles(files);
+      else if (!insideDialog && !dialog.current.open) modal("add", files);
     } catch (error) {
       toast(error.message);
     }
@@ -226,24 +249,35 @@ export function Accounts({ configured: initialConfigured }) {
       setBackup(null);
     }
   }
-  async function remove() {
+  function removeRows(removed) {
+    const ids = new Set(removed);
+    set((rows) => rows.filter((row) => !ids.has(row.id)));
+    select((current) => ids.has(current) ? null : current);
+  }
+  async function remove(quickId) {
     setBusy(true);
     try {
-      await deleteProfile(id);
-      const rows = list.filter((row) => row.id !== id);
-      set(rows);
-      select(rows[Math.min(list.indexOf(user), rows.length - 1)]?.id || null);
-      search("");
-      dialog.current.close();
+      if (quickId || mode === "remove-inactive") {
+        const { removed } = await deleteInactive(quickId);
+        removeRows(removed);
+        toast(`Удалено: ${removed.length}`);
+      } else {
+        await deleteProfile(id);
+        removeRows([id]);
+      }
+      if (!quickId) dialog.current.close();
     } catch (error) {
       toast(error.message);
     } finally {
       setBusy(false);
     }
   }
+  const settings = configured && (
+    <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
+      title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
+  );
   return (
     <>
-      <Silk />
       <main className="plane-window" aria-busy={loading}
         onDragEnter={(event) => {
           if (!hasFiles(event)) return;
@@ -261,17 +295,11 @@ export function Accounts({ configured: initialConfigured }) {
         onDragLeave={() => {
           if (dragDepth.current > 0 && --dragDepth.current === 0) setDragging(false);
         }}
-        onDrop={dropOnWindow}>
-        <header className="plane-header">
-          <strong>
-            <Send fill="white" aria-hidden="true" />
-            Plane
-          </strong>
-          {configured && (
-            <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
-              onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
-          )}
-        </header>
+        onDrop={(event) => dropFiles(event)}>
+        {desktop ? <WindowControls /> : <header className="plane-header"><PlaneBrand />{settings}</header>}
+        {desktop && (!configured || loading || !list.length) && (
+          <div className="desktop-empty-brand"><PlaneBrand />{settings}</div>
+        )}
         {!configured ? (
           <div className="welcome api-welcome">
             <div className="setup-icon"><KeyRound aria-hidden="true" /></div>
@@ -308,9 +336,13 @@ export function Accounts({ configured: initialConfigured }) {
         ) : (
           <div className="workspace">
             <aside>
-              <h1>
-                Аккаунты <small>{list.length}</small>
-              </h1>
+              {desktop && <div className="sidebar-brand"><PlaneBrand />{settings}</div>}
+              <div className="accounts-heading">
+                <h1>Аккаунты <small>{list.length}</small></h1>
+                <button type="button" className="purge-inactive" disabled={!inactiveCount || busy}
+                  aria-label="Удалить все неактивные сессии" title="Удалить все неактивные сессии"
+                  onClick={() => modal("remove-inactive")}><Trash2 aria-hidden="true" /></button>
+              </div>
               <div className="search">
                 <Search size={17} />
                 <input
@@ -361,20 +393,26 @@ export function Accounts({ configured: initialConfigured }) {
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
                 {!visible.length && <p>Ничего не найдено</p>}
                 {visible.map((u, index) => (
-                  <button
-                    key={u.id}
-                    className={importedRows?.has(u.id) ? "account-just-added" : undefined}
-                    style={importedRows?.has(u.id) ? { "--arrival-delay": `${Math.min(index, 7) * 45}ms` } : undefined}
-                    aria-pressed={id === u.id}
-                    onClick={() => select(u.id)}
-                  >
-                    <Avatar user={u} />
-                    <span className="label">
-                      {u.name || u.id}
-                      <em><Username user={u} /></em>
-                    </span>
-                    {id === u.id && <Check />}
-                  </button>
+                  <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
+                    <button
+                      className={`account-item${importedRows?.has(u.id) ? " account-just-added" : ""}`}
+                      style={importedRows?.has(u.id) ? { "--arrival-delay": `${Math.min(index, 7) * 45}ms` } : undefined}
+                      aria-pressed={id === u.id}
+                      onClick={() => select(u.id)}
+                    >
+                      <Avatar user={u} />
+                      <span className="label">
+                        {u.name || u.id}
+                        {isInactive(u) ? <em className="inactive-label">Сессия неактивна</em> : <em><Username user={u} /></em>}
+                      </span>
+                      {id === u.id && !isInactive(u) && <Check aria-hidden="true" />}
+                    </button>
+                    {isInactive(u) && (
+                      <button type="button" className="quick-remove" disabled={busy}
+                        aria-label={`Удалить ${u.name || u.id}`} title={u.sessionHealth.reason}
+                        onClick={() => remove(u.id)}><X aria-hidden="true" /></button>
+                    )}
+                  </div>
                 ))}
               </nav>
               <button className="add" onClick={() => modal("add")}>
@@ -401,12 +439,18 @@ export function Accounts({ configured: initialConfigured }) {
                 ID <b>{id}</b>
                 <Copy />
               </button>
-              <div className="account-tabs" role="group" aria-label="Раздел аккаунта">
+              <div className="account-tabs segmented" role="group" aria-label="Раздел аккаунта">
                 <button type="button" aria-pressed={tab === "profile"} onClick={() => setTab("profile")}>Профиль</button>
                 <button type="button" aria-pressed={tab === "codes"} onClick={() => setTab("codes")}>Коды входа</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
+                  {user.sessionHealth?.reason && (
+                    <div className="account-health" data-inactive={isInactive(user)}>
+                      <CircleAlert aria-hidden="true" />
+                      <span>{user.sessionHealth.reason}{user.sessionHealth.code && <small>{user.sessionHealth.code}</small>}</span>
+                    </div>
+                  )}
                   <dl className="account-details">
                     <div className="account-phone-row">
                       <dt><Phone aria-hidden="true" />Номер</dt>
@@ -432,6 +476,7 @@ export function Accounts({ configured: initialConfigured }) {
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
                       <dd>{formatStars(user.stars)}</dd>
                     </div>
+                    {!isInactive(user) && <PremiumDetails user={user} enabled={tab === "profile"} onProfileChange={changeProfile} />}
                   </dl>
                   <div className="account-backups" role="group" aria-label="Резервные копии">
                     <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
@@ -443,7 +488,9 @@ export function Accounts({ configured: initialConfigured }) {
                   </div>
                 </div>
                 <div className="account-panel account-panel-codes" inert={tab !== "codes"}>
-                  <LoginMessages accountId={id} enabled={tab === "codes"} />
+                  {isInactive(user)
+                    ? <div className="login-messages"><p>{user.sessionHealth.reason}</p></div>
+                    : <LoginMessages accountId={id} enabled={tab === "codes"} />}
                 </div>
               </div>
             </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
@@ -456,13 +503,26 @@ export function Accounts({ configured: initialConfigured }) {
           </div>
         )}
       </main>
-      <dialog ref={dialog} aria-labelledby="account-dialog-title"
+      <dialog ref={dialog} aria-labelledby="account-dialog-title" className={mode === "add" ? "add-dialog" : undefined}
+        data-dragging={dialogDragging}
+        onDragOver={(event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = mode === "add" && !busy ? "copy" : "none";
+          setDialogDragging(mode === "add" && !busy);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDialogDragging(false);
+        }}
+        onDrop={(event) => dropFiles(event, true)}
         onCancel={(event) => {
           if (busy) event.preventDefault();
         }}
         onClose={() => {
           show("");
           setBusy(false);
+          setDialogDragging(false);
+          setInitialFiles(null);
         }}
       >
         <button
@@ -473,20 +533,19 @@ export function Accounts({ configured: initialConfigured }) {
         >
           <X />
         </button>
-        {mode === "remove" ? (
-          <>
-            <h2 id="account-dialog-title">Убрать профиль?</h2>
-            <p>Профиль {user?.name || id} и его сессия будут удалены из Plane.</p>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={remove}
-            >
-              Убрать
-            </button>
-          </>
+        {mode === "remove" || mode === "remove-inactive" ? (
+          <div className="confirm-dialog">
+            <h2 id="account-dialog-title">{mode === "remove-inactive" ? "Удалить неактивные сессии?" : "Удалить профиль?"}</h2>
+            <p>{mode === "remove-inactive"
+              ? `Из Plane будут удалены неактивные сессии и их профили (${inactiveCount}).`
+              : `Профиль ${user?.name || id} и его сессия будут удалены из Plane.`}</p>
+            <div className="dialog-actions">
+              <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+              <button className="danger-action" type="button" disabled={busy} onClick={() => remove()}>Удалить</button>
+            </div>
+          </div>
         ) : mode === "add" && (
-          <AddAccount initialFiles={initialFiles} busy={busy} setBusy={setBusy} onAdded={added} />
+          <AddAccount initialFiles={initialFiles} onDropHandled={() => setInitialFiles(null)} busy={busy} setBusy={setBusy} onAdded={added} />
         )}
         {mode === "settings" && (
           <>

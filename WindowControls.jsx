@@ -1,0 +1,26 @@
+import React, { useEffect, useState } from "react";
+import { Copy, Minus, Square, X } from "lucide-react";
+
+export function WindowControls() {
+  const [maximized, setMaximized] = useState(false);
+  const controls = window.planeDesktop;
+  useEffect(() => controls.onMaximized(setMaximized), [controls]);
+
+  return (
+    <>
+      <div className="desktop-drag" aria-hidden="true" />
+      <div className="window-controls" role="group" aria-label="Управление окном">
+        <button type="button" onClick={controls.minimize} aria-label="Свернуть" title="Свернуть">
+          <Minus aria-hidden="true" />
+        </button>
+        <button type="button" onClick={controls.toggleMaximize} aria-label={maximized ? "Восстановить" : "Развернуть"}
+          title={maximized ? "Восстановить" : "Развернуть"}>
+          {maximized ? <Copy aria-hidden="true" /> : <Square aria-hidden="true" />}
+        </button>
+        <button type="button" onClick={controls.close} aria-label="Закрыть Plane" title="Закрыть Plane">
+          <X aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  );
+}

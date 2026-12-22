@@ -1,12 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { Router, json } from "express";
 import Database from "better-sqlite3";
 import multer from "multer";
 import { convertFromTdata, DC_MAPPING_PROD, Tdata } from "@mtcute/convert";
 import { ChatPhoto, MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
 import { Long } from "@mtcute/core";
+import { readStringSession } from "@mtcute/core/utils.js";
 import { desktopBackup, openBackups, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
+import { isCalendarDate, premiumDetails } from "./premium.js";
+import { inactiveSession, sessionNeedsCheck } from "./session-health.js";
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -18,12 +22,17 @@ class RequestError extends Error {
 function telegramError(error) {
   if (error instanceof RequestError || error instanceof BackupInputError) return error;
   const code = error?.text || error?.message || "";
+  const inactive = inactiveSession(error);
+  if (inactive) return new RequestError(401, `${inactive.reason} (${inactive.code})`);
   if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
     return new RequestError(504, "Сервер Plane не дождался ответа от Telegram. Проверьте подключение и повторите попытку.");
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(error?.code || code))
     return new RequestError(502, "Сервер Plane не смог подключиться к Telegram. Проверьте доступ к Telegram с этого компьютера.");
-  if (/FLOOD|PHONE_NUMBER_BANNED/.test(code))
-    return new RequestError(429, "Telegram ограничил вход. Повторите попытку позже.");
+  if (/PHONE_NUMBER_BANNED/.test(code))
+    return new RequestError(403, "Этот номер заблокирован Telegram.");
+  const floodSeconds = code.match(/\bFLOOD_(?:PREMIUM_)?WAIT_(\d+)\b/)?.[1];
+  if (floodSeconds) return new RequestError(429, `Telegram ограничил запросы на ${floodSeconds} с.`);
+  if (/FLOOD/.test(code)) return new RequestError(429, "Telegram временно ограничил запросы.");
   if (/API_ID_INVALID|API_HASH_INVALID/.test(code))
     return new RequestError(503, "Проверьте API ID и API Hash в настройках Plane.");
   if (/PHONE_CODE_INVALID|PHONE_CODE_EMPTY|EMAIL_VERIFY_EXPIRED|EMAIL_CODE_INVALID/.test(code))
@@ -34,8 +43,10 @@ function telegramError(error) {
     return new RequestError(400, "Проверьте номер существующего аккаунта Telegram.");
   if (/PHONE_CODE_EXPIRED|PHONE_CODE_HASH_INVALID/.test(code))
     return new RequestError(410, "Срок действия кода истёк. Запросите новый.");
-  if (/AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|SESSION_REVOKED|SESSION_EXPIRED|SESSION_PASSWORD_NEEDED/.test(code))
-    return new RequestError(401, "Telegram не принял сессию. Проверьте, действует ли она, или войдите по коду.");
+  if (/SESSION_PASSWORD_NEEDED/.test(code))
+    return new RequestError(401, "Для этой сессии Telegram требует пароль двухэтапной проверки.");
+  if (/AUTH_KEY_PERM_EMPTY/.test(code))
+    return new RequestError(401, "В копии нет постоянного ключа сессии Telegram.");
   if (/Payment is required/.test(code))
     return new RequestError(422, "Telegram требует подтвердить вход в официальном приложении.");
   return new RequestError(502, "Не удалось получить ответ от Telegram. Повторите попытку.");
@@ -148,6 +159,7 @@ async function getProfile(client) {
     username: me.usernames?.find((item) => item.active)?.username || "",
     photo,
     premium: me.isPremium,
+    sessionHealth: { state: "active", checkedAt: Date.now() },
     phone: me.phoneNumber ? "+" + me.phoneNumber : null,
     twoFactor: password.status === "fulfilled" ? Boolean(password.value.hasPassword) : null,
     stars: balance?._ === "starsAmount" ? {
@@ -163,8 +175,10 @@ export function telegramRoutes(environmentCredentials) {
   const proxyUrl = process.env.PLANE_TELEGRAM_PROXY;
   let credentials = backups.credentials() ?? environmentCredentials;
   const flows = new Map();
+  const premiumChecks = new Map();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
+  let checkingSessions = false;
   const makeClient = () => new TelegramClient({
     ...credentials,
     ...(proxyUrl ? { transport: proxyTransportFromUrl(new URL(proxyUrl)) } : {}),
@@ -179,6 +193,65 @@ export function telegramRoutes(environmentCredentials) {
     floodSleepThreshold: 0,
   });
   const destroy = (client) => client.destroy().catch(() => {});
+
+  async function withSession(session, operation, skipBusy = false) {
+    const data = typeof session === "string" ? readStringSession(session) : session;
+    const key = createHash("sha256").update(data.authKey).digest("hex");
+    const owner = randomUUID();
+    const deadline = Date.now() + 3000;
+    while (!backups.acquireConnection(key, owner, Date.now())) {
+      if (skipBusy) return null;
+      if (Date.now() >= deadline) throw new RequestError(409, "Сессия занята другим запросом Plane. Повторите попытку.");
+      await delay(150);
+    }
+
+    let client;
+    try {
+      client = makeClient();
+      await client.importSession(session);
+      return await operation(client);
+    } finally {
+      if (client) await destroy(client);
+      backups.releaseConnection(key, owner);
+    }
+  }
+
+  async function checkSession(id) {
+    const stored = backups.session(id);
+    if (!stored) return;
+    let health;
+    try {
+      const users = await withSession(stored, (client) =>
+        request(client).call({ _: "users.getUsers", id: [{ _: "inputUserSelf" }] }), true);
+      if (!users) return;
+      const self = users.find((item) => item._ === "user" && String(item.id) === id);
+      if (self?.deleted) {
+        health = inactiveSession({ text: "USER_DEACTIVATED" });
+      } else if (self) {
+        health = { state: "active" };
+      } else {
+        health = { state: "unknown", reason: "Telegram не подтвердил профиль для этой сессии." };
+      }
+    } catch (error) {
+      health = inactiveSession(error) || { state: "unknown", reason: telegramError(error).message };
+    }
+    backups.setHealth(id, stored, { ...health, checkedAt: Date.now() });
+  }
+
+  async function checkSessions(rows) {
+    if (checkingSessions || !validCredentials(credentials)) return;
+    const due = rows.filter(({ health }) => sessionNeedsCheck(health));
+    if (!due.length) return;
+    checkingSessions = true;
+    try {
+      for (let offset = 0; offset < due.length; offset += 2) {
+        await Promise.allSettled(due.slice(offset, offset + 2).map(({ id }) => checkSession(id)));
+        if (offset + 2 < due.length) await delay(350, undefined, { ref: false });
+      }
+    } finally {
+      checkingSessions = false;
+    }
+  }
 
   api.get("/config", (_, res) => res.json({
     configured: validCredentials(credentials),
@@ -196,8 +269,25 @@ export function telegramRoutes(environmentCredentials) {
     res.json({ configured: true });
   });
   api.get("/accounts", (_, res) => res.json(backups.list()));
+  api.get("/accounts/health", (_, res) => {
+    const rows = backups.health();
+    void checkSessions(rows);
+    res.json(rows);
+  });
+  api.delete("/accounts/inactive", (_, res) => {
+    const removed = backups.removeInactive();
+    removed.forEach((id) => premiumChecks.delete(id));
+    res.json({ removed });
+  });
+  api.delete("/accounts/:id/inactive", (req, res) => {
+    const removed = backups.removeInactive(req.params.id);
+    if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
+    premiumChecks.delete(req.params.id);
+    res.json({ removed });
+  });
   api.delete("/accounts/:id", (req, res) => {
     backups.remove(req.params.id);
+    premiumChecks.delete(req.params.id);
     res.sendStatus(204);
   });
   api.post("/accounts/:id/backup/:format", async (req, res) => {
@@ -218,18 +308,50 @@ export function telegramRoutes(environmentCredentials) {
     next();
   }, json({ limit: "4kb" }));
 
+  api.get("/accounts/:id/premium", async (req, res) => {
+    const id = req.params.id;
+    const session = /^\d+$/.test(id) && backups.session(id);
+    if (!session) throw new RequestError(404, "Локальная сессия не найдена.");
+
+    let check = premiumChecks.get(id);
+    if (!check || Date.now() >= check.expires) {
+      const read = () => withSession(session, async (client) => {
+          const api = request(client);
+          const promo = await api.call({ _: "help.getPremiumPromo" });
+          const user = promo.users.find((item) => item._ === "user" && String(item.id) === id);
+          return premiumDetails(promo, user ? Boolean(user.premium) : Boolean((await api.getMe()).isPremium));
+      });
+      check = { expires: Date.now() + 5 * 60_000, result: read() };
+      premiumChecks.set(id, check);
+    }
+    try {
+      const details = await check.result;
+      if (premiumChecks.get(id) === check) backups.setPremiumActive(id, details.active);
+      res.json(details);
+    } catch (error) {
+      if (premiumChecks.get(id) === check) premiumChecks.delete(id);
+      throw error;
+    }
+  });
+
+  api.post("/accounts/:id/premium-end", (req, res) => {
+    const { date } = req.body ?? {};
+    if (date !== null && !isCalendarDate(date)) throw new RequestError(400, "Укажите дату окончания Premium.");
+    if (!/^\d+$/.test(req.params.id) || !backups.setPremiumEnd(req.params.id, date)) {
+      throw new RequestError(404, "Аккаунт не найден.");
+    }
+    res.json({ date });
+  });
+
   api.get("/accounts/:id/login-messages", async (req, res) => {
     if (!/^\d+$/.test(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
     const session = backups.session(req.params.id);
     if (!session) throw new RequestError(404, "Локальная сессия не найдена.");
-    const client = makeClient();
-    try {
-      await client.importSession(session);
-      const messages = await request(client).getHistory(
-        { _: "inputPeerUser", userId: Long.fromNumber(777000), accessHash: Long.ZERO },
-        { limit: 10 },
-      );
-      res.json(messages.filter((message) => message.text).map((message) => ({
+    const messages = await withSession(session, (client) => request(client).getHistory(
+      { _: "inputPeerUser", userId: Long.fromNumber(777000), accessHash: Long.ZERO },
+      { limit: 10 },
+    ));
+    res.json(messages.filter((message) => message.text).map((message) => ({
         id: message.id,
         text: message.text,
         date: message.date.toISOString(),
@@ -237,27 +359,19 @@ export function telegramRoutes(environmentCredentials) {
           .filter((entity) => entity._ === "messageEntityBold")
           .map((entity) => message.text.slice(entity.offset, entity.offset + entity.length))
           .find((value) => /^\d{5,6}$/.test(value)) || null,
-      })));
-    } finally {
-      await destroy(client);
-    }
+    })));
   });
 
   const upload = (files, fileSize, fields) => multer({
     limits: { files, fileSize, fields, fieldSize: 1024 },
     storage: multer.memoryStorage(),
   });
-  const importProfile = async (session) => {
-    const client = makeClient();
-    try {
-      await client.importSession(session);
+  const importProfile = (session) => withSession(session, async (client) => {
       const profile = await getProfile(client);
-      backups.save(profile, await client.exportSession());
-      return profile;
-    } finally {
-      await destroy(client);
-    }
-  };
+      const stored = backups.save(profile, await client.exportSession());
+      premiumChecks.delete(profile.id);
+      return stored;
+  });
   function limitImports(_, res, next) {
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
     activeImports++;
@@ -337,9 +451,12 @@ export function telegramRoutes(environmentCredentials) {
   async function finishPhone(res, id, flow) {
     flow.authorized = true;
     const profile = await getProfile(flow.client);
-    backups.save(profile, await flow.client.exportSession());
+    const session = await flow.client.exportSession();
     flow.authorized = false;
-    res.json({ profiles: [profile] });
+    await closeFlow(id);
+    const stored = backups.save(profile, session);
+    premiumChecks.delete(stored.id);
+    res.json({ profiles: [stored] });
   }
   api.post("/phone/start", async (req, res) => {
     const phone = req.body?.phone;

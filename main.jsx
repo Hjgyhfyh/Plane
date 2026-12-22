@@ -1,6 +1,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { Accounts } from "./Accounts.jsx";
+import "./desktop.css";
+if (window.planeDesktop) document.documentElement.classList.add("plane-desktop");
 const root = createRoot(document.getElementById("root"));
 
 async function loadConfig() {

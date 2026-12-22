@@ -17,13 +17,12 @@ const deliveryText = {
   sms_phrase: "Введите фразу из SMS.",
   fragment: "Введите код, полученный в Fragment.",
 };
-export function AddAccount({ initialFiles, busy, setBusy, onAdded }) {
+export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded }) {
   const [method, setMethod] = useState(initialFiles ? "backups" : "phone");
   const [phone, setPhone] = useState("");
   const [flow, setFlow] = useState(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const dropped = useRef(initialFiles);
   const flowId = useRef(null);
   const submitting = useRef(false);
   const verification = useRef();
@@ -41,6 +40,13 @@ export function AddAccount({ initialFiles, busy, setBusy, onAdded }) {
   useEffect(() => {
     if (flow) verification.current?.focus();
   }, [flow?.stage]);
+  useEffect(() => {
+    if (initialFiles?.length && method === "phone") {
+      resetFlow();
+      setMethod("backups");
+      setError("");
+    }
+  }, [initialFiles, method]);
 
   async function submit(event) {
     event.preventDefault();
@@ -75,14 +81,13 @@ export function AddAccount({ initialFiles, busy, setBusy, onAdded }) {
   return (
     <>
       <h2 id="account-dialog-title">Добавить аккаунт</h2>
-      <div className="methods" role="group" aria-label="Способ добавления">
+      <div className="methods segmented" role="group" aria-label="Способ добавления">
         {methods.map(({ id, label }) => (
           <button key={id} type="button" aria-pressed={method === id} disabled={busy}
             onClick={() => {
               if (method === id) return;
               resetFlow();
               setMethod(id);
-              dropped.current = null;
               setError("");
             }}
           >
@@ -91,7 +96,7 @@ export function AddAccount({ initialFiles, busy, setBusy, onAdded }) {
         ))}
       </div>
       {method === "backups" ? (
-        <BackupImport initialFiles={dropped.current} busy={busy} setBusy={setBusy} onAdded={onAdded} />
+        <BackupImport incomingFiles={initialFiles} onDropHandled={onDropHandled} busy={busy} setBusy={setBusy} onAdded={onAdded} />
       ) : (
       <form className="account-form" onSubmit={submit} aria-busy={busy}>
         <fieldset disabled={busy}>

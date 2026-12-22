@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, FolderOpen, LoaderCircle, UploadCloud } from "lucide-react";
-import { batchForm, droppedBackups, selectedBackups } from "./backup-files.js";
+import { batchForm, selectedBackups } from "./backup-files.js";
 import { post } from "./profiles.js";
 
-export function BackupImport({ initialFiles, busy, setBusy, onAdded }) {
-  const [files, setFiles] = useState(() => initialFiles?.map(({ file, path }) => ({ file, path: `0/${path}` })) || []);
+export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAdded }) {
+  const [files, setFiles] = useState([]);
   const [passcode, setPasscode] = useState("");
-  const [dragging, setDragging] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const submitting = useRef(false);
   const batch = useRef(0);
@@ -31,8 +30,12 @@ export function BackupImport({ initialFiles, busy, setBusy, onAdded }) {
   }
 
   useEffect(() => {
-    if (initialFiles?.length) void submit(files, "");
-  }, []);
+    if (incomingFiles?.length && !submitting.current) {
+      const next = append(incomingFiles);
+      onDropHandled();
+      void submit(next, passcode);
+    }
+  }, [incomingFiles]);
 
   function append(incoming) {
     if (!incoming.length) {
@@ -51,29 +54,13 @@ export function BackupImport({ initialFiles, busy, setBusy, onAdded }) {
     event.target.value = "";
   }
 
-  async function drop(event) {
-    event.preventDefault();
-    setDragging(false);
-    if (busy) return;
-    try {
-      const incoming = await droppedBackups(event.dataTransfer);
-      const next = append(incoming);
-      if (incoming.length) void submit(next, passcode);
-    } catch (failure) {
-      setFeedback({ error: failure.message || "Не удалось прочитать файлы." });
-    }
-  }
-
   return (
     <form className="account-form" aria-busy={busy} onSubmit={(event) => {
       event.preventDefault();
       void submit(files, passcode);
     }}>
       <fieldset disabled={busy}>
-        <div className="backup-drop-area" data-dragging={dragging} data-importing={busy}
-          onDragOver={(event) => { event.preventDefault(); setDragging(!busy); }}
-          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
-          onDrop={drop}>
+        <div className="backup-drop-area" data-importing={busy}>
           <UploadCloud aria-hidden="true" />
           <p>Перетащите .session, ZIP или папки tdata</p>
         </div>

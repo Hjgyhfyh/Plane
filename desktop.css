@@ -1,0 +1,187 @@
+.plane-desktop,
+.plane-desktop body,
+.plane-desktop #root {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.plane-desktop body {
+  display: block;
+}
+.plane-desktop .plane-window {
+  --desktop-sidebar-width: clamp(255px, 30vw, 330px);
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+.plane-desktop .workspace {
+  display: grid;
+  grid-template-columns: var(--desktop-sidebar-width) minmax(0, 1fr);
+  column-gap: 16px;
+  padding: 14px;
+  height: 100%;
+  min-height: 0;
+}
+.plane-desktop aside {
+  width: auto;
+  min-height: 0;
+  padding: 17px 15px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 24px;
+  backdrop-filter: blur(18px) saturate(1.15);
+  box-shadow: var(--glass-light), 0 10px 24px #0b0d1a42;
+}
+.plane-desktop nav {
+  max-height: none;
+}
+.plane-desktop nav .account-item {
+  min-height: 59px;
+  margin-bottom: 5px;
+  padding: 8px 10px;
+  gap: 9px;
+  font-size: 13px;
+}
+.plane-desktop nav .account-item[aria-pressed="true"] {
+  border-color: #eee7ff43;
+}
+.plane-desktop nav .avatar {
+  width: 36px;
+  font-size: 13px;
+}
+.plane-desktop nav em {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.plane-desktop nav .inactive-label {
+  color: #ffb3c1;
+}
+.plane-desktop aside h1 {
+  margin: 8px 3px 12px;
+  font-size: 17px;
+}
+.sidebar-brand,
+.desktop-empty-brand {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 40px;
+  gap: 12px;
+  -webkit-app-region: drag;
+}
+.sidebar-brand {
+  margin: 0 2px 22px;
+}
+.desktop-empty-brand {
+  position: absolute;
+  z-index: 4;
+  top: 16px;
+  left: 18px;
+}
+.sidebar-brand button,
+.desktop-empty-brand button,
+.window-controls,
+.window-controls button {
+  -webkit-app-region: no-drag;
+}
+.desktop-drag {
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto calc(var(--desktop-sidebar-width) + 22px);
+  height: 49px;
+  -webkit-app-region: drag;
+}
+.window-controls {
+  position: absolute;
+  z-index: 4;
+  top: 15px;
+  right: 17px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass-clear);
+  box-shadow: var(--glass-light);
+  color: var(--text-secondary);
+}
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 27px;
+  padding: 0;
+  border-radius: 10px;
+}
+.window-controls button:last-child:hover {
+  border-color: #ffc0ca43;
+  background: #ff6c8230;
+  color: #ffe4e8;
+}
+.window-controls svg {
+  width: 13px;
+  height: 13px;
+}
+.plane-desktop .workspace > section {
+  width: auto;
+  min-height: 0;
+  order: initial;
+  justify-content: flex-start;
+  padding: 59px 25px 19px;
+}
+.plane-desktop section .avatar {
+  width: 86px;
+  font-size: 29px;
+}
+.plane-desktop section h2 {
+  margin-top: 16px;
+  font-size: 29px;
+}
+.plane-desktop section .remove {
+  top: 46px;
+  right: 1px;
+  padding: 8px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 11px;
+  background: var(--glass-clear);
+  box-shadow: var(--glass-light);
+}
+.plane-desktop section .remove:hover {
+  color: #ffc2ce;
+  border-color: #ffc2ce50;
+}
+.plane-desktop section .id {
+  margin: 8px 0 17px;
+  padding: 6px 11px;
+  border-color: var(--glass-edge);
+  border-radius: 11px;
+  background: var(--glass-clear);
+  font-size: 12px;
+}
+.plane-desktop .account-panels,
+.plane-desktop .account-tabs,
+.plane-desktop .account-details,
+.plane-desktop .account-backups,
+.plane-desktop .login-messages {
+  width: min(390px, 100%);
+}
+.plane-desktop .welcome {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  justify-content: safe center;
+  padding: 67px 20px 27px;
+}
+.plane-desktop .window-drop-overlay {
+  z-index: 5;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .plane-desktop aside {
+    backdrop-filter: none;
+  }
+}

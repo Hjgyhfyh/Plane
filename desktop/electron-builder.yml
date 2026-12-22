@@ -1,0 +1,36 @@
+appId: com.hjgyhfyh.plane
+productName: Plane
+asar: false
+npmRebuild: false
+directories:
+  buildResources: desktop
+files:
+  - dist/**
+  - desktop/main.mjs
+  - desktop/preload.cjs
+  - desktop/service.mjs
+  - desktop/icon.ico
+  - plane-server.js
+  - telegram.js
+  - backups.js
+  - backup-import.js
+  - import-formats.js
+  - premium.js
+  - session-health.js
+  - package.json
+extraResources:
+  - from: runtime
+    to: runtime
+win:
+  target: nsis
+  icon: desktop/icon.ico
+  artifactName: Plane-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+publish:
+  provider: github
+  owner: Hjgyhfyh
+  repo: Plane
+  private: false
