@@ -9,6 +9,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
   const [feedback, setFeedback] = useState(null);
   const submitting = useRef(false);
   const batch = useRef(0);
+  const filePicker = useRef(null);
 
   async function submit(inputs, password) {
     if (submitting.current) return;
@@ -51,8 +52,13 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
   }
 
   function pick(event) {
-    append(selectedBackups(event.target.files));
+    if (!busy) append(selectedBackups(event.target.files));
     event.target.value = "";
+  }
+
+  function openFilePicker() {
+    if (busy || submitting.current) return;
+    filePicker.current?.click();
   }
 
   return (
@@ -61,14 +67,25 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
       void submit(files, passcode);
     }}>
       <fieldset disabled={busy}>
-        <div className="backup-drop-area" data-importing={busy}>
+        <button
+          type="button"
+          className="backup-drop-area"
+          data-importing={busy}
+          disabled={busy}
+          aria-label="Выберите файлы .session или ZIP"
+          aria-describedby="backup-drop-hint"
+          onClick={openFilePicker}
+        >
           <UploadCloud aria-hidden="true" />
-          <p>Перетащите .session, ZIP или папки tdata</p>
-        </div>
+          <span className="backup-drop-title">Выберите файлы .session или ZIP</span>
+          <span id="backup-drop-hint" className="backup-drop-hint">
+            {busy ? "Идёт импорт, дождитесь завершения" : "Перетащите .session, ZIP или папки tdata"}
+          </span>
+        </button>
         <div className="backup-pickers">
           <label className="file-picker">
             <UploadCloud aria-hidden="true" />Выбрать файлы
-            <input type="file" aria-label="Выбрать файлы" accept=".session,.zip" multiple onChange={pick} />
+            <input ref={filePicker} type="file" aria-label="Выбрать файлы" accept=".session,.zip" multiple onChange={pick} />
           </label>
           <label className="file-picker">
             <FolderOpen aria-hidden="true" />Выбрать папку
