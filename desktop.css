@@ -240,3 +240,19 @@
     backdrop-filter: none;
   }
 }
+
+.plane-desktop .account-name-row {
+  margin-top: 16px;
+}
+.plane-desktop .account-name-row h2 {
+  margin: 0;
+}
+.plane-desktop .account-meta {
+  margin: 8px 0 17px;
+}
+.plane-desktop .account-meta .id {
+  margin: 0;
+}
+.plane-desktop .account-filters {
+  font-size: 11px;
+}

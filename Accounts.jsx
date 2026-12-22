@@ -20,6 +20,8 @@ import {
   UploadCloud,
   Ghost,
   CircleAlert,
+  SlidersHorizontal,
+  Tag,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
@@ -27,14 +29,30 @@ import { AddAccount } from "./AddAccount.jsx";
 import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefresh.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
-import { compareStars, formatStars } from "./catalog-values.js";
+import { formatStars } from "./catalog-values.js";
 import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
 import { WindowControls } from "./WindowControls.jsx";
-import { deleteInactive, deleteProfile, downloadBackup, listProfiles, post } from "./profiles.js";
+import {
+  applyLocalProfileChange,
+  countActiveFilters,
+  createRequestGuard,
+  defaultFilters,
+  filterAccounts,
+  mergeImported,
+  normalizeFilters,
+  selectedProfile,
+  TAG_LIMIT,
+  TAG_MAX_LENGTH,
+  validateSavedFilters,
+} from "./filters.js";
+import {
+  deleteInactive, deleteProfile, downloadBackup, listProfiles, listSavedFilters, post, saveSavedFilters,
+  setFavorite as saveFavorite, setTags as saveTags,
+} from "./profiles.js";
 
 function Username({ user }) {
   return (
@@ -49,9 +67,14 @@ function Username({ user }) {
   );
 }
 
-const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
+const errorMessage = (error) => error instanceof TypeError
+  ? "Не удалось связаться с Plane."
+  : error?.message || "Не удалось выполнить действие.";
+const triOptions = [["any", "Все"], ["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]];
+const sessionOptions = [["any", "Все"], ["active", "Активна"], ["inactive", "Неактивна"], ["unknown", "Нет данных"]];
+const freshnessOptions = [["any", "Все"], ["fresh", "За 24 ч"], ["stale", "Более 24 ч"], ["unknown", "Нет данных"]];
 
 function PlaneBrand() {
   return (
@@ -93,24 +116,28 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [marked, setMarked] = useState(new Set());
   const [sort, setSort] = useState("recent");
   const [premiumOnly, setPremiumOnly] = useState(false);
+  const [filters, setFilters] = useState(() => normalizeFilters(defaultFilters));
+  const [savedFilters, setSavedFilters] = useState([]);
+  const [filterName, setFilterName] = useState("");
+  const [savingFilter, setSavingFilter] = useState(false);
+  const [tagInput, setTagInput] = useState("");
+  const [savingTags, setSavingTags] = useState(false);
+  const [savingFavorite, setSavingFavorite] = useState(false);
   const [initialFiles, setInitialFiles] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
   const dragDepth = useRef(0);
   const animationTimer = useRef();
-  const catalogueVersion = useRef(0);
-  const term = query.trim().toLowerCase();
-  const visible = list.filter((u) => (!premiumOnly || u.premium) &&
-    [u.name, u.username && "@" + u.username, u.id].some((x) => (x || "").toLowerCase().includes(term)),
-  );
-  if (sort === "oldest") visible.reverse();
-  if (sort === "az" || sort === "za") {
-    const direction = sort === "az" ? 1 : -1;
-    visible.sort((a, b) => direction * names.compare(a.name || a.username || a.id, b.name || b.username || b.id));
-  }
-  if (sort === "stars") visible.sort(compareStars);
+  const [guard] = useState(createRequestGuard);
+  const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
+  const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
+  const tagOptions = Array.from(new Set([
+    ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
+    ...(filters.tag ? [filters.tag] : []),
+  ])).sort((first, second) => first.localeCompare(second, "ru"));
   const nav = useRef();
+  const filtersPanel = useRef();
   function navigate(e) {
     const buttons = Array.from(nav.current.querySelectorAll(".account-item"));
     const i = buttons.indexOf(e.target);
@@ -128,7 +155,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     button?.click();
   }
   const [selected, select] = useState(null);
-  const user = visible.find((u) => u.id === selected) || visible[0];
+  const user = selectedProfile(visible, selected);
   const id = user?.id;
   const tab = codesFor === id ? "codes" : "profile";
   const loginText = loginEventText[locale];
@@ -139,21 +166,26 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   }, [codesFor, id]);
   const checkedIds = list.filter((row) => marked.has(row.id)).map((row) => row.id);
   const reload = useCallback(async () => {
-    const version = ++catalogueVersion.current;
-    try {
-      const rows = await listProfiles();
-      if (version === catalogueVersion.current) set(rows);
-    } catch {
-      // Keep locally displayed profiles available when the service connection drops.
-    }
-  }, []);
+    const result = await guard.run(() => listProfiles());
+    if (result.ok) set(result.value);
+  }, [guard]);
   const refresh = useAccountRefresh(reload);
   const pauseNotice = <TelegramPause pause={pause} onAcknowledged={onPauseAcknowledged} />;
   const inactiveCount = list.filter(isInactive).length;
   const changeProfile = useCallback((accountId, field, value) => {
-    catalogueVersion.current++;
-    set((rows) => rows.map((row) => row.id === accountId && row[field] !== value ? { ...row, [field]: value } : row));
+    guard.invalidate();
+    set((rows) => applyLocalProfileChange(rows, accountId, field, value));
+  }, [guard]);
+  useEffect(() => {
+    let active = true;
+    listSavedFilters().then((rows) => {
+      if (active) setSavedFilters(rows);
+    }).catch(() => {});
+    return () => { active = false; };
   }, []);
+  useEffect(() => {
+    setTagInput("");
+  }, [id]);
   const [mode, show] = useState(""),
     dialog = useRef(),
     [note, say] = useState(""),
@@ -173,10 +205,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   }
   useEffect(() => {
     let active = true;
-    listProfiles().then((rows) => {
-      if (active) set(rows);
-    }).catch((error) => {
-      if (active) toast(error.message);
+    guard.run(() => listProfiles()).then((result) => {
+      if (!active) return;
+      if (result.ok) set(result.value);
+      else if (!result.stale) toast(result.error?.message);
     }).finally(() => {
       if (active) setLoading(false);
     });
@@ -185,7 +217,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       clearTimeout(timer.current);
       clearTimeout(animationTimer.current);
     };
-  }, []);
+  }, [guard]);
   function modal(m, files = null) {
     say("");
     setCodesFor(null);
@@ -194,9 +226,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     dialog.current.showModal();
   }
   function added({ profiles, skipped }, keepOpen = false) {
-    catalogueVersion.current++;
+    guard.invalidate();
     const ids = new Set(profiles.map((profile) => profile.id));
-    set((rows) => [...profiles, ...rows.filter((row) => !ids.has(row.id))]);
+    set((rows) => mergeImported(rows, profiles));
     select(profiles[0].id);
     setCodesFor(null);
     if (!profiles[0].premium) setPremiumOnly(false);
@@ -235,7 +267,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     }
   }
   function removeRows(removed) {
-    catalogueVersion.current++;
+    guard.invalidate();
     const ids = new Set(removed);
     set((rows) => rows.filter((row) => !ids.has(row.id)));
     select((current) => ids.has(current) ? null : current);
@@ -259,6 +291,114 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     } finally {
       setBusy(false);
     }
+  }
+  function updateFilter(field, value) {
+    setFilters((current) => normalizeFilters({ ...current, [field]: value }));
+    nav.current.scrollTop = 0;
+  }
+  function resetFilters() {
+    setFilters(normalizeFilters(defaultFilters));
+    setPremiumOnly(false);
+    search("");
+    nav.current.scrollTop = 0;
+  }
+  async function persistFilterList(next) {
+    setSavingFilter(true);
+    try {
+      setSavedFilters(await saveSavedFilters(next));
+      return true;
+    } catch (error) {
+      toast(errorMessage(error));
+      return false;
+    } finally {
+      setSavingFilter(false);
+    }
+  }
+  async function saveCurrentFilter(event) {
+    event.preventDefault();
+    if (savingFilter) return;
+    const name = filterName.trim();
+    if (!name) return;
+    const identifier = globalThis.crypto?.randomUUID?.()
+      ?? `filter-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    let next;
+    try {
+      next = validateSavedFilters([
+        { id: identifier, name, query, premiumOnly, filters: normalizeFilters(filters) },
+        ...savedFilters,
+      ]);
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    if (await persistFilterList(next)) {
+      setFilterName("");
+      toast("Фильтр сохранён");
+    }
+  }
+  async function removeSavedFilter(filterId) {
+    if (savingFilter) return;
+    if (await persistFilterList(savedFilters.filter((item) => item.id !== filterId))) toast("Фильтр удалён");
+  }
+  function applySavedFilter(saved) {
+    search(typeof saved.query === "string" ? saved.query : "");
+    setPremiumOnly(Boolean(saved.premiumOnly));
+    setFilters(normalizeFilters(saved.filters));
+    nav.current.scrollTop = 0;
+    if (filtersPanel.current) filtersPanel.current.open = false;
+  }
+  async function toggleFavorite() {
+    if (!user || savingFavorite) return;
+    const accountId = user.id;
+    const next = !user.favorite;
+    setSavingFavorite(true);
+    try {
+      const profile = await saveFavorite(accountId, next);
+      changeProfile(accountId, "favorite", Boolean(profile?.favorite));
+    } catch (error) {
+      toast(errorMessage(error));
+    } finally {
+      setSavingFavorite(false);
+    }
+  }
+  async function updateTags(nextTags) {
+    if (!id || savingTags) return false;
+    const accountId = id;
+    setSavingTags(true);
+    try {
+      const profile = await saveTags(accountId, nextTags);
+      changeProfile(accountId, "tags", Array.isArray(profile?.tags) ? profile.tags : nextTags);
+      return true;
+    } catch (error) {
+      toast(errorMessage(error));
+      return false;
+    } finally {
+      setSavingTags(false);
+    }
+  }
+  async function addTag(event) {
+    event.preventDefault();
+    const tag = tagInput.trim();
+    if (!tag || !user) return;
+    const current = Array.isArray(user.tags) ? user.tags : [];
+    if (current.includes(tag)) {
+      setTagInput("");
+      return;
+    }
+    if (tag.length > TAG_MAX_LENGTH) {
+      toast(`Тег длиннее ${TAG_MAX_LENGTH} символов.`);
+      return;
+    }
+    if (current.length >= TAG_LIMIT) {
+      toast(`Можно указать не более ${TAG_LIMIT} тегов.`);
+      return;
+    }
+    if (await updateTags([...current, tag])) setTagInput("");
+  }
+  async function removeTag(tag) {
+    if (!user) return;
+    const current = Array.isArray(user.tags) ? user.tags : [];
+    await updateTags(current.filter((item) => item !== tag));
   }
   const language = languages.find((entry) => entry.locale === locale);
   async function changeLanguage(event) {
@@ -402,6 +542,87 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     nav.current.scrollTop = 0;
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
+              <details className="account-filters" ref={filtersPanel}>
+                <summary>
+                  <SlidersHorizontal aria-hidden="true" />Фильтры{activeFilterCount ? ` · ${activeFilterCount}` : ""}
+                </summary>
+                <div className="account-filters-body">
+                  <div className="account-filter-grid">
+                    <label>Избранное
+                      <select aria-label="Фильтр по избранному" value={filters.favorite}
+                        onChange={(event) => updateFilter("favorite", event.target.value)}>
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>2FA
+                      <select aria-label="Фильтр по 2FA" value={filters.twoFactor}
+                        onChange={(event) => updateFilter("twoFactor", event.target.value)}>
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>Stars
+                      <select aria-label="Фильтр по Stars" value={filters.stars}
+                        onChange={(event) => updateFilter("stars", event.target.value)}>
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>Сессия
+                      <select aria-label="Фильтр по состоянию сессии" value={filters.session}
+                        onChange={(event) => updateFilter("session", event.target.value)}>
+                        {sessionOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>Проверка
+                      <select aria-label="Фильтр по давности проверки" value={filters.freshness}
+                        onChange={(event) => updateFilter("freshness", event.target.value)}>
+                        {freshnessOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>Нужно внимание
+                      <select aria-label="Фильтр «Нужно внимание»" value={filters.attention}
+                        onChange={(event) => updateFilter("attention", event.target.value)}>
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    <label>Тег
+                      <select aria-label="Фильтр по тегу" value={filters.tag}
+                        onChange={(event) => updateFilter("tag", event.target.value)}>
+                        <option value="">Все</option>
+                        {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="filters-actions">
+                    <button type="button" className="filters-reset" disabled={!activeFilterCount} onClick={resetFilters}>
+                      Сбросить
+                    </button>
+                    <button type="button" className="filters-done" onClick={() => { filtersPanel.current.open = false; }}>
+                      Готово
+                    </button>
+                  </div>
+                  <div className="saved-filters">
+                    <h3>Сохранённые фильтры</h3>
+                    {savedFilters.length ? (
+                      <div className="saved-filter-list">
+                        {savedFilters.map((saved) => (
+                          <div className="saved-filter" key={saved.id}>
+                            <button type="button" className="saved-filter-apply" title={`Применить фильтр ${saved.name}`}
+                              onClick={() => applySavedFilter(saved)}>{saved.name}</button>
+                            <button type="button" className="saved-filter-remove" disabled={savingFilter}
+                              aria-label={`Удалить фильтр ${saved.name}`} title="Удалить фильтр"
+                              onClick={() => removeSavedFilter(saved.id)}><X aria-hidden="true" /></button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : <p className="saved-filters-empty">Сохранённых фильтров нет</p>}
+                    <form className="saved-filter-form" onSubmit={saveCurrentFilter}>
+                      <input aria-label="Название фильтра" placeholder="Название фильтра" maxLength={40}
+                        value={filterName} onChange={(event) => setFilterName(event.target.value)} />
+                      <button type="submit" disabled={savingFilter || !filterName.trim()}>Сохранить</button>
+                    </form>
+                  </div>
+                </div>
+              </details>
               {pauseNotice}
               <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
@@ -422,7 +643,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     >
                       <Avatar user={u} />
                       <span className="label">
-                        {u.name || u.id}
+                        <span className="account-name">
+                          <span className="account-name-text">{u.name || u.id}</span>
+                          {u.favorite && <Star className="favorite-mark" aria-hidden="true" />}
+                        </span>
                         {isInactive(u) ? <em className="inactive-label">Сессия неактивна</em> : <em><Username user={u} /></em>}
                       </span>
                       {id === u.id && !isInactive(u) && <Check aria-hidden="true" />}
@@ -449,16 +673,46 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 <Trash2 />
               </button>
               <Avatar user={user} />
-              <h2>{user.name || user.id}</h2>
+              <div className="account-name-row">
+                <h2>{user.name || user.id}</h2>
+                <button
+                  type="button"
+                  className="favorite-toggle"
+                  aria-pressed={Boolean(user.favorite)}
+                  aria-label={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
+                  title={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
+                  disabled={savingFavorite}
+                  onClick={toggleFavorite}
+                >
+                  <Star aria-hidden="true" />
+                </button>
+              </div>
               {(user.username || user.premium) && <Username user={user} />}
-              <button
-                className="id"
-                title="Скопировать ID"
-                onClick={() => copyProfileValue(id, "ID скопирован")}
-              >
-                ID <b>{id}</b>
-                <Copy />
-              </button>
+              <div className="account-meta">
+                <button
+                  className="id"
+                  title="Скопировать ID"
+                  onClick={() => copyProfileValue(id, "ID скопирован")}
+                >
+                  ID <b>{id}</b>
+                  <Copy />
+                </button>
+                <div className="account-tags" role="group" aria-label="Теги аккаунта">
+                  {(Array.isArray(user.tags) ? user.tags : []).map((tag) => (
+                    <span className="account-tag" key={tag}>
+                      <Tag aria-hidden="true" />{tag}
+                      <button type="button" disabled={savingTags} aria-label={`Убрать тег ${tag}`} title="Убрать тег"
+                        onClick={() => removeTag(tag)}><X aria-hidden="true" /></button>
+                    </span>
+                  ))}
+                  <form className="tag-form" onSubmit={addTag}>
+                    <input aria-label="Новый тег" placeholder="Тег" maxLength={TAG_MAX_LENGTH} value={tagInput}
+                      onChange={(event) => setTagInput(event.target.value)} />
+                    <button type="submit" disabled={savingTags || !tagInput.trim()}
+                      aria-label="Добавить тег" title="Добавить тег"><Plus aria-hidden="true" /></button>
+                  </form>
+                </div>
+              </div>
               <div className="account-tabs segmented" role="group" lang={locale} aria-label={loginText.group}>
                 <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{loginText.profile}</button>
                 <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{loginText.tab}</button>
