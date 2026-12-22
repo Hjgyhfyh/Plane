@@ -207,6 +207,19 @@ test("an empty release list stays valid after a successful check and updates the
   assert.deepEqual(await restarted.status(), empty);
 });
 
+test("keeps valid cached releases when the cache array contains null entries", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  await writeFile(cacheFile, JSON.stringify({
+    lastCheckedAt: 100,
+    releases: [null, { version: "1.2.0", publishedAt: 50, notes: "ok" }, { version: "1.3.0", publishedAt: null }],
+  }));
+  const checker = createReleaseChecker({ currentVersion: "1.1.0", cacheFile });
+  assert.deepEqual(await checker.status(), {
+    currentVersion: "1.1.0", lastCheckedAt: 100, availableVersion: "1.2.0",
+    releases: [{ version: "1.2.0", publishedAt: 50, notes: "ok" }],
+  });
+});
+
 test("a full history page rejects an invalid latest stable release and preserves the last success", async (t) => {
   for (const publishedAt of [null, "not-a-date"]) {
     const cacheFile = join(await temporaryDirectory(t), "releases.json");

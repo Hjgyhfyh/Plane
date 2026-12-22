@@ -2,15 +2,25 @@
   "compilerOptions": {
     "target": "es2024",
     "module": "nodenext",
+    "jsx": "react-jsx",
     "allowJs": true,
     "checkJs": true,
     "strict": false,
     "skipLibCheck": true,
     "noEmit": true,
     "maxNodeModuleJsDepth": 0,
-    "types": ["node"],
-    "jsx": "preserve"
+    "types": ["node"]
   },
-  "include": ["*.js", "*.jsx", "desktop/*.mjs", "desktop/*.cjs", "desktop/*.js", "test/*.js", "launcher.mjs", "types/*.d.ts"],
+  "include": [
+    "*.js",
+    "*.jsx",
+    "*.mjs",
+    "desktop/*.js",
+    "desktop/*.mjs",
+    "desktop/*.cjs",
+    "test/*.js",
+    "launcher.mjs",
+    "types/*.d.ts"
+  ],
   "exclude": ["node_modules", "desktop/node_modules", "release", "dist", "test/dpapi-app"]
 }

@@ -2,12 +2,26 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tl } from "@mtcute/core";
 import { RequestError } from "./request-error.js";
 
+/**
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").Pause} Pause
+ * @typedef {import("./types/contracts.js").SdkAction} SdkAction
+ * @typedef {import("./types/contracts.js").QueueContext} QueueContext
+ * @typedef {{
+ *   backups: BackupStore, now?: () => number, interval?: number, jitter?: () => number,
+ *   wait?: (ms: number, signal?: AbortSignal) => Promise<void>, onPause?: () => Promise<void> | void,
+ *   proxyFailure?: (error: any) => any,
+ * }} QueueCreateOptions
+ * @typedef {{ key: string, renew(): void }} ConnectionLease
+ * @typedef {{ controller: AbortController, accountId?: string, subscribers: number, result?: Promise<any> }} QueueJob
+ */
+
 export class TelegramFailure extends RequestError {
   /**
    * @param {number} status
    * @param {string} code
    * @param {string} message
-   * @param {{retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}} [options]
+   * @param {{ retryAt?: number | null, scope?: string | null, transient?: boolean, resumeAfter?: number | null }} [options]
    */
   constructor(status, code, message, { retryAt = null, scope = null, transient = false, resumeAfter } = {}) {
     super(status, message);
@@ -24,6 +38,7 @@ export const staleSession = () => new TelegramFailure(409, "SESSION_CHANGED", "�
 export const maxBatchNetworkFailures = 3;
 const unknownFloodCooldown = 60 * 60_000;
 
+/** @param {Pause} pause */
 export function pauseFailure(pause) {
   const { code, retryAt, scope, resumeAfter } = pause;
   if (code === "AUTH_KEY_DUPLICATED") {
@@ -36,6 +51,11 @@ export function pauseFailure(pause) {
     : "Telegram приостановил запросы. Дождитесь окончания паузы.", { retryAt, scope, resumeAfter });
 }
 
+/**
+ * @param {any} error
+ * @param {number} now
+ * @returns {{ code: string, retryAt: number | null, scope: string } | null}
+ */
 export function floodWait(error, now) {
   const text = error?.text || error?.message || "";
   const typed = tl.RpcError.is(error, "FLOOD_WAIT_%d") ? "FLOOD_WAIT"
@@ -49,6 +69,7 @@ export function floodWait(error, now) {
   return { code: known ? code : "FLOOD_WAIT_UNKNOWN", retryAt: known ? deadline : null, scope: "global" };
 }
 
+/** @param {any} error @returns {boolean} */
 export function temporaryFailure(error) {
   const text = error?.text || error?.message || "";
   return error?.name === "TimeoutError" || error?.name === "MtTimeoutError" ||
@@ -57,32 +78,35 @@ export function temporaryFailure(error) {
 }
 
 /**
- * @param {{
- *   backups: any,
- *   now?: () => number,
- *   interval?: number,
- *   jitter?: () => number,
- *   wait?: (ms: number, signal?: AbortSignal) => Promise<void>,
- *   onPause?: () => Promise<void> | void,
- * }} options
+ * @param {QueueCreateOptions} options
+ * @returns {import("./types/contracts.js").TelegramQueue}
  */
 export function createTelegramQueue({
   backups, now = Date.now, interval = 3_500, jitter = () => Math.floor(Math.random() * 1_000),
-  wait = (ms, signal) => delay(ms, undefined, { signal }),
+  wait = (/** @type {number} */ ms, /** @type {AbortSignal | undefined} */ signal) => delay(ms, undefined, { signal }),
   onPause, proxyFailure,
 }) {
+  /** @type {Map<string, QueueJob>} */
   const jobs = new Map();
   let tail = Promise.resolve();
+  /** @type {{ target: string | undefined, timestamp: number } | undefined} */
   let previous;
   let stopped = false;
   backups.initializeUnknownPause(now() + unknownFloodCooldown);
   const pause = () => backups.pause("global", now());
 
+  /** @param {string} [key] */
   function guard(key) {
     const active = pause() ?? (key && backups.pause("key:" + key, now()));
     if (active) throw pauseFailure(active);
   }
 
+  /**
+   * @param {AbortSignal} signal
+   * @param {SdkAction} action
+   * @param {number} retries
+   * @param {ConnectionLease} [lease]
+   */
   async function attempt(signal, action, retries, lease) {
     for (let index = 0; ; index++) {
       signal.throwIfAborted();
@@ -105,7 +129,7 @@ export function createTelegramQueue({
           await onPause?.();
           throw pauseFailure(pause() ?? flood);
         }
-        if (lease?.key && /\bAUTH_KEY_DUPLICATED\b/.test(error?.text || error?.message || "")) {
+        if (lease?.key && /\bAUTH_KEY_DUPLICATED\b/.test(/** @type {any} */ (error)?.text || /** @type {any} */ (error)?.message || "")) {
           const scope = "key:" + lease.key;
           backups.setPause(scope, "AUTH_KEY_DUPLICATED", null);
           throw pauseFailure({ code: "AUTH_KEY_DUPLICATED", scope, retryAt: null });
@@ -124,8 +148,9 @@ export function createTelegramQueue({
   }
 
   /**
-   * @param {{key: string, target: string, accountId?: string, signal?: AbortSignal}} job
-   * @param {(context: any) => Promise<any>} work
+   * @param {{ key: string, target?: string, accountId?: string, signal?: AbortSignal }} options
+   * @param {(context: QueueContext) => Promise<any>} work
+   * @returns {Promise<any>}
    */
   function run({ key, target, accountId, signal }, work) {
     if (stopped || signal?.aborted) return Promise.reject(signal?.reason ?? interrupted());
@@ -164,25 +189,26 @@ export function createTelegramQueue({
       });
       tail = job.result.then(() => {}, () => {});
     }
-    job.subscribers++;
+    const currentJob = /** @type {QueueJob} */ (job);
+    currentJob.subscribers++;
     return new Promise((resolve, reject) => {
       function unsubscribe() {
         signal?.removeEventListener("abort", abort);
-        job.subscribers--;
+        currentJob.subscribers--;
       }
       function abort() {
         unsubscribe();
-        if (!job.subscribers) job.controller.abort(signal.reason);
-        reject(signal.reason);
+        if (!currentJob.subscribers) currentJob.controller.abort(signal?.reason);
+        reject(signal?.reason);
       }
       signal?.addEventListener("abort", abort, { once: true });
-      job.result.then(
-        (value) => {
+      /** @type {Promise<any>} */ (currentJob.result).then(
+        (/** @type {any} */ value) => {
           if (signal?.aborted) return;
           unsubscribe();
           resolve(value);
         },
-        (error) => {
+        (/** @type {any} */ error) => {
           if (signal?.aborted) return;
           unsubscribe();
           reject(error);

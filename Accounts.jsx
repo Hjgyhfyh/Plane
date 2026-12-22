@@ -58,6 +58,13 @@ import {
   setFavorite as saveFavorite, setTags as saveTags,
 } from "./profiles.js";
 
+/**
+ * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
+ * @typedef {import("./types/contracts.js").Pause} Pause
+ * @typedef {{ file: File, path: string }} BackupFile
+ */
+
+/** @param {{ user: AccountProfile }} props */
 function Username({ user }) {
   return (
     <span className="account-username">
@@ -71,7 +78,9 @@ function Username({ user }) {
   );
 }
 
+/** @param {{ dataTransfer?: DataTransfer | null }} event */
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+/** @param {AccountProfile | null | undefined} profile */
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
 const errorMessage = (error) => error instanceof TypeError
   ? "Не удалось связаться с Plane."
@@ -88,8 +97,9 @@ function PlaneBrand() {
     </strong>
   );
 }
+/** @param {{ user: AccountProfile }} props */
 function Avatar({ user }) {
-  const [failed, fail] = useState(null);
+  const [failed, fail] = useState(/** @type {string | null} */ (null));
   if (isInactive(user)) return <span className="avatar avatar-inactive"><Ghost aria-hidden="true" /></span>;
   const initials = user.name?.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase();
   return (
@@ -99,25 +109,31 @@ function Avatar({ user }) {
           loading="lazy"
           src={user.photo}
           referrerPolicy="no-referrer"
-          onError={() => fail(user.photo)}
+          onError={() => fail(user.photo ?? null)}
           alt=""
         />
       ) : initials ? <span aria-hidden="true">{initials}</span> : <UserRound aria-hidden="true" />}
     </span>
   );
 }
+/**
+ * @param {{
+ *   configured: boolean, pause: Pause | null | undefined, initialLocale: string,
+ *   onPauseAcknowledged: () => Promise<void> | void,
+ * }} props
+ */
 export function Accounts({ configured: initialConfigured, pause, initialLocale, onPauseAcknowledged }) {
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
   const [savingLanguage, setSavingLanguage] = useState(false);
   const [configured, setConfigured] = useState(initialConfigured);
-  const [list, set] = useState([]);
+  const [list, set] = useState(/** @type {AccountProfile[]} */ ([]));
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [backup, setBackup] = useState(null);
+  const [backup, setBackup] = useState(/** @type {"session" | "tdata" | null} */ (null));
   const [query, search] = useState("");
-  const [codesFor, setCodesFor] = useState(null);
-  const [marked, setMarked] = useState(new Set());
+  const [codesFor, setCodesFor] = useState(/** @type {string | null} */ (null));
+  const [marked, setMarked] = useState(/** @type {Set<string>} */ (new Set()));
   const [sort, setSort] = useState("recent");
   const [premiumOnly, setPremiumOnly] = useState(false);
   const [filters, setFilters] = useState(() => normalizeFilters(defaultFilters));
@@ -132,10 +148,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [tagInput, setTagInput] = useState("");
   const [savingTags, setSavingTags] = useState(false);
   const [savingFavorite, setSavingFavorite] = useState(false);
-  const [initialFiles, setInitialFiles] = useState(null);
+  const [initialFiles, setInitialFiles] = useState(/** @type {BackupFile[] | null} */ (null));
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
-  const [importedRows, setImportedRows] = useState(null);
+  const [importedRows, setImportedRows] = useState(/** @type {Set<string> | null} */ (null));
+  const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
   const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
@@ -144,13 +161,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
     ...(filters.tag ? [filters.tag] : []),
   ])).sort((first, second) => first.localeCompare(second, "ru"));
-  const nav = useRef(null);
-  const filtersPanel = useRef(null);
+  const nav = useRef(/** @type {HTMLElement | null} */ (null));
+  const filtersPanel = useRef(/** @type {HTMLDetailsElement | null} */ (null));
   const fitFiltersPanel = useCallback(() => {
     const panel = filtersPanel.current;
     if (!panel?.open) return;
     const main = panel.closest(".plane-window");
-    const body = panel.querySelector(".account-filters-body");
+    const body = /** @type {HTMLElement | null} */ (panel.querySelector(".account-filters-body"));
     if (!main || !body) return;
     const container = main.getBoundingClientRect();
     const summary = panel.getBoundingClientRect();
@@ -160,23 +177,26 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     window.addEventListener("resize", fitFiltersPanel);
     return () => window.removeEventListener("resize", fitFiltersPanel);
   }, [fitFiltersPanel]);
+  /** @param {import("react").KeyboardEvent} e */
   function navigate(e) {
-    const buttons = Array.from(nav.current.querySelectorAll(".account-item"));
-    const i = buttons.indexOf(e.target);
-    const next = {
+    const buttons = Array.from(/** @type {HTMLElement} */ (nav.current).querySelectorAll(".account-item"));
+    const i = buttons.indexOf(/** @type {HTMLElement} */ (e.target));
+    /** @type {Record<string, number>} */
+    const directions = {
       ArrowDown: i + 1,
       ArrowUp: i - 1,
       Home: 0,
       End: buttons.length - 1,
-    }[e.key];
+    };
+    const next = directions[e.key];
     if (next === undefined) return;
     e.preventDefault();
-    const button = buttons[Math.max(0, Math.min(next, buttons.length - 1))];
+    const button = /** @type {HTMLElement | undefined} */ (buttons[Math.max(0, Math.min(next, buttons.length - 1))]);
     button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: "nearest" });
     button?.click();
   }
-  const [selected, select] = useState(null);
+  const [selected, select] = useState(/** @type {string | null} */ (null));
   const user = selectedProfile(visible, selected);
   const id = user?.id;
   const tab = codesFor === id ? "codes" : "profile";
@@ -194,6 +214,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const refresh = useAccountRefresh(reload);
   const pauseNotice = <TelegramPause pause={pause} onAcknowledged={onPauseAcknowledged} />;
   const inactiveCount = list.filter(isInactive).length;
+  /**
+   * @param {string} accountId
+   * @param {string} field
+   * @param {unknown} value
+   */
   const changeProfile = useCallback((accountId, field, value) => {
     guard.invalidate();
     set((rows) => applyLocalProfileChange(rows, accountId, field, value));
@@ -207,12 +232,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [mode, show] = useState(""),
     dialog = useRef(null),
     [note, say] = useState(""),
-    timer = useRef(null);
+    timer = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  /** @param {string} msg */
   function toast(msg) {
     say(msg);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => say(""), 3500);
   }
+  /** @param {string} value @param {string} confirmation */
   async function copyProfileValue(value, confirmation) {
     try {
       await navigator.clipboard.writeText(value);
@@ -236,6 +263,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       clearTimeout(animationTimer.current);
     };
   }, [guard]);
+  /** @param {string} m @param {BackupFile[] | null} [files] */
   function modal(m, files = null) {
     say("");
     setCodesFor(null);
@@ -243,6 +271,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     show(m);
     dialog.current.showModal();
   }
+  /** @param {{ profiles: AccountProfile[], skipped?: number }} result @param {boolean} [keepOpen] */
   function added({ profiles, skipped }, keepOpen = false) {
     guard.invalidate();
     const ids = new Set(profiles.map((profile) => profile.id));
@@ -258,6 +287,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     dialog.current.close();
     toast(skipped ? `Добавлено: ${profiles.length}. Пропущено: ${skipped}.` : `Добавлено: ${profiles.length}`);
   }
+  /** @param {PlaneEvent} event @param {boolean} [insideDialog] */
   async function dropFiles(event, insideDialog = false) {
     if (!hasFiles(event)) return;
     event.preventDefault();
@@ -271,27 +301,31 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       if (insideDialog && dialog.current.open) setInitialFiles(files);
       else if (!insideDialog && !dialog.current.open) modal("add", files);
     } catch (error) {
-      toast(error.message);
+      toast(/** @type {{ message: string }} */ (error).message);
     }
   }
+  /** @param {"session" | "tdata"} format */
   async function exportAccount(format) {
+    if (!id) return;
     setBackup(format);
     try {
       await downloadBackup(id, format);
     } catch (error) {
-      toast(error.message);
+      toast(/** @type {{ message: string }} */ (error).message);
     } finally {
       setBackup(null);
     }
   }
+  /** @param {string[]} removed */
   function removeRows(removed) {
     guard.invalidate();
     const ids = new Set(removed);
     set((rows) => rows.filter((row) => !ids.has(row.id)));
-    select((current) => ids.has(current) ? null : current);
+    select((current) => current !== null && ids.has(current) ? null : current);
     setCodesFor(null);
     setMarked((current) => new Set([...current].filter((value) => !ids.has(value))));
   }
+  /** @param {string} [quickId] */
   async function remove(quickId) {
     setBusy(true);
     try {
@@ -300,25 +334,26 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         removeRows(removed);
         toast(`Удалено: ${removed.length}`);
       } else {
+        if (!id) return;
         await deleteProfile(id);
         removeRows([id]);
       }
       if (!quickId) dialog.current.close();
     } catch (error) {
-      toast(error.message);
+      toast(/** @type {{ message: string }} */ (error).message);
     } finally {
       setBusy(false);
     }
   }
   function updateFilter(field, value) {
     setFilters((current) => normalizeFilters({ ...current, [field]: value }));
-    nav.current.scrollTop = 0;
+    if (nav.current) nav.current.scrollTop = 0;
   }
   function resetFilters() {
     setFilters(normalizeFilters(defaultFilters));
     setPremiumOnly(false);
     search("");
-    nav.current.scrollTop = 0;
+    if (nav.current) nav.current.scrollTop = 0;
   }
   async function persistFilterList(next) {
     setSavingFilter(true);
@@ -363,7 +398,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     search(typeof saved.query === "string" ? saved.query : "");
     setPremiumOnly(Boolean(saved.premiumOnly));
     setFilters(normalizeFilters(saved.filters));
-    nav.current.scrollTop = 0;
+    if (nav.current) nav.current.scrollTop = 0;
     if (filtersPanel.current) filtersPanel.current.open = false;
   }
   async function toggleFavorite() {
@@ -419,7 +454,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     const current = Array.isArray(user.tags) ? user.tags : [];
     await updateTags(current.filter((item) => item !== tag));
   }
-  const language = languages.find((entry) => entry.locale === locale);
+  const language = languages.find((entry) => entry.locale === locale) ?? languages[0];
+  /** @param {import("react").ChangeEvent<HTMLSelectElement>} event */
   async function changeLanguage(event) {
     const next = event.target.value;
     setSavingLanguage(true);
@@ -524,7 +560,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   value={query}
                   onChange={(e) => {
                     search(e.target.value);
-                    nav.current.scrollTop = 0;
+                    if (nav.current) nav.current.scrollTop = 0;
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") search("");
@@ -548,7 +584,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   <ArrowDownWideNarrow aria-hidden="true" />
                   <select aria-label="Сортировка аккаунтов" value={sort} onChange={(event) => {
                     setSort(event.target.value);
-                    nav.current.scrollTop = 0;
+                    if (nav.current) nav.current.scrollTop = 0;
                   }}>
                     <option value="recent">Сначала новые</option>
                     <option value="oldest">Сначала старые</option>
@@ -560,7 +596,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 <button className="premium-filter" type="button" aria-pressed={premiumOnly}
                   aria-label="Только Premium" onClick={() => {
                     setPremiumOnly(!premiumOnly);
-                    nav.current.scrollTop = 0;
+                    if (nav.current) nav.current.scrollTop = 0;
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
               <details className="account-filters" ref={filtersPanel} onToggle={(event) => {
@@ -621,7 +657,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     <button type="button" className="filters-reset" disabled={!activeFilterCount} onClick={resetFilters}>
                       Сбросить
                     </button>
-                    <button type="button" className="filters-done" onClick={() => { filtersPanel.current.open = false; }}>
+                    <button type="button" className="filters-done" onClick={() => { if (filtersPanel.current) filtersPanel.current.open = false; }}>
                       Готово
                     </button>
                   </div>
@@ -680,7 +716,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     </button>
                     {isInactive(u) && (
                       <button type="button" className="quick-remove" disabled={busy}
-                        aria-label={`Удалить ${u.name || u.id}`} title={u.sessionHealth.reason}
+                        aria-label={`Удалить ${u.name || u.id}`} title={u.sessionHealth?.reason}
                         onClick={() => remove(u.id)}><X aria-hidden="true" /></button>
                     )}
                   </div>
@@ -766,7 +802,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                         {user.phone ? (
                           <button className="account-phone" type="button" title="Скопировать номер"
                             aria-label={`Скопировать номер ${user.phone}`}
-                            onClick={() => copyProfileValue(user.phone, "Номер скопирован")}>
+                            onClick={() => copyProfileValue(/** @type {string} */ (user.phone), "Номер скопирован")}>
                             <PhoneFlag phone={user.phone} />
                             {user.phone}
                             <Copy aria-hidden="true" />

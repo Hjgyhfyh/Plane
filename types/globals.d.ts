@@ -9,6 +9,7 @@ interface PlaneDesktopBridge {
   releaseStatus(): Promise<any> | any;
   checkReleases(): Promise<any> | any;
   openReleases(): Promise<boolean>;
+  saveDiagnostics?(): Promise<{ saved?: boolean; canceled?: boolean; fileName?: string; entries?: number; error?: string } | null>;
   protectLoginCodes(enabled: boolean): Promise<boolean>;
   vaultState(): Promise<{ configured: boolean, canRecover: boolean, legacySettings: boolean } | null>;
   unlock(password: string): Promise<{ ok?: boolean, error?: string }>;

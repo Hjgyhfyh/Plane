@@ -123,6 +123,7 @@ test("equal added_at ordering is stable through reimport, restart and UI merge",
   }
 });
 
+/** @param {number} port @param {string} path @param {{ method?: string, headers?: Record<string, string | number>, body?: string }} [options] */
 function http(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const requestHeaders = { Connection: "close", ...headers };
@@ -146,8 +147,9 @@ async function launch(directory, clientFactory) {
     directory, assets: directory, port: 0,
     clientFactory: clientFactory ?? (() => { throw new Error("Local metadata must not open Telegram"); }),
   });
-  const port = server.address().port;
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   const origin = `http://127.0.0.1:${port}`;
+  /** @param {string} path @param {{ method?: string, data?: any, writeOrigin?: string }} [options] */
   function api(path, { method = "GET", data, writeOrigin = origin } = {}) {
     const headers = {};
     if (data !== undefined) {

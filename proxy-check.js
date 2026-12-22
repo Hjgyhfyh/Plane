@@ -126,7 +126,7 @@ function writeAll(socket, data, signal) {
         reject(error);
       } else {
         cleanup();
-        resolve();
+        resolve(undefined);
       }
     });
   });
@@ -173,7 +173,7 @@ class SocketReader {
       };
       const wake = () => {
         cleanup();
-        resolve();
+        resolve(undefined);
       };
       const cleanup = () => {
         this.waiters.delete(wake);

@@ -1,3 +1,4 @@
+/** @type {Record<string, string>} */
 const inactiveReasons = {
   SESSION_REVOKED: "Сессия отозвана в Telegram. Войдите заново.",
   SESSION_EXPIRED: "Срок действия сессии истёк. Войдите заново.",
@@ -8,8 +9,10 @@ const inactiveReasons = {
   USER_DEACTIVATED_BAN: "Аккаунт заблокирован Telegram.",
 };
 
+/** @param {unknown} error */
 export function inactiveSession(error) {
-  const text = [error?.code, error?.text, error?.message].filter(Boolean).join(" ");
+  const details = /** @type {{ code?: string, text?: string, message?: string } | null | undefined} */ (error);
+  const text = [details?.code, details?.text, details?.message].filter(Boolean).join(" ");
   const code = text.match(/\b(?:SESSION_REVOKED|SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|AUTH_KEY_DUPLICATED|USER_DEACTIVATED(?:_BAN)?)\b/)?.[0];
   return code ? { state: "inactive", code, reason: inactiveReasons[code] } : null;
 }

@@ -3,5 +3,20 @@
   "compilerOptions": {
     "strict": true
   },
-  "include": ["catalog-values.js", "plane-paths.js", "premium.js", "types/*.d.ts"]
+  "include": [
+    "catalog-values.js",
+    "plane-paths.js",
+    "premium.js",
+    "language.js",
+    "login-event-text.js",
+    "session-health.js",
+    "request-error.js",
+    "telegram-queue.js",
+    "telegram-profile.js",
+    "refresh-jobs.js",
+    "vault-paths.js",
+    "desktop/vault-key.mjs",
+    "desktop/locked.js",
+    "types/*.d.ts"
+  ]
 }

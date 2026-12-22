@@ -1,7 +1,7 @@
 export class RequestError extends Error {
   /**
-   * @param {number} status
-   * @param {string} message
+   * @param {number} status HTTP-код ошибки.
+   * @param {string} message Текст ошибки для пользователя.
    * @param {{code?: string, retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}} [details]
    */
   constructor(status, message, details = {}) {

@@ -1,0 +1,46 @@
+/**
+ * Список файлов приложения, которые `desktop/build.mjs` кладёт в stage перед упаковкой.
+ * `desktop/electron-builder.yml` забирает весь stage целиком, поэтому runtime-модули и
+ * ассеты должны быть здесь явно. Тест `test/packaging.test.js` проверяет замыкание от
+ * entrypoints и ловит забытые файлы.
+ */
+export const stageFiles = [
+  "package.json",
+  "package-lock.json",
+  "plane-paths.js",
+  "plane-server.js",
+  "telegram.js",
+  "backups.js",
+  "migrations.js",
+  "filters.js",
+  "sqlite-maintenance.js",
+  "backup-import.js",
+  "import-formats.js",
+  "language.js",
+  "premium.js",
+  "catalog-values.js",
+  "proxy-profile.js",
+  "proxy-check.js",
+  "legacy-settings.js",
+  "session-health.js",
+  "session-import.js",
+  "request-error.js",
+  "login-events.js",
+  "refresh-jobs.js",
+  "telegram-profile.js",
+  "telegram-queue.js",
+  "telegram-session.js",
+  "diagnostics.js",
+  "vault-paths.js",
+  "vault-storage.js",
+  "desktop/vault-key.mjs",
+  "desktop/locked.html",
+  "desktop/locked.css",
+  "desktop/locked.js",
+  "desktop/main.mjs",
+  "desktop/preload.cjs",
+  "desktop/releases.mjs",
+  "desktop/icon.ico",
+  "desktop/electron-builder.yml",
+  "desktop/service.mjs",
+];

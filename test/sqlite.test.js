@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
+import { stageFiles } from "../desktop/stage-files.mjs";
 import { startPlane } from "../plane-server.js";
 import { configureWal, enableWal, sqliteInfo, walResetFixed } from "../sqlite-maintenance.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
@@ -255,9 +256,9 @@ test("maintenance keeps a global unknown pause after retry_at expires while resu
 test("desktop build stages sqlite-maintenance.js and all relative runtime imports", async (t) => {
   const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
   const buildSource = await readFile(join(root, "desktop", "build.mjs"), "utf8");
-  const list = /const files = \[([\s\S]*?)\];/.exec(buildSource);
-  assert.ok(list, "desktop/build.mjs must keep an explicit staged file list");
-  const staged = new Set([...list[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+  assert.match(buildSource, /import \{ stageFiles \} from "\.\/stage-files\.mjs"/);
+  assert.match(buildSource, /stageFiles\.map\(\(file\) => copyFile\(join\(project, file\), join\(stage, file\)\)\)/);
+  const staged = new Set(stageFiles);
   assert.ok(staged.has("sqlite-maintenance.js"), "sqlite-maintenance.js must be copied into the stage");
 
   const pending = ["desktop/service.mjs", "desktop/main.mjs", "desktop/preload.cjs", "vault-storage.js"];
@@ -269,7 +270,7 @@ test("desktop build stages sqlite-maintenance.js and all relative runtime import
     seen.add(file);
     if (!staged.has(file)) missing.add(file);
     if (!/\.(?:mjs|cjs|js|jsx)$/.test(file)) continue;
-    const source = await readFile(join(root, file), "utf8");
+    const source = (await readFile(join(root, file), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
     const imports = [
       ...source.matchAll(/\b(?:import|export)\s+(?:[^'"]*?\sfrom\s*)?["'](\.{1,2}\/[^"']+)["']/g),
       ...source.matchAll(/\b(?:import|require)\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g),

@@ -11,6 +11,7 @@ if (window.planeDesktop) {
   }
 }
 const root = createRoot(document.getElementById("root"));
+/** @type {string | undefined} */
 let version;
 let configRequest = 0;
 

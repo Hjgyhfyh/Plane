@@ -75,6 +75,7 @@ test("never creates a replacement key while a vault marker or recovery snapshot 
 });
 
 test("rejects damaged or incompatible key envelopes with a clear error", async (t) => {
+  /** @type {Array<[string, RegExp]>} */
   const envelopes = [
     ["{not json", /Повреждён заголовок ключа Plane/],
     ["null", /Повреждён заголовок ключа Plane/],
@@ -88,6 +89,7 @@ test("rejects damaged or incompatible key envelopes with a clear error", async (
     await writeFile(vaultPaths(directory).key, JSON.stringify({ version: 1, encrypted: randomBytes(24).toString("base64") }));
     const safeStorage = {
       async isAsyncEncryptionAvailable() { return true; },
+      async encryptStringAsync() { return Buffer.from("fixture-encrypted"); },
       async decryptStringAsync() { return { result, shouldReEncrypt: false }; },
     };
     await assert.rejects(() => unlockVaultKey({ directory, password, safeStorage }), expected);

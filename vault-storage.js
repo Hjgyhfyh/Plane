@@ -11,13 +11,35 @@ import { schemaVersion } from "./migrations.js";
 import { configureWal, enableWal, sqliteInfo } from "./sqlite-maintenance.js";
 import { databaseKind, vaultPaths } from "./vault-paths.js";
 
+/**
+ * @typedef {import("./types/contracts.js").SqliteDatabase} SqliteDatabase
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").AppSettings} AppSettings
+ * @typedef {{
+ *   directory: string, paths: ReturnType<typeof vaultPaths>, nativeBinding: string | undefined,
+ *   key: Buffer, settings: AppSettings, recover: boolean, publish: (from: string, to: string) => void,
+ * }} PrepareOptions
+ * @typedef {{
+ *   directory: string, nativeBinding: string | undefined, key: Buffer, settings?: AppSettings,
+ *   recover?: boolean, publish?: (from: string, to: string) => void, wal?: boolean,
+ * }} OpenProtectedOptions
+ */
+
 const cipherVersion = "4.22.0 community";
 
+/** @param {Buffer} key */
 function rawKey(key) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("Ключ хранилища Plane отсутствует или повреждён.");
   return "x'" + key.toString("hex") + "'";
 }
 
+/**
+ * @param {string} path
+ * @param {string | undefined} nativeBinding
+ * @param {Buffer} key
+ * @param {boolean} [fileMustExist]
+ * @returns {SqliteDatabase}
+ */
 export function openCipher(path, nativeBinding, key, fileMustExist = true) {
   if (!nativeBinding) throw new Error("Не найден модуль SQLCipher для Plane.");
   const db = new Database(path, { nativeBinding, fileMustExist });
@@ -37,6 +59,7 @@ export function openCipher(path, nativeBinding, key, fileMustExist = true) {
   }
 }
 
+/** @param {SqliteDatabase} db */
 function validate(db) {
   if (db.pragma("cipher_integrity_check").length || db.pragma("integrity_check", { simple: true }) !== "ok" ||
       db.pragma("foreign_key_check").length) {
@@ -44,6 +67,7 @@ function validate(db) {
   }
 }
 
+/** @param {string} directory @param {string} database */
 function checkSpace(directory, database) {
   const size = [database, database + "-wal", database + "-journal"].reduce((total, path) => {
     return total + (existsSync(path) ? statSync(path, { bigint: true }).size : 0n);
@@ -54,6 +78,12 @@ function checkSpace(directory, database) {
   }
 }
 
+/**
+ * @param {string} database
+ * @param {string} destination
+ * @param {string | undefined} nativeBinding
+ * @param {Buffer} key
+ */
 function legacyExport(database, destination, nativeBinding, key) {
   const db = new Database(database, { nativeBinding, fileMustExist: true, timeout: 1_000 });
   try {
@@ -87,6 +117,10 @@ function legacyExport(database, destination, nativeBinding, key) {
   }
 }
 
+/**
+ * @param {string} source @param {string} destination
+ * @param {string | undefined} nativeBinding @param {Buffer} key
+ */
 export function snapshotCipherDatabase(source, destination, nativeBinding, key) {
   const db = openCipher(source, nativeBinding, key);
   let created = false;
@@ -132,6 +166,7 @@ export function snapshotCipherDatabase(source, destination, nativeBinding, key) 
   }
 }
 
+/** @param {string} source @param {string} destination */
 function durableCopy(source, destination) {
   copyFileSync(source, destination, constants.COPYFILE_EXCL);
   const fd = openSync(destination, "r+");
@@ -142,6 +177,7 @@ function durableCopy(source, destination) {
   }
 }
 
+/** @param {string} database */
 function legacyState(database) {
   const stat = statSync(database, { bigint: true });
   if (existsSync(database + "-wal") || existsSync(database + "-journal")) {
@@ -150,7 +186,9 @@ function legacyState(database) {
   return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
 }
 
+/** @param {string} database @param {string | undefined} nativeBinding @param {Buffer} key */
 function readCurrentPauses(database, nativeBinding, key) {
+  /** @type {SqliteDatabase | undefined} */
   let db;
   try {
     db = openCipher(database, nativeBinding, key);
@@ -164,13 +202,14 @@ function readCurrentPauses(database, nativeBinding, key) {
       "CASE WHEN scope = 'global' AND code = 'FLOOD_WAIT_UNKNOWN' AND retry_at IS NULL THEN 0 END AS resume_after";
     return db.prepare(`SELECT scope, code, retry_at, ${resumeAfter} FROM network_pauses`).all();
   } catch (error) {
-    if (!["SQLITE_NOTADB", "SQLITE_CORRUPT"].includes(error.code)) throw error;
+    if (!["SQLITE_NOTADB", "SQLITE_CORRUPT"].includes(/** @type {{ code?: string }} */ (error).code ?? "")) throw error;
     return null;
   } finally {
     db?.close();
   }
 }
 
+/** @param {PrepareOptions} options */
 function prepareDatabase({ directory, paths, nativeBinding, key, settings, recover, publish }) {
   const kind = databaseKind(paths.database);
   if (!recover && kind === "protected") return;
@@ -181,8 +220,10 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
   checkSpace(directory, recover ? paths.recovery : paths.database);
   const work = mkdtempSync(join(directory, ".plane-migration-"));
   const candidate = join(work, "accounts.sqlite");
+  /** @type {string | undefined} */
   let sourceState;
-  let currentPauses;
+  /** @type {Array<Record<string, unknown>> | null} */
+  let currentPauses = null;
   try {
     if (recover) {
       if (kind === "legacy" || !existsSync(paths.recovery)) throw new Error("Восстановление из копии недоступно.");
@@ -197,12 +238,13 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
     const store = bindBackups(db);
     try {
       store.importSettings(settings);
-      if (currentPauses) {
+      const pauses = currentPauses;
+      if (pauses) {
         const insert = db.prepare(`INSERT INTO network_pauses (scope, code, retry_at, resume_after)
           VALUES (@scope, @code, @retry_at, @resume_after)`);
         db.transaction(() => {
           db.exec("DELETE FROM network_pauses");
-          for (const row of currentPauses) insert.run(row);
+          for (const row of pauses) insert.run(row);
         }).immediate();
       }
       validate(db);
@@ -239,6 +281,9 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
   }
 }
 
+/**
+ * @param {SqliteDatabase} db @param {string} directory @param {boolean} [wal]
+ */
 function configureJournal(db, directory, wal) {
   if (wal === false) return configureWal(db);
   const auto = wal === undefined;
@@ -251,6 +296,7 @@ function configureJournal(db, directory, wal) {
   }
 }
 
+/** @param {OpenProtectedOptions} options @returns {BackupStore & { vacuum(): { snapshot: string } }} */
 export function openProtectedBackups({
   directory: path, nativeBinding, key, settings = {}, recover = false, publish = renameSync, wal,
 }) {
@@ -258,16 +304,18 @@ export function openProtectedBackups({
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const paths = vaultPaths(directory);
   const lock = new Database(join(directory, "vault-lock.sqlite"), { timeout: 1_000 });
+  /** @type {BackupStore | null | undefined} */
   let store;
   try {
     lock.exec("BEGIN EXCLUSIVE");
     prepareDatabase({ directory, paths, nativeBinding, key, settings, recover, publish });
     const db = openCipher(paths.database, nativeBinding, key);
-    store = bindBackups(db);
+    const opened = bindBackups(db);
+    store = opened;
     try {
       configureJournal(db, directory, wal);
     } catch (error) {
-      store.close();
+      opened.close();
       store = null;
       throw error;
     }
@@ -278,7 +326,7 @@ export function openProtectedBackups({
       // The proxy is already in the protected store; retry cleanup on the next unlock.
     }
     return {
-      ...store,
+      ...opened,
       vacuum() {
         checkSpace(directory, paths.database);
         const snapshot = join(directory, `accounts-before-vacuum-${randomUUID()}.sqlite`);
@@ -292,7 +340,7 @@ export function openProtectedBackups({
       },
       close() {
         try {
-          store.close();
+          opened.close();
         } finally {
           lock.close();
         }

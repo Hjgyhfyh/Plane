@@ -252,9 +252,10 @@ test("local diagnostics API and archive are local-only and never store Telegram 
     directory, assets: directory, port: 0, desktopToken, version: "1.2.3",
     clientFactory: () => assert.fail("This test must never open a Telegram client"),
   });
-  const port = server.address().port;
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   const origin = `http://127.0.0.1:${port}`;
   const headers = { "X-Plane-Desktop": desktopToken };
+  /** @param {string} path @param {{ method?: string, body?: any, extra?: Record<string, string> }} [options] */
   const call = (path, { method = "GET", body, extra = {} } = {}) => fetch(origin + "/api/" + path, {
     method,
     headers: {
@@ -350,8 +351,10 @@ test("desktop and service wiring exposes local archive saving and ships the diag
   const main = await readFile(new URL("desktop/main.mjs", root), "utf8");
   const preload = await readFile(new URL("desktop/preload.cjs", root), "utf8");
   const build = await readFile(new URL("desktop/build.mjs", root), "utf8");
+  const stageFiles = await readFile(new URL("desktop/stage-files.mjs", root), "utf8");
   assert.match(main, /plane:save-diagnostics/);
   assert.match(main, /showSaveDialog/);
   assert.match(preload, /saveDiagnostics: \(\) => ipcRenderer\.invoke\("plane:save-diagnostics"\)/);
-  assert.match(build, /"diagnostics\.js"/);
+  assert.match(build, /import \{ stageFiles \} from "\.\/stage-files\.mjs"/);
+  assert.match(stageFiles, /"diagnostics\.js"/);
 });

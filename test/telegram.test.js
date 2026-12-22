@@ -12,6 +12,11 @@ import { startPlane } from "../plane-server.js";
 import { createTelegramQueue, floodWait, interrupted } from "../telegram-queue.js";
 import { fixtureCredentials, fixtureSession, sessionFile, tdataFiles, temporaryDirectory } from "./fixtures.js";
 
+/** @param {Uint8Array} bytes @returns {Blob} */
+function blobOf(bytes) {
+  return new Blob([/** @type {any} */ (bytes)]);
+}
+
 function databaseContents(directory) {
   const db = new Database(join(directory, "accounts.sqlite"), { readonly: true });
   try {
@@ -345,7 +350,7 @@ test("deleting accounts explicitly or through inactive cleanup removes their his
   assert.deepEqual((await plane.api("accounts/inactive", { method: "DELETE" })).body, { removed: ["103"] });
   for (const [id, number] of /** @type {[string, number][]} */ ([["101", 1], ["102", 2], ["103", 3]])) {
     const form = new FormData();
-    form.append("session", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+    form.append("session", blobOf(sessionFile({ number }).buffer), `fixture-${number}.session`);
     const imported = await plane.api("import/session", { method: "POST", data: form });
     assert.equal(imported.status, 200, `${id}: ${JSON.stringify(imported.body)}`);
     assert.deepEqual(imported.body.profiles.map((profile) => profile.id), [id]);
@@ -371,7 +376,7 @@ test("migrates schema 3 global history to the current schema without assigning o
     assert.deepEqual((await api(`accounts/${id}/login-history`)).body, { enabled: true, events: [] });
   }
   const form = new FormData();
-  form.append("session", new Blob([sessionFile({ number: 3 }).buffer]), "fixture-3.session");
+  form.append("session", blobOf(sessionFile({ number: 3 }).buffer), "fixture-3.session");
   const imported = await api("import/session", { method: "POST", data: form });
   assert.equal(imported.status, 200);
   assert.deepEqual(imported.body.profiles.map((profile) => profile.id), ["103"]);
@@ -565,7 +570,7 @@ test("idle catalogue reads are local and an auxiliary FLOOD_WAIT preserves 2FA a
   assert.equal(codes.body.retryAt, 1_900_000);
   assert.equal((await plane.api("phone/start", { method: "POST", data: { phone: "+12025550123" } })).status, 429);
   const form = new FormData();
-  form.append("session", new Blob([sessionFile().buffer]), "fixture.session");
+  form.append("session", blobOf(sessionFile().buffer), "fixture.session");
   assert.equal((await plane.api("import/session", { method: "POST", data: form })).status, 429);
   assert.deepEqual(calls, ["open", "getMe", "account.getPassword", "close"]);
 
@@ -727,7 +732,7 @@ test("reimport and phone login use the same dispatcher without losing the accoun
   const plane = await setup(t, 1, fakeTelegram(calls));
   const importFile = () => {
     const form = new FormData();
-    form.append("session", new Blob([sessionFile().buffer]), "fixture.session");
+    form.append("session", blobOf(sessionFile().buffer), "fixture.session");
     return plane.api("import/session", { method: "POST", data: form });
   };
   const first = await importFile();
@@ -752,7 +757,7 @@ test("does not restore a deleted account when a repeating import finishes late",
     });
   }));
   const form = new FormData();
-  form.append("session", new Blob([sessionFile().buffer]), "fixture.session");
+  form.append("session", blobOf(sessionFile().buffer), "fixture.session");
   const pending = plane.api("import/session", { method: "POST", data: form });
   try {
     await eventually(() => release);
@@ -776,7 +781,7 @@ test("omits an already saved profile deleted while another file in the import is
   }));
   const form = new FormData();
   for (const number of [1, 2]) {
-    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+    form.append("files", blobOf(sessionFile({ number }).buffer), `fixture-${number}.session`);
   }
   const pending = plane.api("import/backups", { method: "POST", data: form });
   try {
@@ -836,7 +841,7 @@ test("stops a five-account import after three network failures and nine attempts
   }));
   const form = new FormData();
   for (let number = 1; number <= 5; number++) {
-    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+    form.append("files", blobOf(sessionFile({ number }).buffer), `fixture-${number}.session`);
   }
   const result = await plane.api("import/backups", { method: "POST", data: form });
   assert.equal(result.status, 502);
@@ -854,7 +859,7 @@ test("keeps partial imports and counts an account with exhausted optional reads 
   }));
   const form = new FormData();
   for (let number = 1; number <= 5; number++) {
-    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+    form.append("files", blobOf(sessionFile({ number }).buffer), `fixture-${number}.session`);
   }
   const { status, body } = await plane.api("import/backups", { method: "POST", data: form });
   assert.equal(status, 200);

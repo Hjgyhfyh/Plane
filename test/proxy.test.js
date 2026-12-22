@@ -15,6 +15,7 @@ import { checkProxyConnection, telegramDestination } from "../proxy-check.js";
 import { parseProxyUrl } from "../proxy-profile.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
 
+/** @param {any} server @param {string} path @param {{ method?: string, data?: any }} [options] */
 async function requestApi(server, path, { method = "GET", data } = {}) {
   const origin = "http://127.0.0.1:" + server.address().port;
   const json = data !== undefined;
@@ -35,6 +36,7 @@ async function eventually(check) {
   assert.fail("Timed out waiting for the synthetic operation");
 }
 
+/** @param {any[]} calls @param {(method: any, options: any, input: any, params: any) => any} [intercept] */
 function fakeTelegram(calls, intercept = () => undefined) {
   return (options) => {
     calls.push({ event: "open", options });
@@ -64,6 +66,7 @@ function fakeTelegram(calls, intercept = () => undefined) {
   };
 }
 
+/** @param {any} t @param {{ proxyUrl?: string, proxyMode?: string, clientFactory?: any, settingsFile?: string, settings?: Record<string, string>, proxyCheckOptions?: any }} [options] */
 async function setup(t, {
   proxyUrl, proxyMode, clientFactory, settingsFile, settings, proxyCheckOptions,
 } = {}) {
@@ -230,7 +233,7 @@ function socks5Proxy(t, options = {}) {
     let buffer = Buffer.alloc(0);
     let stage = "greeting";
     socket.on("data", (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
+      buffer = Buffer.concat([buffer, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
       for (;;) {
         if (stage === "greeting") {
           if (buffer.length < 2 || buffer.length < 2 + buffer[1]) return;
@@ -360,8 +363,9 @@ test("proxy profile accepts built-in protocols, masks secrets and explains unsup
     "",
   ]) {
     assert.throws(() => parseProxyUrl(invalid), (error) => {
-      assert.equal(String(error.message).includes(canary), false);
-      assert.equal(String(error.message).includes("vless://"), false);
+      const failure = /** @type {Error} */ (error);
+      assert.equal(String(failure.message).includes(canary), false);
+      assert.equal(String(failure.message).includes("vless://"), false);
       return true;
     });
   }
@@ -423,7 +427,7 @@ test("proxy check handles wrong password, closed port, timeout, IPv6 and MTProxy
   const unavailable = await new Promise((resolve) => {
     const probe = createServer();
     probe.listen(0, "127.0.0.1", () => {
-      const port = probe.address().port;
+      const port = /** @type {import("node:net").AddressInfo} */ (probe.address()).port;
       probe.close(() => resolve(port));
     });
   });
@@ -701,7 +705,7 @@ test("proxy check reports HTTPS proxy TLS failure and direct mode without any Te
   const closedPort = await new Promise((resolve) => {
     const probe = createServer();
     probe.listen(0, "127.0.0.1", () => {
-      const value = probe.address().port;
+      const value = /** @type {import("node:net").AddressInfo} */ (probe.address()).port;
       probe.close(() => resolve(value));
     });
   });

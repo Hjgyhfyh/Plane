@@ -3,10 +3,13 @@ import { createPortal } from "react-dom";
 import { ArrowUpRight, CircleArrowUp, X } from "lucide-react";
 import { releaseText } from "./release-text.js";
 
+/** @typedef {import("./types/contracts.js").ReleaseStatus} ReleaseStatus */
+
+/** @param {{ locale: string, controls: PlaneDesktopApi, onOpen: () => void }} props */
 export function ReleaseUpdates({ locale, controls, onOpen }) {
-  const [result, setResult] = useState(null);
+  const [result, setResult] = useState(/** @type {ReleaseStatus | null} */ (null));
   const [checking, setChecking] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const dialog = useRef(null);
   const text = releaseText[locale];
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
@@ -65,8 +68,8 @@ export function ReleaseUpdates({ locale, controls, onOpen }) {
             </button>
             <button type="button" onClick={openReleases}>{text.open}<ArrowUpRight aria-hidden="true" /></button>
           </div>
-          {error && <p className="form-error" role="alert">{text[error]}</p>}
-          {result?.releases.length > 0 && (
+          {error && <p className="form-error" role="alert">{/** @type {Record<string, string>} */ (text)[error]}</p>}
+          {result && result.releases.length > 0 && (
             <div className="release-history">
               <h3>{text.history}</h3>
               {result.releases.map(({ version, publishedAt, notes }, index) => (

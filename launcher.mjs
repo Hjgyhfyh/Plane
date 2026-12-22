@@ -10,8 +10,11 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { vaultPaths } from "./vault-paths.js";
 
+/** @typedef {{ code?: string, message?: string }} NodeError */
+/** @typedef {import("node:child_process").ChildProcess} ChildProcess */
+
 const source = dirname(fileURLToPath(import.meta.url));
-const data = resolve(process.env.LOCALAPPDATA || join(process.env.USERPROFILE, "AppData", "Local"), "Plane");
+const data = resolve(process.env.LOCALAPPDATA || join(/** @type {string} */ (process.env.USERPROFILE), "AppData", "Local"), "Plane");
 const installation = join(data, "app");
 const versions = join(installation, "versions");
 const settings = join(data, ".env");
@@ -24,29 +27,35 @@ for (const name of ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "PLANE_TELEGRAM_PROX
   delete shellEnv[name];
 }
 
+/** @type {ChildProcess | undefined} */
 let server;
 let address = "";
+/** @type {number | undefined} */
 let port;
 
+/** @param {string} path @returns {Promise<string>} */
 async function optionalText(path) {
   try {
     return await readFile(path, "utf8");
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (/** @type {NodeError} */ (error).code !== "ENOENT") throw error;
     return "";
   }
 }
 
+/** @returns {Promise<number>} */
 async function prepareSettings() {
   try {
     await copyFile(join(source, ".env"), settings, constants.COPYFILE_EXCL);
   } catch (error) {
-    if (error.code !== "ENOENT" && error.code !== "EEXIST") throw error;
-    if (error.code === "ENOENT") {
+    const failure = /** @type {NodeError} */ (error);
+    if (failure.code !== "ENOENT" && failure.code !== "EEXIST") throw error;
+    if (failure.code === "ENOENT") {
       try {
         await copyFile(join(source, ".env.example"), settings, constants.COPYFILE_EXCL);
       } catch (exampleError) {
-        if (exampleError.code !== "ENOENT" && exampleError.code !== "EEXIST") throw exampleError;
+        const exampleFailure = /** @type {NodeError} */ (exampleError);
+        if (exampleFailure.code !== "ENOENT" && exampleFailure.code !== "EEXIST") throw exampleError;
       }
     }
   }
@@ -57,6 +66,7 @@ async function prepareSettings() {
   return configured;
 }
 
+/** @returns {Promise<{ version: string, files: Array<[string, Buffer]> }>} */
 async function readBundledSources() {
   const entries = await readdir(source, { withFileTypes: true });
   const names = entries.filter((entry) => entry.isFile() && (
@@ -66,30 +76,32 @@ async function readBundledSources() {
   if (!["server.js", "index.html", "package.json", "package-lock.json"].every((name) => names.includes(name))) {
     throw new Error("Для локального запуска распакуйте весь ZIP-архив Plane и запустите Start Plane.cmd из этой папки.");
   }
-  const files = await Promise.all(names.map(async (name) => [name, await readFile(join(source, name))]));
+  const files = await Promise.all(names.map(async (name) => /** @type {[string, Buffer]} */ ([name, await readFile(join(source, name))])));
   const hash = createHash("sha256");
   for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);
   return { version: "local-" + hash.digest("hex"), files };
 }
 
-/** @returns {Promise<void>} */
+/** @param {string} command @param {string[]} args @param {string} cwd @returns {Promise<void>} */
 function run(command, args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env: shellEnv, stdio: "inherit", windowsHide: true });
     child.once("error", reject);
     child.once("close", (code) => {
-      if (code === 0) resolve();
+      if (code === 0) resolve(undefined);
       else reject(new Error(`Команда завершилась с кодом ${code}: ${args[0]}`));
     });
   });
 }
 
+/** @param {string} path @returns {Promise<void>} */
 async function removeInstallDirectory(path) {
   const target = resolve(path);
   if (dirname(target) !== versions) throw new Error("Неверная папка установки.");
   await rm(target, { recursive: true, force: true, maxRetries: 3 });
 }
 
+/** @param {{ version: string, files: Array<[string, Buffer]> }} bundle @returns {Promise<void>} */
 async function prepareVersion({ version, files }) {
   const target = join(versions, version);
   const abi = process.versions.modules;
@@ -109,21 +121,23 @@ async function prepareVersion({ version, files }) {
   }
 }
 
+/** @param {number} preferred @returns {Promise<number>} */
 async function findPort(preferred) {
   const probe = createServer();
   try {
     probe.listen(preferred, "127.0.0.1");
     await once(probe, "listening");
   } catch (error) {
-    if (error.code !== "EADDRINUSE") throw error;
+    if (/** @type {NodeError} */ (error).code !== "EADDRINUSE") throw error;
     probe.listen(0, "127.0.0.1");
     await once(probe, "listening");
   }
   const { port: available } = /** @type {import("node:net").AddressInfo} */ (probe.address());
-  await new Promise((resolve) => probe.close(resolve));
+  await new Promise((resolve) => probe.close(() => resolve(undefined)));
   return available;
 }
 
+/** @returns {Promise<void>} */
 async function stopServer() {
   const child = server;
   server = undefined;
@@ -138,18 +152,21 @@ async function stopServer() {
   }
 }
 
+/** @param {string} version @returns {Promise<void>} */
 async function startServer(version) {
-  server = fork("server.js", ["--prod"], {
+  const child = fork("server.js", ["--prod"], {
     cwd: join(versions, version),
     env: { ...shellEnv, PLANE_DATA_DIR: data, PLANE_ENV_FILE: settings, PLANE_PORT: String(port), PLANE_VERSION: version },
     windowsHide: true,
   });
+  server = child;
+  /** @type {Error | undefined} */
   let spawnError;
-  server.once("error", (error) => { spawnError = error; });
+  child.once("error", (error) => { spawnError = error; });
   try {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (spawnError) throw spawnError;
-      if (server.exitCode !== null) break;
+      if (child.exitCode !== null) break;
       try {
         const response = await fetch(address + "/api/config", { signal: AbortSignal.timeout(500) });
         if (response.ok && (await response.json()).version === version) return;
@@ -165,6 +182,7 @@ async function startServer(version) {
   }
 }
 
+/** @param {string} url */
 function openBrowser(url) {
   const browser = spawn(join(system, "rundll32.exe"), ["url.dll,FileProtocolHandler", url], {
     stdio: "ignore",
@@ -174,6 +192,7 @@ function openBrowser(url) {
   browser.unref();
 }
 
+/** @returns {Promise<void>} */
 async function main() {
   const { key, marker, recovery } = vaultPaths(data);
   if ([key, marker, recovery].some((file) => existsSync(file))) {
@@ -184,7 +203,7 @@ async function main() {
   try {
     await once(lock, "listening");
   } catch (error) {
-    if (error.code !== "EADDRINUSE") throw error;
+    if (/** @type {NodeError} */ (error).code !== "EADDRINUSE") throw error;
     const connection = connect(pipePath).setEncoding("utf8");
     let url = "";
     for await (const chunk of connection) url += chunk;
@@ -216,13 +235,13 @@ async function main() {
     try {
       await startServer(bundle.version);
     } catch (error) {
-      console.log(`Plane · ${error.message}`);
+      console.log(`Plane · ${/** @type {NodeError} */ (error).message}`);
     }
   }
 }
 
 main().catch(async (error) => {
-  console.error(`Plane · ${error.message}`);
+  console.error(`Plane · ${/** @type {NodeError} */ (error).message}`);
   await stopServer();
   process.exit(1);
 });

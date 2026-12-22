@@ -159,6 +159,12 @@ async function zipArchive(entries) {
   return buffer;
 }
 
+/**
+ * @param {{
+ *   directory?: string, version?: string, now?: () => number,
+ *   maxFiles?: number, maxBytes?: number,
+ * }} [options]
+ */
 export function createDiagnostics({
   directory = planeDataDirectory(false), version, now = Date.now, maxFiles = diagnosticsLimits.maxFiles,
   maxBytes = diagnosticsLimits.maxBytes,

@@ -539,7 +539,7 @@ test("rejects version 0 schemas with unknown tables and cascades account deletio
   let backups = openBackups(clean);
   backups.save({ id: "91", name: "Synthetic" }, "fixture-session");
   backups.setLoginHistory("91", true);
-  backups.loginHistory("91", 1_000_000, [{ type: "new_login", receivedAt: 990_000 }]);
+  backups.loginHistory("91", 1_000_000, [/** @type {any} */ ({ type: "new_login", receivedAt: 990_000 })]);
   backups.close();
   let db = new Database(join(clean, "accounts.sqlite"));
   try {
