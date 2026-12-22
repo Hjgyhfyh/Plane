@@ -4,9 +4,23 @@ import { RequestError } from "./request-error.js";
 import { inactiveSession } from "./session-health.js";
 import { TelegramFailure } from "./telegram-queue.js";
 
+/**
+ * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
+ * @typedef {import("./types/contracts.js").SessionHealth} SessionHealth
+ * @typedef {import("./types/contracts.js").Freshness} Freshness
+ * @typedef {import("./types/contracts.js").QueueContext} QueueContext
+ */
+
 const hour = 60 * 60_000;
 export const profileFields = { profile: 6 * hour, twoFactor: 24 * hour, stars: hour, premium: 24 * hour };
 
+/**
+ * @param {SessionHealth | null | undefined} previous
+ * @param {number} now
+ * @param {boolean} success
+ * @param {any} [failure]
+ * @returns {SessionHealth}
+ */
 export function sessionStatus(previous, now, success, failure) {
   const inactive = inactiveSession(failure);
   return {
@@ -22,7 +36,19 @@ export function sessionStatus(previous, now, success, failure) {
   };
 }
 
+/**
+ * @param {any} client
+ * @param {QueueContext} context
+ * @param {{
+ *   expectedId?: string,
+ *   readPrevious: (id: string) => AccountProfile | null | undefined,
+ *   fields: string[],
+ *   readableError: (error: unknown) => any,
+ * }} options
+ * @returns {Promise<{ profile: AccountProfile, freshness: Freshness, failures: Array<{ field: string, failure: any }>, health: SessionHealth }>}
+ */
 export async function getProfile(client, context, { expectedId, readPrevious, fields, readableError }) {
+  /** @param {(sdk: any, options: any) => Promise<any>} action @returns {Promise<any>} */
   const read = (action) => context.read((options) => action(client.withParams(options), options));
   const me = await read((sdk) => sdk.getMe());
   const id = String(me.id);
@@ -32,18 +58,22 @@ export async function getProfile(client, context, { expectedId, readPrevious, fi
   }
   const previous = readPrevious(id);
   const checkedAt = context.now();
+  /** @type {AccountProfile} */
   const profile = {
     id,
     name: [me.firstName, me.lastName].filter(Boolean).join(" "),
-    username: me.usernames?.find((item) => item.active)?.username || "",
+    username: me.usernames?.find((/** @type {{ active?: boolean, username?: string }} */ item) => item.active)?.username || "",
     premium: Boolean(me.isPremium),
     phone: me.phoneNumber ? "+" + me.phoneNumber : null,
   };
+  /** @type {Freshness} */
   const freshness = { profile: checkedAt };
+  /** @type {Array<{ field: string, failure: any }>} */
   const failures = [];
 
   const photo = me.raw?.photo;
   const photoId = photo?._ === "userProfilePhoto" ? photo.photoId.toString() : null;
+  /** @type {Array<[string, () => Promise<void>]>} */
   const steps = [];
   if (fields.includes("twoFactor")) {
     steps.push(["twoFactor", async () => {

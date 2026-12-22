@@ -9,6 +9,20 @@ import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
 import { vaultPaths } from "./vault-paths.js";
 
+/**
+ * @typedef {import("./types/contracts.js").SqliteDatabase} SqliteDatabase
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
+ * @typedef {import("./types/contracts.js").SessionHealth} SessionHealth
+ * @typedef {import("./types/contracts.js").Freshness} Freshness
+ * @typedef {import("./types/contracts.js").AccountWrite} AccountWrite
+ * @typedef {import("./types/contracts.js").WriteLease} WriteLease
+ * @typedef {import("./types/contracts.js").LoginEvent} LoginEvent
+ * @typedef {import("./types/contracts.js").AppSettings} AppSettings
+ * @typedef {import("./types/contracts.js").Pause} Pause
+ */
+
+/** @param {string} directory @returns {BackupStore} */
 export function openBackups(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const paths = vaultPaths(directory);
@@ -18,6 +32,7 @@ export function openBackups(directory) {
   return bindBackups(new Database(paths.database));
 }
 
+/** @param {SqliteDatabase} db @returns {BackupStore} */
 export function bindBackups(db) {
   try {
     db.pragma("foreign_keys = ON");
@@ -31,6 +46,7 @@ export function bindBackups(db) {
   }
 }
 
+/** @param {SqliteDatabase} db @returns {BackupStore} */
 function accountStore(db) {
   const accountColumns = `a.id, a.profile, l.added_at, l.favorite, l.notes, l.premium_ends_on, l.premium_source,
     st.health, st.freshness`;
@@ -60,9 +76,11 @@ function accountStore(db) {
   const clearHistory = db.prepare("DELETE FROM account_login_history WHERE account_id = ?");
   const insertHistory = db.prepare(`INSERT INTO account_login_history (account_id, type, received_at)
     VALUES (?, ?, ?)`);
-  const loginHistory = db.transaction((id, now, extra = []) => {
-    if (!historyEnabled.get(id)) return { enabled: false, events: [] };
-    const stored = readHistory.all(id);
+  const loginHistory = db.transaction(
+    /** @param {string} id @param {number} now @param {LoginEvent[]} [extra] */
+    (id, now, extra = []) => {
+    if (!historyEnabled.get(id)) return { enabled: false, events: /** @type {LoginEvent[]} */ ([]) };
+    const stored = /** @type {Array<Pick<LoginEvent, "type" | "receivedAt">>} */ (readHistory.all(id));
     const events = trimLoginHistory([...stored, ...extra], now);
     const storedKeys = new Set(stored.map(({ type, receivedAt }) => `${receivedAt}/${type}`));
     const unchanged = stored.length === events.length &&
@@ -73,7 +91,9 @@ function accountStore(db) {
     }
     return { enabled: true, events };
   }).immediate;
-  const setLoginHistory = db.transaction((id, enabled) => {
+  const setLoginHistory = db.transaction(
+    /** @param {string} id @param {boolean} enabled */
+    (id, enabled) => {
     if (enabled) {
       enableHistory.run(id);
       return;
@@ -81,14 +101,17 @@ function accountStore(db) {
     disableHistory.run(id);
     clearHistory.run(id);
   }).immediate;
+  /** @param {number} now */
   const cleanupLoginHistories = (now) => {
-    for (const id of enabledHistoryAccounts.all()) loginHistory(id, now);
+    for (const id of /** @type {string[]} */ (enabledHistoryAccounts.all())) loginHistory(id, now);
   };
-  const importSettings = db.transaction((settings) => {
+  const importSettings = db.transaction(
+    /** @param {AppSettings} settings */
+    (settings) => {
     if (readSetting.get("legacy-settings-imported")) return;
     const apiId = Number(settings.TELEGRAM_API_ID);
     const apiHash = settings.TELEGRAM_API_HASH;
-    if (!credentials.get() && Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash)) {
+    if (!credentials.get() && Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && typeof apiHash === "string" && /^[a-f\d]{32}$/i.test(apiHash)) {
       saveCredentials.run(apiId, apiHash);
     }
     if (settings.PLANE_TELEGRAM_PROXY) insertSetting.run("telegram-proxy", settings.PLANE_TELEGRAM_PROXY);
@@ -133,16 +156,19 @@ function accountStore(db) {
   let accountRevision = 0;
   let pendingWrites = 0;
   const removedAt = new Map();
+  /** @param {string[]} ids */
   function rememberRemoval(ids) {
     if (!ids.length) return;
     accountRevision++;
     // Keep deleted IDs only while an earlier import or sign-in might still return.
     if (pendingWrites) for (const id of ids) removedAt.set(id, accountRevision);
   }
+  /** @param {WriteLease} write @param {string} id @param {string | undefined} version */
   function canSave(write, id, version) {
     return write.versions.get(id) === version && (removedAt.get(id) ?? 0) <= write.revision;
   }
 
+  /** @param {any} row @returns {AccountProfile} */
   const decode = (row) => ({
     ...JSON.parse(row.profile),
     id: row.id,
@@ -155,7 +181,13 @@ function accountStore(db) {
     sessionHealth: row.health ? JSON.parse(row.health) : null,
     freshness: JSON.parse(row.freshness),
   });
-  const saveAccount = db.transaction((data, session, freshness, write) => {
+  /**
+   * @param {Partial<AccountProfile> & { id: string }} data
+   * @param {string} session
+   * @param {Freshness} freshness
+   * @param {WriteLease} [write]
+   */
+  function saveAccountTx(data, session, freshness, write) {
     const {
       sessionHealth, premiumEndsOn, premiumEndsOnSource: _source,
       notes: _notes, tags: _tags, favorite: _favorite, addedAt: _addedAt, freshness: _freshness, ...profile
@@ -175,7 +207,14 @@ function accountStore(db) {
     const health = sessionHealth ? JSON.stringify(sessionHealth) : sameSession ? previous.health : null;
     setState.run(profile.id, health, JSON.stringify({ ...(sameSession && JSON.parse(previous.freshness)), ...freshness }));
     return { profile: decode(getAccount.get(profile.id)), version, sameSession };
-  }).immediate;
+  }
+  const saveAccount = db.transaction(saveAccountTx).immediate;
+  /**
+   * @param {Partial<AccountProfile> & { id: string }} data
+   * @param {string} session
+   * @param {Freshness} [freshness]
+   * @param {WriteLease} [write]
+   */
   function save(data, session, freshness = {}, write) {
     const saved = saveAccount(data, session, freshness, write);
     if (!saved) return null;
@@ -183,8 +222,12 @@ function accountStore(db) {
     write?.versions.set(data.id, saved.version);
     return { profile: saved.profile, version: saved.version };
   }
+  /** @returns {AccountWrite} */
   function beginAccountWrite() {
-    const versions = new Map(allSessionVersions.all().map(({ account_id, version }) => [account_id, version]));
+    const versions = new Map(
+      /** @type {Array<{ account_id: string, version: string }>} */ (allSessionVersions.all())
+        .map(({ account_id, version }) => [account_id, version]),
+    );
     const write = { revision: accountRevision, versions };
     pendingWrites++;
     return {
@@ -196,7 +239,15 @@ function accountStore(db) {
       },
     };
   }
-  const updateProfile = db.transaction((id, version, fields, health, freshness) => {
+  /**
+   * @param {string} id
+   * @param {string} version
+   * @param {Partial<AccountProfile>} fields
+   * @param {SessionHealth | null} [health]
+   * @param {Freshness} [freshness]
+   * @returns {AccountProfile | null}
+   */
+  function updateProfileTx(id, version, fields, health, freshness) {
     const stored = readSession.get(id);
     if (!stored || stored.version !== version) return null;
     const current = getAccount.get(id);
@@ -204,7 +255,8 @@ function accountStore(db) {
     setState.run(id, health === undefined ? current.health : JSON.stringify(health),
       JSON.stringify({ ...JSON.parse(current.freshness), ...freshness }));
     return decode(getAccount.get(id));
-  }).immediate;
+  }
+  const updateProfile = db.transaction(updateProfileTx).immediate;
 
   return {
     close: () => db.close(),
@@ -216,11 +268,11 @@ function accountStore(db) {
     setLoginHistory,
     cleanupLoginHistories,
     importSettings,
-    save: (data, session, freshness) => save(data, session, freshness).profile,
+    save: (data, session, freshness) => /** @type {{ profile: AccountProfile }} */ (save(data, session, freshness)).profile,
     beginAccountWrite,
     updateProfile,
     setPremiumEnd: (id, date) => setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0,
-    health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
+    health: () => /** @type {Array<{ id: string, health: string | null }>} */ (readHealth.all()).map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
     acquireConnection: (key, owner, now) => acquireConnection.run(key, owner, now + 120_000, now).changes > 0,
     renewConnection: (key, owner, now) => renewConnection.run(now + 120_000, key, owner, now).changes > 0,
     releaseConnection: (key, owner) => releaseConnection.run(key, owner),
@@ -259,6 +311,7 @@ function accountStore(db) {
   };
 }
 
+/** @param {string} session @returns {Buffer} */
 export function telethonBackup(session) {
   const { primaryDcs: { main }, authKey } = readStringSession(session);
   const db = new Database(":memory:");
@@ -279,22 +332,25 @@ export function telethonBackup(session) {
   }
 }
 
+/** @param {string} session @returns {Promise<Buffer>} */
 export async function desktopBackup(session) {
+  /** @type {Map<string, Buffer>} */
   const files = new Map();
   await convertToTdata(session, {
     path: "/tdata",
-    fs: {
+    fs: /** @type {any} */ ({
       async mkdir() {},
-      async writeFile(path, bytes) {
+      async writeFile(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
         files.set(path.slice(1), Buffer.from(bytes));
       },
-    },
+    }),
   });
   const zip = new ZipArchive();
   const output = new PassThrough();
   zip.on("error", (error) => output.destroy(error));
   zip.pipe(output);
   const bytes = (async () => {
+    /** @type {Buffer[]} */
     const chunks = [];
     for await (const chunk of output) chunks.push(chunk);
     return Buffer.concat(chunks);

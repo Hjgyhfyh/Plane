@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 
+/** @typedef {import("./types/contracts.js").SqliteDatabase} SqliteDatabase */
+
+/** @type {Record<string, string[]>} */
 const legacyTables = {
   accounts: ["id", "profile", "session", "updated"],
   telegram_credentials: ["id", "apiId", "apiHash"],
   session_connections: ["key", "owner", "expires"],
 };
 
+/** @param {SqliteDatabase} db */
 function createLegacyTables(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS accounts (
@@ -20,6 +24,7 @@ function createLegacyTables(db) {
   `);
 }
 
+/** @param {SqliteDatabase} db */
 function splitAccountData(db) {
   const tables = db.pragma("table_list").filter(({ schema, name }) => schema === "main" && !name.startsWith("sqlite_"));
   if (tables.length && !tables.some(({ name, type }) => name === "accounts" && type === "table")) {
@@ -91,6 +96,7 @@ function splitAccountData(db) {
   db.exec("ALTER TABLE accounts DROP COLUMN session");
 }
 
+/** @type {((db: SqliteDatabase) => void)[]} */
 const migrations = [splitAccountData, (db) => {
   db.exec("CREATE TABLE app_settings (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)");
 }, (db) => {
@@ -119,6 +125,7 @@ const migrations = [splitAccountData, (db) => {
 }];
 export const schemaVersion = migrations.length;
 
+/** @param {SqliteDatabase} db */
 export function migrateAccounts(db) {
   let version = db.pragma("user_version", { simple: true });
   if (version < 0 || version > schemaVersion) {

@@ -1,3 +1,12 @@
+/**
+ * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
+ * @typedef {import("./types/contracts.js").RefreshJobView} RefreshJobView
+ */
+
+/**
+ * @param {string} path
+ * @param {unknown} body
+ */
 export async function post(path, body) {
   const isForm = body instanceof FormData;
   const response = await fetch("/api/" + path, {
@@ -15,6 +24,7 @@ export async function post(path, body) {
   return result;
 }
 
+/** @param {string} [path] @param {RequestInit} [options] */
 async function accountRequest(path = "", options) {
   const response = await fetch("/api/accounts" + path, options);
   if (!response.ok) {
@@ -25,31 +35,38 @@ async function accountRequest(path = "", options) {
   return response;
 }
 
+/** @param {AbortSignal} [signal] @returns {Promise<AccountProfile[]>} */
 export async function listProfiles(signal) {
   return (await accountRequest("", { signal })).json();
 }
 
+/** @param {string} id @param {AbortSignal} [signal] @returns {Promise<RefreshJobView>} */
 export async function refreshStatus(id, signal) {
   return (await accountRequest(`/refresh/${id}`, { signal })).json();
 }
 
+/** @param {Record<string, unknown>} options @returns {Promise<RefreshJobView>} */
 export function startRefresh(options) {
   return post("accounts/refresh", options);
 }
 
+/** @param {string} id @returns {Promise<RefreshJobView>} */
 export async function cancelRefresh(id) {
   return (await accountRequest(`/refresh/${id}`, { method: "DELETE" })).json();
 }
 
+/** @param {string} [id] @returns {Promise<{ removed: string[] }>} */
 export async function deleteInactive(id) {
   const path = id ? `/${id}/inactive` : "/inactive";
   return (await accountRequest(path, { method: "DELETE" })).json();
 }
 
+/** @param {string} id @returns {Promise<void>} */
 export async function deleteProfile(id) {
   await accountRequest("/" + id, { method: "DELETE" });
 }
 
+/** @param {string} id @param {"session" | "tdata"} format @returns {Promise<void>} */
 export async function downloadBackup(id, format) {
   const response = await accountRequest(`/${id}/backup/${format}`, { method: "POST" });
   const url = URL.createObjectURL(await response.blob());

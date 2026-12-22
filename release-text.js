@@ -1,3 +1,12 @@
+/**
+ * @typedef {{
+ *   title: string, available: string, close: string, check: string, checking: string, current: string,
+ *   newest: string, noUpdate: string, lastCheck: string, never: string, open: string, history: string,
+ *   noNotes: string, unavailable: string, limited: string, timeout: string, invalid: string, openError: string,
+ * }} ReleaseText
+ */
+
+/** @type {Record<string, ReleaseText>} */
 export const releaseText = {
   ru: {
     title: "Обновления Plane", available: "Доступно обновление", close: "Закрыть", check: "Проверить обновления",

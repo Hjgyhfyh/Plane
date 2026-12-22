@@ -1,16 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
 import { cancelRefresh, post, refreshStatus, startRefresh } from "./profiles.js";
 
+/** @typedef {import("./types/contracts.js").Pause} Pause */
+/** @typedef {import("./types/contracts.js").RefreshJobView} RefreshJobView */
+/** @typedef {import("./types/contracts.js").AccountProfile} AccountProfile */
+/** @typedef {{ message?: string, status?: number }} UiFailure */
+
 const fieldNames = [
   ["twoFactor", "2FA"],
   ["stars", "Stars"],
   ["premium", "Срок Premium"],
 ];
+/** @type {Record<string, string>} */
 const resultLabels = { updated: "Обновлён", failed: "Ошибка", partial: "Частично", skipped: "Пропущен" };
+/** @type {Record<string, string>} */
 const skippedLabels = { FRESH: "Данные свежие.", INACTIVE: "Сессия неактивна.", SESSION_CHANGED: "Сессия изменилась." };
 
+/** @param {() => Promise<void> | void} reload */
 export function useAccountRefresh(reload) {
-  const [job, setJob] = useState(null);
+  const [job, setJob] = useState(/** @type {RefreshJobView | null} */ (null));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState(fieldNames.map(([field]) => field));
@@ -19,12 +27,14 @@ export function useAccountRefresh(reload) {
   const done = job?.done;
   useEffect(() => {
     if (!id || done) return;
+    const currentId = id;
     const controller = new AbortController();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     let completed = 0;
     async function check() {
       try {
-        const status = await refreshStatus(id, controller.signal);
+        const status = await refreshStatus(currentId, controller.signal);
         if (controller.signal.aborted) return;
         const count = status.results.filter(({ state }) => state !== "skipped").length;
         if (count > completed) {
@@ -35,9 +45,10 @@ export function useAccountRefresh(reload) {
         setError("");
         if (!status.done) timer = setTimeout(check, 500);
       } catch (failure) {
+        const details = /** @type {UiFailure} */ (failure);
         if (!controller.signal.aborted) {
-          setError(failure.message);
-          if (failure.status === 404 || failure.status === 423) setJob(null);
+          setError(details.message ?? "");
+          if (details.status === 404 || details.status === 423) setJob(null);
           else timer = setTimeout(check, 2_000);
         }
       }
@@ -49,6 +60,7 @@ export function useAccountRefresh(reload) {
     };
   }, [id, done, reload]);
 
+  /** @param {Record<string, unknown>} options */
   async function start(options) {
     if (submitting.current || (job && !job.done)) return;
     submitting.current = true;
@@ -57,7 +69,7 @@ export function useAccountRefresh(reload) {
     try {
       setJob(await startRefresh({ fields, ...options }));
     } catch (failure) {
-      setError(failure.message);
+      setError(/** @type {UiFailure} */ (failure).message ?? "");
     } finally {
       submitting.current = false;
       setPending(false);
@@ -70,7 +82,7 @@ export function useAccountRefresh(reload) {
     try {
       await cancelRefresh(job.id);
     } catch (failure) {
-      setError(failure.message);
+      setError(/** @type {UiFailure} */ (failure).message ?? "");
     } finally {
       setPending(false);
     }
@@ -80,6 +92,7 @@ export function useAccountRefresh(reload) {
   return { job, pending, active, busy: pending || active, error, fields, setFields, start, cancel };
 }
 
+/** @param {{ pause: Pause | null | undefined, onAcknowledged: () => Promise<void> | void }} props */
 export function TelegramPause({ pause, onAcknowledged }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -88,7 +101,7 @@ export function TelegramPause({ pause, onAcknowledged }) {
   if (!pause) return null;
 
   const unknown = pause.code === "FLOOD_WAIT_UNKNOWN";
-  const ready = unknown && Number.isFinite(resumeAfter) && resumeAfter <= Date.now();
+  const ready = unknown && Number.isFinite(resumeAfter) && /** @type {number} */ (resumeAfter) <= Date.now();
   async function acknowledge() {
     if (!window.confirm("Возобновить доступ к Telegram? Затем запустите нужную операцию вручную.")) return;
     setPending(true);
@@ -97,7 +110,7 @@ export function TelegramPause({ pause, onAcknowledged }) {
       await post("telegram/pause/acknowledge", { confirm: true });
       await onAcknowledged();
     } catch (failure) {
-      setError(failure.message);
+      setError(/** @type {UiFailure} */ (failure).message ?? "");
     } finally {
       setPending(false);
     }
@@ -107,15 +120,16 @@ export function TelegramPause({ pause, onAcknowledged }) {
     <div className="account-refresh" role="status">
       {unknown ? (
         <p>Telegram не указал срок паузы.
-          {!ready && Number.isFinite(resumeAfter) && ` Ручное возобновление с ${new Date(resumeAfter).toLocaleString("ru-RU")}.`}
+          {!ready && Number.isFinite(resumeAfter) && ` Ручное возобновление с ${new Date(/** @type {number} */ (resumeAfter)).toLocaleString("ru-RU")}.`}
         </p>
-      ) : <p>Пауза Telegram до {new Date(pause.retryAt).toLocaleString("ru-RU")}</p>}
+      ) : <p>Пауза Telegram до {new Date(/** @type {number} */ (pause.retryAt)).toLocaleString("ru-RU")}</p>}
       {unknown && <button type="button" disabled={!ready || pending} onClick={acknowledge}>Возобновить вручную</button>}
       {error && <p className="form-error">{error}</p>}
     </div>
   );
 }
 
+/** @param {{ refresh: ReturnType<typeof useAccountRefresh>, selected: string[], list: AccountProfile[], blocked: boolean }} props */
 export function AccountRefresh({ refresh, selected, list, blocked }) {
   const { active, busy, pending, job, error, fields, setFields, start, cancel } = refresh;
   const names = new Map(list.map(({ id, name }) => [id, name || id]));
@@ -141,7 +155,7 @@ export function AccountRefresh({ refresh, selected, list, blocked }) {
       </details>
       <div role="status">
         {error && <p className="form-error">{error}</p>}
-        {active && <p>{job.results.length} из {job.total}
+        {active && job && <p>{job.results.length} из {job.total}
           {job.current && ` · ${job.current.name || job.current.id}`}
           {job.etaMs > 0 && ` · примерно ${Math.ceil(job.etaMs / 1000)} с`}</p>}
       </div>
@@ -149,7 +163,7 @@ export function AccountRefresh({ refresh, selected, list, blocked }) {
         <summary>Результаты ({job.results.length})</summary>
         <ul className="refresh-results">
           {job.results.map(({ id, state, reason, code }) => <li key={id}>
-            {names.get(id) || id} · {resultLabels[state]}{reason || skippedLabels[code] ? ` · ${reason || skippedLabels[code]}` : ""}
+            {names.get(id) || id} · {resultLabels[state]}{(reason || skippedLabels[code ?? ""]) ? ` · ${reason || skippedLabels[code ?? ""]}` : ""}
           </li>)}
         </ul>
       </details>}

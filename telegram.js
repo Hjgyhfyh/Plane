@@ -18,14 +18,51 @@ import {
 } from "./telegram-queue.js";
 import { sessionKey, withOwnedSession } from "./telegram-session.js";
 
+/**
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").AppSettings} AppSettings
+ * @typedef {import("./types/contracts.js").QueueOptions} QueueOptions
+ * @typedef {import("./types/contracts.js").QueueContext} QueueContext
+ * @typedef {import("./types/contracts.js").SdkAction} SdkAction
+ * @typedef {import("./types/contracts.js").TelegramCredentials} TelegramCredentials
+ * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
+ * @typedef {import("./types/contracts.js").SessionHealth} SessionHealth
+ * @typedef {import("./types/contracts.js").SessionEntry} SessionEntry
+ * @typedef {import("./types/contracts.js").RefreshUpdate} RefreshUpdate
+ * @typedef {import("./types/contracts.js").Pause} Pause
+ * @typedef {import("./types/contracts.js").AccountWrite} AccountWrite
+ * @typedef {import("./types/contracts.js").LoginEvent} LoginEvent
+ * @typedef {import("express").Response} ExpressResponse
+ * @typedef {import("express").Request} ExpressRequest
+ * @typedef {import("express").NextFunction} NextFunction
+ * @typedef {RequestError & {
+ *   code?: string, retryAt?: number | null, scope?: string | null, resumeAfter?: number | null, transient?: boolean,
+ * }} ApiFailure
+ * @typedef {import("./types/contracts.js").QueueOptions & { backups: BackupStore }} QueueFactoryOptions
+ * @typedef {{
+ *   backups: BackupStore, environmentCredentials: TelegramCredentials, proxyUrl?: string,
+ *   clientFactory?: (options: any) => any, queueOptions?: QueueOptions, allowCodeReveal?: boolean,
+ * }} TelegramRoutesOptions
+ * @typedef {{
+ *   profile: AccountProfile, version: string, failures: Array<{ field: string, failure: ApiFailure }>,
+ * }} ImportResult
+ * @typedef {{
+ *   phone: string, write: AccountWrite, controller: AbortController, stage: "code" | "password",
+ *   attempts: number, busy: boolean, hash?: string, delivery?: string,
+ *   timer?: ReturnType<typeof setTimeout>, client?: any, closed?: Promise<void>,
+ * }} PhoneFlow
+ */
+
+/** @param {unknown} error @returns {ApiFailure} */
 function telegramError(error) {
-  if (error instanceof RequestError || error instanceof BackupInputError) return error;
-  const code = error?.text || error?.message || "";
+  if (error instanceof RequestError || error instanceof BackupInputError) return /** @type {ApiFailure} */ (error);
+  const details = /** @type {any} */ (error);
+  const code = details?.text || details?.message || "";
   const inactive = inactiveSession(error);
   if (inactive) return new RequestError(401, `${inactive.reason} (${inactive.code})`);
-  if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
+  if (details?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
     return new RequestError(504, "Сервер Plane не дождался ответа от Telegram. Проверьте подключение и повторите попытку.");
-  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(error?.code || code))
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(details?.code || code))
     return new RequestError(502, "Сервер Plane не смог подключиться к Telegram. Проверьте доступ к Telegram с этого компьютера.");
   if (/PHONE_NUMBER_BANNED/.test(code))
     return new RequestError(403, "Этот номер заблокирован Telegram.");
@@ -51,10 +88,13 @@ function telegramError(error) {
   return new RequestError(502, "Не удалось получить ответ от Telegram. Повторите попытку.");
 }
 
+/** @param {{ apiId?: unknown, apiHash?: unknown }} [credentials] */
 function validCredentials({ apiId, apiHash } = {}) {
-  return Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash);
+  return typeof apiId === "number" && Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff &&
+    typeof apiHash === "string" && /^[a-f\d]{32}$/i.test(apiHash);
 }
 
+/** @param {ExpressResponse} res @returns {AbortSignal} */
 function requestSignal(res) {
   const controller = new AbortController();
   if (res.destroyed) controller.abort(interrupted());
@@ -64,42 +104,65 @@ function requestSignal(res) {
   return controller.signal;
 }
 
+/** @param {unknown} id */
 const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
 const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
 const loginSnapshotLifetime = 90_000;
 
+/**
+ * @param {TelegramRoutesOptions} options
+ * @returns {import("express").Router & { stop: () => Promise<void> }}
+ */
 export function telegramRoutes({
-  backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
+  backups, environmentCredentials, proxyUrl, clientFactory = (/** @type {any} */ options) => new TelegramClient(options),
   queueOptions, allowCodeReveal = false,
 }) {
   const api = Router();
   let credentials = backups.credentials() ?? environmentCredentials;
+  /** @type {Map<string, PhoneFlow>} */
   const flows = new Map();
   const queue = createTelegramQueue({
     ...queueOptions, backups,
-    onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
+    onPause: async () => {
+      await Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id)));
+    },
   });
+  /** @type {Map<string, { version: string, expiresAt: number, events: LoginEvent[] }>} */
   const loginSnapshots = new Map();
   if (allowCodeReveal) backups.cleanupLoginHistories(queue.now());
-  const historyCleanup = allowCodeReveal && setInterval(() => {
+  const historyCleanup = allowCodeReveal ? setInterval(() => {
     try { backups.cleanupLoginHistories(queue.now()); } catch { /* Retry cleanup on the next access. */ }
-  }, 60 * 60_000).unref();
+  }, 60 * 60_000) : undefined;
+  historyCleanup?.unref();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
   let closing = false;
   const makeClient = () => clientFactory({
     ...credentials,
-    ...(proxyUrl ? { transport: proxyTransportFromUrl(new URL(proxyUrl)) } : {}),
+    ...(proxyUrl ? { transport: proxyTransportFromUrl(proxyUrl) } : {}),
     storage: new MemoryStorage(),
     disableUpdates: true,
     logLevel: 0,
     initConnectionOptions: { deviceModel: "Plane" },
   });
 
+  /**
+   * @template T
+   * @param {string | object} session
+   * @param {string} key
+   * @param {QueueContext} context
+   * @param {(client: any, context: QueueContext & { assertCurrent: () => void }) => Promise<T>} work
+   * @returns {Promise<T>}
+   */
   function owned(session, key, context, work) {
-    return withOwnedSession({ backups, makeClient, session, key, context }, work);
+    return /** @type {Promise<T>} */ (withOwnedSession({ backups, makeClient, session, key, context }, work));
   }
 
+  /**
+   * @param {{ id: string, version: string, fields: string[] }} account
+   * @param {AbortSignal} signal
+   * @returns {Promise<RefreshUpdate>}
+   */
   async function refresh({ id, version, fields }, signal) {
     const stored = backups.sessionEntry(id);
     if (!stored || stored.version !== version) throw staleSession();
@@ -107,6 +170,7 @@ export function telegramRoutes({
     return queue.run({ key: JSON.stringify(["refresh", id, version, fields]), target: key, accountId: id, signal }, async (ctx) => {
       if (backups.sessionVersion(id) !== version) throw staleSession();
       const previous = backups.profile(id);
+      /** @type {Awaited<ReturnType<typeof getProfile>> | undefined} */
       let update;
       try {
         update = await owned(stored.session, key, ctx, async (client, context) => {
@@ -174,7 +238,7 @@ export function telegramRoutes({
     const now = queue.now();
     const pause = backups.pause("global", now);
     if (pause) {
-      if (pause.code !== "FLOOD_WAIT_UNKNOWN" || pause.resumeAfter > now) throw pauseFailure(pause);
+      if (pause.code !== "FLOOD_WAIT_UNKNOWN" || /** @type {number} */ (pause.resumeAfter) > now) throw pauseFailure(pause);
       if (activeImports || flows.size || batch.isRunning() || !queue.isIdle()) {
         throw new RequestError(409, "Дождитесь остановки операций Telegram.");
       }
@@ -259,6 +323,7 @@ export function telegramRoutes({
     next();
   }, json({ limit: "4kb" }));
 
+  /** @param {string} id @returns {SessionEntry} */
   function loginSession(id) {
     if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
     const stored = backups.sessionEntry(id);
@@ -266,6 +331,14 @@ export function telegramRoutes({
     return stored;
   }
 
+  /**
+   * @param {string} id
+   * @param {SessionEntry} stored
+   * @param {ExpressResponse} res
+   * @param {string | number} operation
+   * @param {(client: any, context: QueueContext & { assertCurrent: () => void }) => Promise<any>} work
+   * @returns {Promise<any>}
+   */
   async function readLoginEvents(id, stored, res, operation, work) {
     const key = sessionKey(stored.session);
     const result = await queue.run({
@@ -292,7 +365,8 @@ export function telegramRoutes({
     const { id } = req.params;
     const stored = loginSession(id);
     const events = await readLoginEvents(id, stored, res, "metadata", async (client, ctx) => {
-      const rows = await ctx.call((options) => client.withParams(options).getHistory(loginService, { limit: 10 }));
+      const rows = /** @type {Array<{ raw: any }>} */ (await ctx.call((options) =>
+        client.withParams(options).getHistory(loginService, { limit: 10 })));
       const now = ctx.now();
       return rows.slice(0, 10).flatMap(({ raw }) => {
         const event = recognizeLoginEvent(raw, now);
@@ -306,7 +380,10 @@ export function telegramRoutes({
       const now = queue.now();
       loginSnapshots.delete(id);
       loginSnapshots.set(id, { version: stored.version, expiresAt: now + loginSnapshotLifetime, events });
-      if (loginSnapshots.size > 32) loginSnapshots.delete(loginSnapshots.keys().next().value);
+      if (loginSnapshots.size > 32) {
+        const oldest = loginSnapshots.keys().next().value;
+        if (oldest !== undefined) loginSnapshots.delete(oldest);
+      }
       backups.loginHistory(id, now, events);
     }
     res.json({ events });
@@ -322,7 +399,7 @@ export function telegramRoutes({
     const snapshot = loginSnapshots.get(id);
     const event = snapshot?.events.find((item) => item.id === selected && item.canReveal);
     const now = queue.now();
-    if (!event || snapshot.version !== stored.version || snapshot.expiresAt <= now || !canRevealLoginCode(event, now)) {
+    if (!event || !snapshot || snapshot.version !== stored.version || snapshot.expiresAt <= now || !canRevealLoginCode(event, now)) {
       throw unavailable();
     }
     const code = await readLoginEvents(id, stored, res, selected, async (client, ctx) => {
@@ -337,11 +414,18 @@ export function telegramRoutes({
     if (!res.destroyed) res.json({ code });
   });
 
+  /** @param {number} files @param {number} fileSize @param {number} fields */
   const upload = (files, fileSize, fields) => multer({
     limits: { files, fileSize, fields, fieldSize: 1024 },
     storage: multer.memoryStorage(),
   });
 
+  /**
+   * @param {any} client
+   * @param {QueueContext & { assertCurrent?: () => void }} context
+   * @param {AccountWrite} write
+   * @returns {Promise<ImportResult>}
+   */
   async function saveEnteredProfile(client, context, write) {
     const value = await getProfile(client, context, {
       fields: Object.keys(profileFields), readableError: telegramError,
@@ -350,7 +434,7 @@ export function telegramRoutes({
         return backups.profile(id);
       },
     });
-    if (value.health.state === "inactive") throw value.failures.at(-1).failure;
+    if (value.health.state === "inactive") throw /** @type {{ failure: any }} */ (value.failures.at(-1)).failure;
     const session = await client.exportSession();
     context.signal.throwIfAborted();
     context.assertCurrent?.();
@@ -359,13 +443,24 @@ export function telegramRoutes({
     return { ...saved, failures: value.failures };
   }
 
+  /**
+   * @param {string | { authKey: Buffer | Uint8Array }} session
+   * @param {AbortSignal} signal
+   * @param {AccountWrite} write
+   * @returns {Promise<ImportResult>}
+   */
   function importProfile(session, signal, write) {
     const key = sessionKey(session);
     return queue.run({ key: `import:${write.revision}:${key}`, target: key, signal }, (ctx) =>
       owned(session, key, ctx, (client, context) => saveEnteredProfile(client, context, write)));
   }
 
-  function limitImports(_, res, next) {
+  /**
+   * @param {ExpressRequest} _req
+   * @param {ExpressResponse} res
+   * @param {NextFunction} next
+   */
+  function limitImports(_req, res, next) {
     const pause = queue.pause();
     if (pause) throw pauseFailure(pause);
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
@@ -379,21 +474,30 @@ export function telegramRoutes({
     next();
   }
 
+  /**
+   * @param {ExpressResponse} res
+   * @param {Array<() => any>} jobs
+   * @param {string[]} [issues]
+   */
   async function finishImport(res, jobs, issues = []) {
     const signal = requestSignal(res);
-    const write = res.locals.accountWrite;
+    const write = /** @type {AccountWrite} */ (res.locals.accountWrite);
+    /** @type {Map<string, ImportResult>} */
     const profiles = new Map();
     let skipped = issues.length;
+    /** @type {ApiFailure | undefined} */
     let lastFailure;
+    /** @type {ApiFailure | undefined} */
     let stop;
     let networkFailures = 0;
     for (const [index, read] of jobs.entries()) {
       if (signal.aborted || closing) return;
+      /** @type {ApiFailure[]} */
       let failures;
       try {
         const result = await importProfile(await read(), signal, write);
         profiles.set(result.profile.id, result);
-        failures = result.failures.map(({ failure }) => failure);
+        failures = result.failures.map(({ failure }) => /** @type {ApiFailure} */ (failure));
       } catch (error) {
         lastFailure = telegramError(error);
         skipped++;
@@ -439,6 +543,7 @@ export function telegramRoutes({
       throw new RequestError(400, "Проверьте локальный код-пароль tdata.");
     }
     const { sources, issues } = await collectBackupSources(req.files || []);
+    /** @type {Array<() => any>} */
     const jobs = [];
     for (const source of sources) {
       if (source.type === "session") jobs.push(() => readSession(source.file));
@@ -454,7 +559,9 @@ export function telegramRoutes({
     await finishImport(res, jobs, issues);
   });
 
+  /** @param {string | undefined} id @param {boolean} [cancel] @returns {Promise<void> | undefined} */
   function closeFlow(id, cancel = true) {
+    if (id === undefined) return;
     const flow = flows.get(id);
     if (!flow) return;
     flows.delete(id);
@@ -464,10 +571,18 @@ export function telegramRoutes({
     return disposeFlow(flow);
   }
 
+  /** @param {PhoneFlow} flow @returns {Promise<void>} */
   function disposeFlow(flow) {
     return flow.closed ??= Promise.resolve().then(() => flow.client?.destroy()).catch(() => {});
   }
 
+  /**
+   * @param {ExpressResponse} res
+   * @param {string} id
+   * @param {PhoneFlow} flow
+   * @param {(ctx: QueueContext, call: (fn: (client: any) => Promise<any>) => Promise<any>) => Promise<any>} work
+   * @returns {Promise<any>}
+   */
   async function phoneStep(res, id, flow, work) {
     const signal = AbortSignal.any([requestSignal(res), flow.controller.signal]);
     return queue.run({ key: "phone:" + id, target: "phone:" + id, signal }, async (ctx) => {
@@ -475,8 +590,8 @@ export function telegramRoutes({
       ctx.signal.addEventListener("abort", abort, { once: true });
       try {
         ctx.signal.throwIfAborted();
-        flow.client ??= makeClient();
-        return await work(ctx, (fn) => ctx.call((options) => fn(flow.client.withParams(options))));
+        const client = flow.client ??= makeClient();
+        return await work(ctx, (fn) => ctx.call((options) => fn(client.withParams(options))));
       } finally {
         ctx.signal.removeEventListener("abort", abort);
         if (ctx.signal.aborted || flow.controller.signal.aborted) await disposeFlow(flow);
@@ -484,6 +599,12 @@ export function telegramRoutes({
     });
   }
 
+  /**
+   * @param {string} id
+   * @param {PhoneFlow} flow
+   * @param {QueueContext} ctx
+   * @returns {Promise<{ profiles: AccountProfile[] }>}
+   */
   async function finishPhone(id, flow, ctx) {
     const { profile, version } = await saveEnteredProfile(flow.client, ctx, flow.write);
     await closeFlow(id, false);
@@ -500,6 +621,7 @@ export function telegramRoutes({
       throw new RequestError(429, "Для этого входа уже запрошен код. Дождитесь завершения попытки.");
     }
     const id = randomUUID();
+    /** @type {PhoneFlow} */
     const flow = {
       phone, write: backups.beginAccountWrite(), controller: new AbortController(), stage: "code", attempts: 0, busy: true,
     };
@@ -514,8 +636,9 @@ export function telegramRoutes({
         }
         flow.hash = code.phoneCodeHash;
         flow.delivery = code.type;
-        flow.timer = setTimeout(() => { void closeFlow(id); }, lifetime);
-        flow.timer.unref();
+        const timer = setTimeout(() => { void closeFlow(id); }, lifetime);
+        timer.unref();
+        flow.timer = timer;
         keep = true;
         return { id, stage: flow.stage, delivery: code.type };
       });
@@ -545,7 +668,7 @@ export function telegramRoutes({
           phoneCodeHash: flow.hash,
           emailVerification: { _: "emailVerificationCode", code: value.trim() },
         }));
-        await flow.client.notifyLoggedIn(auth);
+        await /** @type {any} */ (flow.client).notifyLoggedIn(auth);
       } else {
         await call((client) => client.signIn({ phone: flow.phone, phoneCodeHash: flow.hash, phoneCode: value.trim() }));
       }
@@ -577,7 +700,7 @@ export function telegramRoutes({
     res.sendStatus(204);
   });
 
-  api.use((error, _req, res, next) => {
+  api.use(/** @type {import("express").ErrorRequestHandler} */ ((error, _req, res, next) => {
     if (res.headersSent) return next(error);
     let failure = telegramError(error);
     if (error instanceof multer.MulterError) {
@@ -591,12 +714,12 @@ export function telegramRoutes({
       ...(failure.code && { code: failure.code, retryAt: failure.retryAt ?? null, scope: failure.scope ?? null,
         resumeAfter: failure.resumeAfter }),
     });
-  });
+  }));
   api.stop = async () => {
     closing = true;
     clearInterval(historyCleanup);
     loginSnapshots.clear();
     await Promise.all([batch.stop(), queue.stop(), ...Array.from(flows.keys(), (id) => closeFlow(id))]);
   };
-  return api;
+  return /** @type {import("express").Router & { stop: () => Promise<void> }} */ (api);
 }

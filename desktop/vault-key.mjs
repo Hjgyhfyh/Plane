@@ -3,9 +3,18 @@ import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { argon2id } from "hash-wasm";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
 
+/**
+ * @typedef {{
+ *   isAsyncEncryptionAvailable(): Promise<boolean>,
+ *   encryptStringAsync(value: string): Promise<Buffer>,
+ *   decryptStringAsync(value: Buffer): Promise<{ result: string, shouldReEncrypt: boolean, isTemporarilyUnavailable?: boolean }>,
+ * }} SafeStorageLike
+ */
+
 const kdf = { memory: 65_536, passes: 3, parallelism: 1, tagLength: 32 };
 const aad = Buffer.from("Plane vault key v1");
 
+/** @param {string} value @param {number} length @returns {Buffer} */
 function bytes(value, length) {
   const buffer = Buffer.from(value, "base64");
   if (buffer.length !== length || buffer.toString("base64") !== value) {
@@ -14,18 +23,20 @@ function bytes(value, length) {
   return buffer;
 }
 
+/** @param {string} password @param {Buffer} salt @returns {Promise<Buffer>} */
 async function passwordKey(password, salt) {
   const message = Buffer.from(password, "utf8");
   try {
     return await argon2id({
       password: message, salt, parallelism: kdf.parallelism, iterations: kdf.passes,
       memorySize: kdf.memory, hashLength: kdf.tagLength, outputType: "binary",
-    });
+    }).then((hash) => Buffer.from(hash));
   } finally {
     message.fill(0);
   }
 }
 
+/** @param {Buffer} secret @param {string} password @returns {Promise<string>} */
 async function wrapKey(secret, password) {
   const salt = randomBytes(16);
   const iv = randomBytes(12);
@@ -43,6 +54,7 @@ async function wrapKey(secret, password) {
   }
 }
 
+/** @param {string} value @param {string} password @returns {Promise<Buffer>} */
 async function unwrapKey(value, password) {
   const envelope = JSON.parse(value);
   if (envelope.version !== 1 || Object.entries(kdf).some(([field, amount]) => envelope.kdf?.[field] !== amount)) {
@@ -70,6 +82,7 @@ async function unwrapKey(value, password) {
   }
 }
 
+/** @param {string} path @param {string} value @param {SafeStorageLike} safeStorage @param {boolean} replace */
 async function saveKey(path, value, safeStorage, replace) {
   const encrypted = await safeStorage.encryptStringAsync(value);
   const temp = path + "." + randomUUID() + ".tmp";
@@ -84,6 +97,10 @@ async function saveKey(path, value, safeStorage, replace) {
   }
 }
 
+/**
+ * @param {{ directory: string, password: string, safeStorage: SafeStorageLike, allowCreate?: boolean }} options
+ * @returns {Promise<Buffer>}
+ */
 export async function unlockVaultKey({ directory, password, safeStorage, allowCreate = true }) {
   const paths = vaultPaths(directory);
   if (typeof password !== "string" || !password.length || Buffer.byteLength(password) > 1024) {

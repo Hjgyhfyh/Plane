@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Copy, LockKeyhole, Minus, Square, X } from "lucide-react";
 import { ReleaseUpdates } from "./ReleaseUpdates.jsx";
 
+/** @param {{ locale: string, onReleaseOpen: () => void }} props */
 export function WindowControls({ locale, onReleaseOpen }) {
   const [maximized, setMaximized] = useState(false);
   const controls = window.planeDesktop;

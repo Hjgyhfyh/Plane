@@ -2,18 +2,28 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import semver from "semver";
 import { isCalendarDate } from "../premium.js";
 
+/**
+ * @typedef {{ version: string, publishedAt: number, notes: string }} ReleaseRecord
+ * @typedef {{ tag_name?: unknown, draft?: unknown, prerelease?: unknown, published_at?: unknown, body?: unknown }} ReleaseDocument
+ * @typedef {{ currentVersion: string, lastCheckedAt: number | null, availableVersion: string | null, releases: ReleaseRecord[], error?: string }} ReleaseStatus
+ * @typedef {(url: string, init?: RequestInit) => Promise<Response>} ReleaseFetcher
+ * @typedef {{ data?: unknown, error?: string, missing?: boolean }} ReleaseReply
+ */
+
 const historyLimit = 20;
 const replyLimit = 2 * 1024 * 1024;
 const notesLimit = 12_000;
 export const releasesPage = "https://github.com/Hjgyhfyh/Plane/releases";
 const releasesApi = "https://api.github.com/repos/Hjgyhfyh/Plane/releases";
 
+/** @param {unknown} value @returns {value is number} */
 function timestamp(value) {
-  return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
+  return Number.isSafeInteger(value) && /** @type {number} */ (value) > 0 && /** @type {number} */ (value) <= 8.64e15;
 }
 
 const publishedAtPattern = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
+/** @param {unknown} value */
 function parsePublishedAt(value) {
   if (typeof value !== "string") return NaN;
   const match = publishedAtPattern.exec(value);
@@ -21,30 +31,36 @@ function parsePublishedAt(value) {
   return Date.parse(value);
 }
 
+/** @param {unknown} tag */
 function stableVersion(tag) {
   const version = typeof tag === "string" && tag.length <= 128 && semver.valid(tag);
   return version && !semver.prerelease(version) ? version : null;
 }
 
+/** @param {Iterable<{ version?: unknown, publishedAt?: unknown, notes?: unknown }>} records @returns {ReleaseRecord[]} */
 function normalizeHistory(records) {
+  /** @type {ReleaseRecord[]} */
   const releases = [];
   const seen = new Set();
-  for (const record of records.slice(0, historyLimit + 1)) {
-    const version = stableVersion(record?.version);
-    if (!version || seen.has(version) || !timestamp(record.publishedAt)) continue;
+  for (const item of Array.from(records).slice(0, historyLimit + 1)) {
+    const version = stableVersion(item.version);
+    if (!version || seen.has(version) || !timestamp(item.publishedAt)) continue;
     seen.add(version);
     releases.push({
       version,
-      publishedAt: record.publishedAt,
-      notes: typeof record.notes === "string" ? record.notes.slice(0, notesLimit) : "",
+      publishedAt: item.publishedAt,
+      notes: typeof item.notes === "string" ? item.notes.slice(0, notesLimit) : "",
     });
   }
   return releases.sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, historyLimit);
 }
 
+/** @param {Iterable<unknown>} items @returns {ReleaseRecord[] | null} */
 function stableHistory(items) {
+  /** @type {Array<{ version: string, publishedAt: number, notes: unknown }>} */
   const records = [];
-  for (const item of items) {
+  for (const raw of items) {
+    const item = /** @type {ReleaseDocument} */ (raw);
     if (item.draft || item.prerelease) continue;
     const publishedAt = parsePublishedAt(item.published_at);
     if (!timestamp(publishedAt)) return null;
@@ -55,14 +71,18 @@ function stableHistory(items) {
   return normalizeHistory(records);
 }
 
+/** @param {Response} response @returns {Promise<unknown>} */
 async function readReleaseBody(response) {
-  const reader = response.body.getReader();
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Empty release response");
+  /** @type {Uint8Array[]} */
   const chunks = [];
   let bytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value) continue;
       bytes += value.byteLength;
       if (bytes > replyLimit) throw new Error("Release list exceeds size limit");
       chunks.push(value);
@@ -74,9 +94,18 @@ async function readReleaseBody(response) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-const isRelease = (item) => typeof item?.tag_name === "string" && typeof item.draft === "boolean" &&
-  typeof item.prerelease === "boolean";
+/** @param {unknown} item @returns {item is ReleaseDocument} */
+const isRelease = (item) => typeof (/** @type {ReleaseDocument} */ (item))?.tag_name === "string" &&
+  typeof (/** @type {ReleaseDocument} */ (item)).draft === "boolean" &&
+  typeof (/** @type {ReleaseDocument} */ (item)).prerelease === "boolean";
 
+/**
+ * @param {ReleaseFetcher} fetcher
+ * @param {string} url
+ * @param {AbortSignal} signal
+ * @param {boolean} [allowMissing]
+ * @returns {Promise<ReleaseReply>}
+ */
 async function requestReleases(fetcher, url, signal, allowMissing = false) {
   let response;
   try {
@@ -101,10 +130,19 @@ async function requestReleases(fetcher, url, signal, allowMissing = false) {
   }
 }
 
+/**
+ * @param {{
+ *   currentVersion: string, cacheFile: string, fetcher?: ReleaseFetcher, now?: () => number,
+ * }} options
+ */
 export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetch, now = Date.now }) {
+  /** @type {number | null} */
   let lastCheckedAt = null;
+  /** @type {ReleaseRecord[]} */
   let releases = [];
+  /** @type {Promise<void> | undefined} */
   let loading;
+  /** @type {Promise<ReleaseStatus> | undefined} */
   let checking;
 
   async function load() {
@@ -119,6 +157,7 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
     }
   }
 
+  /** @returns {Promise<ReleaseStatus>} */
   async function status() {
     await (loading ??= load());
     const newest = releases[0]?.version;
@@ -126,6 +165,7 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
     return { currentVersion, lastCheckedAt, availableVersion, releases };
   }
 
+  /** @returns {Promise<ReleaseStatus>} */
   async function check() {
     const prior = await status();
     const signal = AbortSignal.timeout(8_000);

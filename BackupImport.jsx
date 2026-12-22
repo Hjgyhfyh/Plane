@@ -3,13 +3,29 @@ import { Check, FolderOpen, LoaderCircle, UploadCloud } from "lucide-react";
 import { batchForm, selectedBackups } from "./backup-files.js";
 import { post } from "./profiles.js";
 
+/**
+ * @typedef {{ file: File, path: string }} BackupFile
+ * @typedef {{ added?: number, error?: string }} Feedback
+ * @typedef {{ message?: string }} UiFailure
+ */
+
+/**
+ * @param {{
+ *   incomingFiles: BackupFile[] | null,
+ *   onDropHandled: () => void,
+ *   busy: boolean,
+ *   setBusy: (busy: boolean) => void,
+ *   onAdded: (result: any, keepOpen?: boolean) => void,
+ * }} props
+ */
 export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAdded }) {
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(/** @type {BackupFile[]} */ ([]));
   const [passcode, setPasscode] = useState("");
-  const [feedback, setFeedback] = useState(null);
+  const [feedback, setFeedback] = useState(/** @type {Feedback | null} */ (null));
   const submitting = useRef(false);
   const batch = useRef(0);
 
+  /** @param {BackupFile[]} inputs @param {string} password */
   async function submit(inputs, password) {
     if (submitting.current) return;
     submitting.current = true;
@@ -23,7 +39,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
         setFeedback({ added: result.profiles.length, error: result.issues?.join(" ") || "Часть файлов пропущена." });
       }
     } catch (failure) {
-      setFeedback({ error: failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message });
+      setFeedback({ error: failure instanceof TypeError ? "Не удалось связаться с Plane." : /** @type {UiFailure} */ (failure).message });
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -38,6 +54,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
     }
   }, [incomingFiles]);
 
+  /** @param {BackupFile[]} incoming */
   function append(incoming) {
     if (!incoming.length) {
       setFeedback({ error: "В выбранных файлах нет .session, ZIP или tdata." });
@@ -50,8 +67,9 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
     return next;
   }
 
+  /** @param {import("react").ChangeEvent<HTMLInputElement>} event */
   function pick(event) {
-    append(selectedBackups(event.target.files));
+    append(selectedBackups(/** @type {FileList} */ (event.target.files)));
     event.target.value = "";
   }
 

@@ -3,11 +3,26 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readStringSession } from "@mtcute/core/utils.js";
 import { TelegramFailure } from "./telegram-queue.js";
 
+/**
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").QueueContext} QueueContext
+ * @typedef {import("./types/contracts.js").SdkAction} SdkAction
+ */
+
+/** @param {string | { authKey: Buffer | Uint8Array }} session */
 export function sessionKey(session) {
   const data = typeof session === "string" ? readStringSession(session) : session;
   return createHash("sha256").update(data.authKey).digest("hex");
 }
 
+/**
+ * @param {{
+ *   backups: BackupStore, makeClient: () => any, session: string | object, key: string,
+ *   context: Pick<QueueContext, "signal" | "now" | "guard" | "read" | "call">,
+ * }} options
+ * @param {(client: any, context: QueueContext & { assertCurrent: () => void }) => Promise<any>} work
+ * @returns {Promise<any>}
+ */
 export async function withOwnedSession({ backups, makeClient, session, key, context }, work) {
   const owner = randomUUID();
   const controller = new AbortController();
@@ -42,7 +57,9 @@ export async function withOwnedSession({ backups, makeClient, session, key, cont
       extend();
     },
   };
+  /** @type {any} */
   let client;
+  /** @type {Promise<boolean> | undefined} */
   let closed;
   const close = () => closed ??= Promise.resolve().then(() => client?.destroy()).then(() => true, () => false);
   const abort = () => { void close(); };
@@ -52,6 +69,10 @@ export async function withOwnedSession({ backups, makeClient, session, key, cont
     client = makeClient();
     await client.importSession(session);
     lease.renew();
+    /**
+     * @param {(action: SdkAction, lease: { key: string, renew(): void }) => Promise<any>} send
+     * @param {SdkAction} action
+     */
     const withLease = (send, action) => send((options) => action({
       ...options,
       abortSignal: AbortSignal.any([signal, options.abortSignal]),

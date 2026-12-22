@@ -8,6 +8,7 @@ export const languages = [
   { locale: "zh-CN", name: "简中", label: "更新和登录事件的语言", saveError: "无法保存语言设置。" },
 ];
 
+/** @param {unknown} value */
 export function validLanguage(value) {
   return languages.some(({ locale }) => locale === value);
 }

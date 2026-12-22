@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
+/** @param {string} directory */
 export function vaultPaths(directory) {
   return {
     database: join(directory, "accounts.sqlite"),
@@ -10,6 +11,7 @@ export function vaultPaths(directory) {
   };
 }
 
+/** @param {string} path */
 export function databaseKind(path) {
   if (!existsSync(path)) return "missing";
   const file = openSync(path, "r");

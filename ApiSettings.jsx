@@ -2,10 +2,12 @@ import React, { useState } from "react";
 import { ArrowUpRight, KeyRound } from "lucide-react";
 import { post } from "./profiles.js";
 
+/** @param {{ onSaved: () => void, onBusy?: (busy: boolean) => void }} props */
 export function ApiSettings({ onSaved, onBusy }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  /** @param {import("react").FormEvent<HTMLFormElement>} event */
   async function save(event) {
     event.preventDefault();
     if (busy) return;
@@ -17,7 +19,7 @@ export function ApiSettings({ onSaved, onBusy }) {
       await post("config", { apiId: fields.get("apiId"), apiHash: fields.get("apiHash") });
       onSaved();
     } catch (failure) {
-      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message);
+      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : /** @type {{ message: string }} */ (failure).message);
     } finally {
       setBusy(false);
       onBusy?.(false);

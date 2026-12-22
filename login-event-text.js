@@ -1,3 +1,6 @@
+/** @typedef {import("./types/contracts.js").LoginText} LoginEventText */
+
+/** @type {Record<string, LoginEventText>} */
 export const loginEventText = {
   ru: {
     tab: "Коды входа", group: "Раздел аккаунта", profile: "Профиль", list: "События входа",
@@ -59,6 +62,7 @@ export const loginEventText = {
   },
 };
 
+/** @param {number} now @param {number} receivedAt @param {Intl.RelativeTimeFormat} relative */
 export function loginEventAge(now, receivedAt, relative) {
   const seconds = Math.max(0, Math.floor((now - receivedAt) / 1_000));
   if (seconds < 60) return relative.format(-seconds, "second");

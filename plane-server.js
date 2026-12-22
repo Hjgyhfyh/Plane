@@ -5,21 +5,36 @@ import { openBackups } from "./backups.js";
 import { planeDataDirectory } from "./plane-paths.js";
 import { telegramRoutes } from "./telegram.js";
 
+/**
+ * @typedef {import("./types/contracts.js").BackupStore} BackupStore
+ * @typedef {import("./types/contracts.js").AppSettings} AppSettings
+ * @typedef {import("./types/contracts.js").QueueOptions} QueueOptions
+ * @typedef {import("node:http").Server & { shutdown: () => Promise<void> }} PlaneServer
+ * @typedef {{
+ *   directory?: string, settingsFile?: string, assets?: string, port?: number, desktopToken?: string,
+ *   clientFactory?: (options: any) => any,
+ *   queueOptions?: QueueOptions, protectedStore?: BackupStore,
+ * }} StartPlaneOptions
+ */
+
+/** @param {string | undefined} file @returns {Promise<AppSettings>} */
 export async function readSettings(file) {
   if (!file) return {};
   try {
     return parseEnv(await readFile(file, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return {};
+    if (/** @type {{ code?: string }} */ (error).code === "ENOENT") return {};
     throw error;
   }
 }
 
+/** @param {StartPlaneOptions} [options] @returns {Promise<PlaneServer>} */
 export async function startPlane({
   directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions, protectedStore,
 } = {}) {
   const settings = await readSettings(settingsFile);
   const backups = protectedStore ?? openBackups(directory);
+  /** @type {{ close: () => Promise<void>, middlewares: any } | undefined} */
   let vite;
   const telegram = telegramRoutes({
     backups,
@@ -33,8 +48,9 @@ export async function startPlane({
     },
   });
   let stopping;
+  /** @returns {Promise<void>} */
   function closeResources() {
-    return stopping ??= telegram.stop().finally(async () => {
+    return stopping ??= /** @type {{ stop: () => Promise<void> }} */ (telegram).stop().finally(async () => {
       backups.close();
       await vite?.close();
     });
@@ -60,7 +76,7 @@ export async function startPlane({
     const localOrigin = `http://${host}`;
     if ((host !== `127.0.0.1:${localPort}` && host !== `localhost:${localPort}`) ||
         (origin && origin !== localOrigin) ||
-        (!["GET", "HEAD"].includes(req.method) && origin !== localOrigin)) {
+        (!["GET", "HEAD"].includes(req.method ?? "") && origin !== localOrigin)) {
       return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
     }
     next();
@@ -74,10 +90,10 @@ export async function startPlane({
       vite = await createServer({ server: { middlewareMode: true } });
       app.use(vite.middlewares);
     }
-    const server = await new Promise((resolve, reject) => {
+    const server = await /** @type {Promise<PlaneServer>} */ (new Promise((resolve, reject) => {
       const listener = app.listen(port ?? Number(process.env.PLANE_PORT || settings.PLANE_PORT || 5173),
-        "127.0.0.1", (error) => error ? reject(error) : resolve(listener));
-    });
+        "127.0.0.1", (error) => error ? reject(error) : resolve(/** @type {PlaneServer} */ (listener)));
+    }));
     server.once("close", () => { void closeResources().catch(() => {}); });
     server.shutdown = async () => {
       const closing = closeResources();

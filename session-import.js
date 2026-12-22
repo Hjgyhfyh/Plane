@@ -2,6 +2,9 @@ import Database from "better-sqlite3";
 import { convertFromTdata, DC_MAPPING_PROD, Tdata } from "@mtcute/convert";
 import { RequestError } from "./request-error.js";
 
+/** @typedef {{ originalname: string, buffer: Buffer }} ImportFile */
+
+/** @param {ImportFile | undefined} file */
 export function readSession(file) {
   const formatError = new RequestError(400, "Выберите SQLite-файл .session от Telethon или Pyrogram.");
   if (!file?.originalname.toLowerCase().endsWith(".session") ||
@@ -31,35 +34,40 @@ export function readSession(file) {
   }
 }
 
+/** @param {ImportFile[]} files @param {string} passcode */
 async function openTdata(files, passcode) {
   const entries = new Map(files.map((file) => [file.originalname.toLowerCase(), file.buffer]));
   if (!["key_datas", "key_data0", "key_data1"].some((name) => entries.has(name))) {
     throw new RequestError(400, "Выберите папку tdata с файлом key_datas.");
   }
-  const lookup = (path) => entries.get(path.split("/").at(-1).toLowerCase());
+  /** @param {string} path @returns {Buffer | undefined} */
+  const lookup = (path) => entries.get(path.split("/").at(-1)?.toLowerCase() ?? "");
   try {
     return await Tdata.open({
       path: "/tdata",
       passcode,
       ignoreVersion: true,
-      fs: {
+      fs: /** @type {any} */ ({
+        /** @param {string} path */
         async stat(path) {
           const bytes = lookup(path);
           return bytes && { size: bytes.length, lastModified: 0 };
         },
+        /** @param {string} path */
         async readFile(path) {
           return lookup(path);
         },
-      },
+      }),
     });
   } catch (error) {
-    if (/invalid password/.test(error?.message)) {
+    if (/invalid password/.test(/** @type {{ message?: string }} */ (error)?.message ?? "")) {
       throw new RequestError(400, "Укажите верный локальный код-пароль Telegram Desktop.");
     }
     throw new RequestError(400, "Не удалось прочитать папку tdata. Проверьте её содержимое.");
   }
 }
 
+/** @param {ImportFile[]} files @param {string} passcode */
 export async function desktopSessions(files, passcode) {
   const tdata = await openTdata(files, passcode);
   const indices = [...new Set(tdata.keyData.order)];

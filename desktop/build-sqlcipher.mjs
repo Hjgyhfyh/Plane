@@ -7,6 +7,10 @@ const exec = promisify(execFile);
 const tag = "v4.22.0";
 const commit = "9c847bda1c2a24f1fdec634399529253163766fc";
 
+/**
+ * @param {{ work: string, stage: string, node: string, npm: string,
+ *   run: (node: string, script: string, args: string[], cwd: string, overrides?: Record<string, string>) => Promise<void> }} options
+ */
 export async function buildSqlCipher({ work, stage, node, npm, run }) {
   const source = join(work, "sqlcipher");
   await exec("git", ["clone", "--quiet", "--depth", "1", "--branch", tag, "https://github.com/sqlcipher/sqlcipher.git", source], {
@@ -15,7 +19,7 @@ export async function buildSqlCipher({ work, stage, node, npm, run }) {
   const { stdout: head } = await exec("git", ["rev-parse", "HEAD"], { cwd: source, windowsHide: true });
   if (head.trim() !== commit) throw new Error("Коммит SQLCipher отличается от зафиксированной версии.");
 
-  const vswhere = join(process.env["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe");
+  const vswhere = join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft Visual Studio", "Installer", "vswhere.exe");
   const { stdout } = await exec(vswhere, [
     "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
     "-property", "installationPath",
@@ -30,7 +34,7 @@ export async function buildSqlCipher({ work, stage, node, npm, run }) {
     "nmake /nologo /f Makefile.msc sqlite3.c",
     "",
   ].join("\r\n"), "ascii");
-  await run(process.env.ComSpec, "/d", ["/c", "plane-amalgamation.cmd"], source, { PLANE_VCVARS: vcvars });
+  await run(/** @type {string} */ (process.env.ComSpec), "/d", ["/c", "plane-amalgamation.cmd"], source, { PLANE_VCVARS: vcvars });
 
   const addon = join(work, "sqlcipher-addon");
   const library = join(stage, "node_modules", "better-sqlite3");

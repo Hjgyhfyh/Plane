@@ -1,7 +1,15 @@
 /**
- * @param {{periodOptions: {current?: boolean, months: number}[],
- *   statusText: string, statusEntities: {_ : string, offset: number, length: number, date?: number}[]}} promo
+ * @typedef {{
+ *   periodOptions: { current?: boolean, months: number }[],
+ *   statusText: string,
+ *   statusEntities: { _: string, offset: number, length: number, date?: number }[],
+ * }} PremiumPromo
+ */
+
+/**
+ * @param {PremiumPromo} promo
  * @param {boolean} active
+ * @returns {import("./types/contracts.js").PremiumDetails}
  */
 export function premiumDetails(promo, active) {
   if (!active) return { active: false, months: null, status: null, date: null };
@@ -11,6 +19,7 @@ export function premiumDetails(promo, active) {
   const dates = promo.statusEntities.filter((entity) =>
     entity._ === "messageEntityFormattedDate" && typeof entity.date === "number" &&
     Number.isInteger(entity.date) && entity.date > 0);
+  /** @type {import("./types/contracts.js").PremiumDate | null} */
   let date = null;
   if (status && dates.length === 1) {
     const entity = dates[0];

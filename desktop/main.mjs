@@ -17,11 +17,18 @@ app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
 app.setName("Plane");
 
+/** @typedef {import("electron").BrowserWindow} ElectronBrowserWindow */
+/** @typedef {import("node:child_process").ChildProcess} ChildProcess */
+
+/** @type {ElectronBrowserWindow} */
 let window;
-let service;
-let stopping = Promise.resolve();
-let origin;
-let token;
+/** @type {ChildProcess | null} */
+let service = null;
+let stopping = /** @type {Promise<void>} */ (Promise.resolve());
+/** @type {string | null} */
+let origin = null;
+/** @type {string | null} */
+let token = null;
 let generation = 0;
 let unlocking = false;
 let lastActivity = Date.now();
@@ -31,19 +38,31 @@ const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const lockedPage = new URL("./locked.html", import.meta.url).href;
 const releaseChecker = createReleaseChecker({
   currentVersion: app.getVersion(), cacheFile: join(desktopData, "releases.json"),
-  fetcher: (url, options) => net.fetch(url, options),
+  /** @param {string} url @param {RequestInit} [options] */
+  fetcher: (url, options) => /** @type {Promise<Response>} */ (net.fetch(url, /** @type {any} */ (options))),
 });
 
+/** @param {unknown} url */
 function isAppPage(url) {
-  return typeof url === "string" && Boolean(origin) && (url === origin || url.startsWith(origin + "/"));
+  return typeof url === "string" && origin !== null && (url === origin || url.startsWith(origin + "/"));
 }
 
+/**
+ * @param {any} event
+ * @param {(url: string) => boolean} page
+ */
 function trustedFrame(event, page) {
   const contents = window?.webContents;
   return Boolean(contents && event.sender === contents && event.senderFrame &&
     event.senderFrame === contents.mainFrame && page(event.senderFrame.url));
 }
 
+/**
+ * @param {string} desktopToken
+ * @param {Buffer} key
+ * @param {boolean} recover
+ * @returns {Promise<number>}
+ */
 function startService(desktopToken, key, recover) {
   const env = { ...process.env };
   for (const name of ["NODE_OPTIONS", "NODE_PATH", "PLANE_ENV_FILE", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "PLANE_TELEGRAM_PROXY"]) {
@@ -59,10 +78,11 @@ function startService(desktopToken, key, recover) {
       windowsHide: true,
     });
     service = child;
+    /** @param {Error | null} error @param {number} [port] */
     const finish = (error, port) => {
       clearTimeout(timer);
       if (error) reject(error);
-      else resolve(port);
+      else resolve(/** @type {number} */ (port));
     };
     const timer = setTimeout(() => finish(new Error("Локальная служба Plane не ответила.")), 120_000);
     child.once("error", (error) => finish(error));
@@ -74,7 +94,8 @@ function startService(desktopToken, key, recover) {
     });
     let sent = false;
     child.on("message", (result) => {
-      if (result?.ready === true && !sent) {
+      const message = /** @type {{ ready?: boolean, port?: number, error?: string }} */ (result);
+      if (message?.ready === true && !sent) {
         sent = true;
         const keyBytes = [...key];
         child.send({ token: desktopToken, keyBytes, recover }, (error) => {
@@ -82,8 +103,8 @@ function startService(desktopToken, key, recover) {
           key.fill(0);
           if (error) finish(error);
         });
-      } else if (Number.isInteger(result?.port) && result.port > 0) finish(null, result.port);
-      else finish(new Error(result?.error || "Не удалось открыть хранилище Plane."));
+      } else if (Number.isInteger(message?.port) && /** @type {number} */ (message.port) > 0) finish(null, message.port);
+      else finish(new Error(message?.error || "Не удалось открыть хранилище Plane."));
     });
   });
 }
@@ -92,23 +113,24 @@ function stopService() {
   const child = service;
   if (!child) return stopping;
   service = null;
-  stopping = new Promise((resolve) => {
+  stopping = /** @type {Promise<void>} */ (new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
+      resolve(undefined);
       return;
     }
     const timer = setTimeout(() => child.kill(), 8_000);
     const exited = () => {
       clearTimeout(timer);
-      resolve();
+      resolve(undefined);
     };
     child.once("exit", exited);
     child.once("error", exited);
     if (child.connected) child.disconnect();
-  });
+  }));
   return stopping;
 }
 
+/** @param {boolean} [navigate] @returns {Promise<void>} */
 async function lockVault(navigate = true) {
   generation++;
   origin = null;
@@ -123,6 +145,7 @@ async function lockVault(navigate = true) {
   await closed;
 }
 
+/** @param {any} event @param {string} password @param {boolean} [recover] */
 async function unlock(event, password, recover = false) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
     return { error: "Разблокировка уже выполняется или окно недоступно." };
@@ -159,7 +182,7 @@ async function unlock(event, password, recover = false) {
     token = null;
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
-    return { error: error.message || "Не удалось открыть хранилище Plane." };
+    return { error: /** @type {{ message?: string }} */ (error).message || "Не удалось открыть хранилище Plane." };
   } finally {
     key?.fill(0);
     unlocking = false;
@@ -174,6 +197,7 @@ async function openWindow() {
       : details.requestHeaders;
     done({ requestHeaders });
   });
+  /** @param {unknown} contents @param {string} permission @param {string} url */
   const canWriteClipboard = (contents, permission, url) =>
     contents === window?.webContents && permission === "clipboard-sanitized-write" && isAppPage(url);
   browserSession.setPermissionCheckHandler(canWriteClipboard);
@@ -207,7 +231,9 @@ async function openWindow() {
   window.once("ready-to-show", () => window.show());
   contents.on("will-attach-webview", (event) => event.preventDefault());
   for (const eventName of ["will-navigate", "will-redirect"]) {
-    contents.on(eventName, (event, url) => { if (!isAppPage(url) && url !== lockedPage) event.preventDefault(); });
+    contents.on(/** @type {any} */ (eventName), (/** @type {any} */ event, /** @type {string} */ url) => {
+      if (!isAppPage(url) && url !== lockedPage) event.preventDefault();
+    });
   }
   contents.setWindowOpenHandler(({ url }) => {
     if (isAppPage(contents.getURL()) && url === "https://my.telegram.org/apps") void shell.openExternal(url);

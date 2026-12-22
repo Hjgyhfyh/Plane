@@ -7,11 +7,15 @@ const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "lon
 const monthsLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "month", unitDisplay: "long" });
 const daysLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
 
+/** @typedef {import("./types/contracts.js").AccountProfile} AccountProfile */
+
+/** @param {{ user: AccountProfile, onProfileChange: (id: string, field: string, value: unknown) => void }} props */
 export function PremiumDetails({ user, onProfileChange }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  /** @param {string | null} date */
   async function save(date) {
     if (saving) return;
     setSaving(true);
@@ -21,7 +25,7 @@ export function PremiumDetails({ user, onProfileChange }) {
       onProfileChange(user.id, "premiumEndsOn", date);
       setEditing(false);
     } catch (failure) {
-      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message);
+      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : /** @type {{ message: string }} */ (failure).message);
     } finally {
       setSaving(false);
     }
@@ -46,7 +50,7 @@ export function PremiumDetails({ user, onProfileChange }) {
           {date && (
             <div className="premium-date-line">
               <span>{datePrefix} {dateLabel.format(date)}</span>
-              <span>{days > 0 ? daysLabel.format(days) : days === 0 ? "Сегодня" : "Дата прошла"}</span>
+              <span>{/** @type {number} */ (days) > 0 ? daysLabel.format(/** @type {number} */ (days)) : days === 0 ? "Сегодня" : "Дата прошла"}</span>
             </div>
           )}
           {details?.months && <p>Период подписки · {monthsLabel.format(details.months)}</p>}
@@ -57,7 +61,7 @@ export function PremiumDetails({ user, onProfileChange }) {
               <form className="premium-date-form" onSubmit={(event) => {
                 event.preventDefault();
                 const value = new FormData(event.currentTarget).get("date");
-                if (value) void save(value);
+                if (value) void save(/** @type {string} */ (value));
               }}>
                 <input type="date" name="date" aria-label="Дата окончания Premium" defaultValue={manual || ""} required />
                 <button type="submit" disabled={saving} aria-label="Сохранить дату"><Check aria-hidden="true" /></button>

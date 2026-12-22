@@ -1,21 +1,26 @@
 const desktop = window.planeDesktop;
-const form = document.getElementById("unlock");
-const title = document.getElementById("title");
-const password = document.getElementById("password");
-const confirm = document.getElementById("confirm");
-const submit = document.getElementById("submit");
-const recover = document.getElementById("recover");
-const error = document.getElementById("error");
-let creating;
+/** @param {string} id @returns {HTMLElement} */
+const element = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+const form = /** @type {HTMLFormElement} */ (element("unlock"));
+const title = element("title");
+const setup = element("setup");
+const confirmLabel = element("confirm-label");
+const legacy = element("legacy");
+const password = /** @type {HTMLInputElement} */ (element("password"));
+const confirm = /** @type {HTMLInputElement} */ (element("confirm"));
+const submit = /** @type {HTMLButtonElement} */ (element("submit"));
+const recover = /** @type {HTMLButtonElement} */ (element("recover"));
+const error = element("error");
+let creating = false;
 
 async function showState() {
   const state = await desktop.vaultState();
   if (!state) return;
   creating = !state.configured;
   title.textContent = creating ? "Защитите хранилище Plane" : "Хранилище заблокировано";
-  document.getElementById("setup").hidden = !creating;
-  document.getElementById("confirm-label").hidden = !creating;
-  document.getElementById("legacy").hidden = !state.legacySettings;
+  setup.hidden = !creating;
+  confirmLabel.hidden = !creating;
+  legacy.hidden = !state.legacySettings;
   confirm.hidden = !creating;
   confirm.required = creating;
   password.autocomplete = creating ? "new-password" : "current-password";
@@ -41,7 +46,7 @@ form.addEventListener("submit", async (event) => {
   form.setAttribute("aria-busy", "true");
   submit.textContent = "Открываем хранилище…";
   try {
-    const result = await (event.submitter === recover ? desktop.recover(value) : desktop.unlock(value));
+    const result = await (/** @type {SubmitEvent} */ (event).submitter === recover ? desktop.recover(value) : desktop.unlock(value));
     if (result?.error) error.textContent = result.error;
   } catch {
     error.textContent = "Служба Plane недоступна.";
@@ -53,6 +58,6 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-document.getElementById("minimize").addEventListener("click", desktop.minimize);
-document.getElementById("close").addEventListener("click", desktop.close);
+element("minimize").addEventListener("click", desktop.minimize);
+element("close").addEventListener("click", desktop.close);
 showState().catch(() => { error.textContent = "Служба Plane недоступна."; });

@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "es2024",
     "module": "nodenext",
+    "jsx": "react-jsx",
     "allowJs": true,
     "checkJs": true,
     "strict": true,
@@ -10,5 +11,13 @@
     "maxNodeModuleJsDepth": 0,
     "types": ["node"]
   },
-  "include": ["catalog-values.js", "plane-paths.js", "premium.js"]
+  "include": [
+    "*.js",
+    "*.jsx",
+    "*.mjs",
+    "desktop/*.js",
+    "desktop/*.mjs",
+    "desktop/*.cjs",
+    "types/*.d.ts"
+  ]
 }
