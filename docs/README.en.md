@@ -20,7 +20,7 @@ The installer includes everything Plane needs to run. Open the updates dialog to
 - Sign in with a Telegram login code, or drag `.session` files, `tdata` folders, and ZIP archives into the window. You can mix formats in one import.
 - Search by name, username, or ID. Sort by name, import order, or Stars balance, and filter for Premium.
 - View the phone number, two-step verification status, Stars balance, and Premium. Plane shows the current subscription period and any date Telegram provides. You can record an end date to see a countdown.
-- Open Sign-in events and start checking your own account. Plane shows the event type and when it was received. Checking stops when the window is hidden, the tab closes, or Telegram returns an error or a wait. In Plane for Windows you can reveal the selected code for 15 seconds with window protection. Optional local history stores just time and type for up to 100 events over 7 days and is cleared when disabled.
+- Open Sign-in events and start checking your own account. Plane shows the event type and when it was received. Checking stops when the window is hidden, the tab closes, or Telegram returns an error or a wait. In Plane for Windows you can reveal the selected code for 15 seconds with window protection. Optional local history stores just time and type for up to 100 events over 7 days per account. Turning history off or removing the account clears its entries. Updating removes older shared entries that have no account association.
 - Use the refresh controls to check saved sessions. Opening the catalogue and switching profiles use local data. Plane keeps Telegram's rate-limit pauses across restarts.
 - Export a Telethon `.session` or a ZIP containing Telegram Desktop `tdata` from the profile.
 
