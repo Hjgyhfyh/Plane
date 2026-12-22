@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readdir } from "node:fs/promises";
+import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
@@ -322,6 +322,92 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isContentProtected()), false);
   } finally {
     releaseLate?.();
+    await app.close();
+  }
+});
+
+test("the installed application persists the appearance theme on the lock screen and after restart", {
+  skip: process.platform !== "win32",
+  timeout: 75_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  await access(executablePath);
+  const directory = await temporaryDirectory(t);
+  const settingsFile = join(directory, "app-settings.json");
+  const launch = () => electron.launch({
+    executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  const windowColor = (app) => app.evaluate(({ BrowserWindow }) =>
+    String(BrowserWindow.getAllWindows()[0].getBackgroundColor()).toLowerCase());
+  const pageColor = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const pageTheme = (page) => page.evaluate(() => document.documentElement.dataset.theme);
+
+  let app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "mono");
+    assert.equal(await pageColor(page), "rgb(18, 18, 18)");
+    assert.match(await windowColor(app), /121212/);
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+
+    const writes = [];
+    page.on("request", (request) => {
+      if (!["GET", "HEAD"].includes(request.method())) writes.push(new URL(request.url()).pathname);
+    });
+    await page.locator(".api-settings-button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.locator(".api-form").count(), 0);
+    assert.equal(await dialog.getByRole("radio", { name: "Чёрно-белая" }).isChecked(), true);
+    await dialog.getByRole("radio", { name: "Фиолетовая" }).check({ force: true });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "violet");
+    await page.waitForFunction(() => document.querySelector(".appearance-section")?.getAttribute("aria-busy") === "false");
+    assert.equal(await dialog.getByRole("radio", { name: "Фиолетовая" }).isChecked(), true);
+    assert.equal(await dialog.locator(".theme-swatch-check").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.match(await windowColor(app), /11121e/);
+    assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { theme: "violet" });
+
+    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "violet");
+    assert.equal(await pageColor(page), "rgb(17, 18, 30)");
+  } finally {
+    await app.close();
+  }
+
+  app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "violet");
+    assert.equal(await pageColor(page), "rgb(17, 18, 30)");
+    assert.match(await windowColor(app), /11121e/);
+    await unlock(page, false);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+    assert.equal(await pageTheme(page), "violet");
+  } finally {
+    await app.close();
+  }
+
+  await writeFile(settingsFile, JSON.stringify({ theme: "neon" }));
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "mono");
+    assert.equal(await pageColor(page), "rgb(18, 18, 18)");
+    assert.match(await windowColor(app), /121212/);
+    await unlock(page, false);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+    await page.locator(".api-settings-button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("radio", { name: "Чёрно-белая" }).isChecked(), true);
+    assert.equal(await dialog.locator(".theme-swatch-check").count(), 1);
+  } finally {
     await app.close();
   }
 });
