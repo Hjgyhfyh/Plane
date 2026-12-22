@@ -49,7 +49,12 @@ export function isAutoStartLaunch(argv) {
   return Array.isArray(argv) && argv.includes(autoStartArg);
 }
 
-export function applyAutoStart(enabled, { platform = process.platform, executablePath = process.execPath, setLoginItemSettings } = {}) {
+/**
+ * @param {boolean} enabled
+ * @param {{ platform?: string, executablePath?: string, setLoginItemSettings?: (options: any) => void }} [options]
+ */
+export function applyAutoStart(enabled, options = {}) {
+  const { platform = process.platform, executablePath = process.execPath, setLoginItemSettings } = options;
   if (platform !== "win32" || typeof setLoginItemSettings !== "function") return false;
   try {
     setLoginItemSettings(enabled

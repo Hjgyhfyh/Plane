@@ -141,7 +141,7 @@ async function assertOtherDialogUnchanged(page, label, action) {
   assert.equal(styles.closeRight, "16px", `${label}: shared .remove right must stay unchanged`);
   assert.equal(styles.closeName, "Закрыть", `${label}: close button must keep its accessible name`);
   assert.ok(styles.headingTextAlign === "left" || styles.headingTextAlign === "center");
-  await page.evaluate(() => document.querySelector("dialog[open]").close());
+  await page.evaluate(() => /** @type {HTMLDialogElement} */ (document.querySelector("dialog[open]")).close());
   await page.waitForFunction(() => !document.querySelector("dialog[open]"));
 }
 

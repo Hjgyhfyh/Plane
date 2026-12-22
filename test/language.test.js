@@ -118,7 +118,7 @@ test("a language is applied only after the preference is saved", async () => {
 test("applyLocale updates i18next and the document language for every locale", async () => {
   const previous = globalThis.document;
   const stub = { documentElement: { lang: "ru" } };
-  globalThis.document = stub;
+  globalThis.document = /** @type {any} */ (stub);
   try {
     for (const locale of locales) {
       assert.equal(await applyLocale(locale), locale);
@@ -158,6 +158,11 @@ test("the main window has no untranslated Russian literals and every text key ex
   }
 });
 
+/**
+ * @param {number} port
+ * @param {string} path
+ * @param {{ method?: string, headers?: Record<string, string|number|undefined>, body?: string | Buffer }} [options]
+ */
 function http(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const requestHeaders = body === undefined ? headers : { ...headers, "Content-Length": Buffer.byteLength(body) };

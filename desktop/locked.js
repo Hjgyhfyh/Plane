@@ -7,6 +7,7 @@ const submit = /** @type {HTMLButtonElement} */ (document.getElementById("submit
 const recover = /** @type {HTMLButtonElement} */ (document.getElementById("recover"));
 const error = /** @type {HTMLElement} */ (document.getElementById("error"));
 let creating;
+/** @type {any} */
 let bundle;
 
 function applyStrings() {
@@ -14,12 +15,14 @@ function applyStrings() {
   if (!lock) return;
   document.documentElement.lang = localeOf();
   for (const node of document.querySelectorAll("[data-i18n]")) {
-    const value = lock[node.dataset.i18n];
-    if (typeof value === "string") node.textContent = value;
+    const element = /** @type {HTMLElement} */ (node);
+    const value = lock[element.dataset.i18n];
+    if (typeof value === "string") element.textContent = value;
   }
   for (const node of document.querySelectorAll("[data-i18n-aria]")) {
-    const value = lock[node.dataset.i18nAria];
-    if (typeof value === "string") node.setAttribute("aria-label", value);
+    const element = /** @type {HTMLElement} */ (node);
+    const value = lock[element.dataset.i18nAria];
+    if (typeof value === "string") element.setAttribute("aria-label", value);
   }
 }
 

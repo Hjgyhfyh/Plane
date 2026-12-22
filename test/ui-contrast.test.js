@@ -176,7 +176,7 @@ for (const scenario of scenarios) {
       await page.mouse.up();
 
       await primary.waitFor({ state: "visible" });
-      await page.waitForFunction(() => document.querySelector(".primary")?.disabled === true);
+      await page.waitForFunction(() => /** @type {HTMLButtonElement | null} */ (document.querySelector(".primary"))?.disabled === true);
       assert.equal(await pendingCount(page, scenario.id), 1, `${scenario.id}: exactly one request is pending`);
       assert.equal(await requestCount(page), 1, `${scenario.id}: submit must not duplicate`);
 
@@ -184,7 +184,7 @@ for (const scenario of scenarios) {
         text: element.textContent.trim(),
         busy: element.getAttribute("aria-busy") === "true" || Boolean(element.closest('[aria-busy="true"]')),
         spinner: Boolean(element.querySelector(".import-spinner")),
-        disabled: element.disabled,
+        disabled: /** @type {HTMLButtonElement} */ (element).disabled,
       }));
       assert.equal(busy.disabled, true);
       assert.equal(busy.text, scenario.busyText);
@@ -203,7 +203,7 @@ for (const scenario of scenarios) {
       assert.equal(pendingHover.color, rest.color, `${scenario.id}: disabled label keeps the primary text color`);
 
       // A disabled button and Enter must not send a second request.
-      await page.evaluate(() => document.querySelector(".primary").click());
+      await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector(".primary")).click());
       await page.keyboard.press("Enter");
       await page.waitForTimeout(50);
       assert.equal(await pendingCount(page, scenario.id), 1, `${scenario.id}: disabled button must not trigger again`);
@@ -235,7 +235,7 @@ for (const scenario of scenarios) {
       // Retry with Enter.
       await primary.focus();
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => document.querySelector(".primary")?.disabled === true);
+      await page.waitForFunction(() => /** @type {HTMLButtonElement | null} */ (document.querySelector(".primary"))?.disabled === true);
       await page.waitForFunction(() => window.__uiTest.pendingCount() === 1 || window.__uiTest.release.pending());
       assert.equal(await requestCount(page), 2, `${scenario.id}: retry sends the second request`);
       await scenario.retrySuccessResponse(page);
@@ -253,7 +253,7 @@ for (const scenario of scenarios) {
       await scenario.afterSuccess?.(page);
       await primary.focus();
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => document.querySelector(".primary")?.disabled === true);
+      await page.waitForFunction(() => /** @type {HTMLButtonElement | null} */ (document.querySelector(".primary"))?.disabled === true);
       assert.equal(await requestCount(page), 3, `${scenario.id}: repeated action after completion is allowed once`);
       if (scenario.id === "release") await scenario.successResponse(page);
       else await scenario.successResponse(page);

@@ -268,7 +268,7 @@ test("busy import blocks the zone, submits once and keeps drag-and-drop auto imp
     const box = await zone.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await zone.evaluate((element) => element.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    await page.evaluate(() => document.querySelector(".backup-drop-area").focus());
+    await page.evaluate(() => /** @type {HTMLElement} */ (document.querySelector(".backup-drop-area")).focus());
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     assert.equal(await zone.evaluate((element) => document.activeElement === element), false);
@@ -282,7 +282,7 @@ test("busy import blocks the zone, submits once and keeps drag-and-drop auto imp
     assert.equal(await page.locator(".backup-drop-hint").textContent(), "Перетащите .session, ZIP или папки tdata");
 
     await page.evaluate(() => window.__harness.setBusy(true));
-    await page.waitForFunction(() => document.querySelector(".backup-drop-area").disabled);
+    await page.waitForFunction(() => /** @type {HTMLButtonElement} */ (document.querySelector(".backup-drop-area")).disabled);
     const busyChooserCount = choosers.length;
     await zone.evaluate((element) => element.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await page.keyboard.press("Enter");

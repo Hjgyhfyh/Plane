@@ -156,7 +156,7 @@ export function resolvePremiumDate(user) {
 
 /**
  * @param {PremiumUser | null | undefined} user
- * @param {{ locale?: string, t: (key: string, params?: Record<string, unknown>) => string, now?: Date }} options
+ * @param {{ locale?: string, t: any, now?: Date }} options
  */
 export function premiumView(user, { locale = "ru", t, now = new Date() }) {
   const active = Boolean(user?.premium);

@@ -14,7 +14,11 @@ export function loginNotification(locale) {
   return { ...notificationText[selected] };
 }
 
-export function createLoginWatcher({ isEnabled = () => true, show = () => true } = {}) {
+/**
+ * @param {{ isEnabled?: () => boolean, show?: (payload: { title: string, body: string }) => boolean }} [options]
+ */
+export function createLoginWatcher(options = {}) {
+  const { isEnabled = () => true, show = () => true } = options;
   let active = null;
   let nextToken = 1;
   const seen = new Set();

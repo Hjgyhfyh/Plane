@@ -1,10 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, CircleAlert } from "lucide-react";
-import LiquidGlass from "liquid-glass-react";
+import LiquidGlassImport from "liquid-glass-react";
 import { languages } from "./language.js";
 import { languageIndex, menuIndexForKey, opensLanguageMenu } from "./language-menu.js";
 
+const LiquidGlass = /** @type {any} */ (LiquidGlassImport);
 const idlePointer = { x: 0, y: 0 };
 const focusableSelector = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled])', 'select:not([disabled])',

@@ -75,6 +75,7 @@ test("never creates a replacement key while a vault marker or recovery snapshot 
 });
 
 test("rejects damaged or incompatible key envelopes with a clear error", async (t) => {
+  /** @type {[string, RegExp][]} */
   const envelopes = [
     ["{not json", /Повреждён заголовок ключа Plane/],
     ["null", /Повреждён заголовок ключа Plane/],

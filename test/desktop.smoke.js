@@ -23,7 +23,7 @@ async function chooseLanguage(page, locale) {
 }
 
 async function lockLocale(page) {
-  await page.waitForFunction(() => document.documentElement.lang && !document.getElementById("submit").disabled);
+  await page.waitForFunction(() => document.documentElement.lang && !(/** @type {HTMLButtonElement} */ (document.getElementById("submit"))).disabled);
   return page.evaluate(() => document.documentElement.lang);
 }
 

@@ -101,7 +101,7 @@ export function formatPremiumDate(date) {
 
 /**
  * Resolves the Premium date shown and edited in PremiumDetails without trusting stored strings.
- * @param {{premiumDetails?: {date?: {timestamp?: unknown, kind?: unknown} | null} | null, premiumEndsOn?: unknown} | null | undefined} user
+ * @param {{premium?: unknown, premiumDetails?: {date?: {timestamp?: unknown, kind?: unknown} | null} | null, premiumEndsOn?: unknown} | null | undefined} user
  */
 export function premiumDateView(user) {
   const details = user?.premiumDetails;
