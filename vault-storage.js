@@ -103,7 +103,7 @@ function legacyState(database) {
   return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
 }
 
-function ensureRestorable(database, nativeBinding, key) {
+function readCurrentPauses(database, nativeBinding, key) {
   let db;
   try {
     db = openCipher(database, nativeBinding, key);
@@ -111,8 +111,14 @@ function ensureRestorable(database, nativeBinding, key) {
     if (version < 0 || version > schemaVersion) {
       throw new Error(`Версия базы Plane ${version} несовместима с приложением.`);
     }
+    const columns = db.pragma("table_info(network_pauses)");
+    if (!columns.length) return null;
+    const resumeAfter = columns.some(({ name }) => name === "resume_after") ? "resume_after" :
+      "CASE WHEN scope = 'global' AND code = 'FLOOD_WAIT_UNKNOWN' AND retry_at IS NULL THEN 0 END AS resume_after";
+    return db.prepare(`SELECT scope, code, retry_at, ${resumeAfter} FROM network_pauses`).all();
   } catch (error) {
     if (!["SQLITE_NOTADB", "SQLITE_CORRUPT"].includes(error.code)) throw error;
+    return null;
   } finally {
     db?.close();
   }
@@ -129,10 +135,11 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
   const work = mkdtempSync(join(directory, ".plane-migration-"));
   const candidate = join(work, "accounts.sqlite");
   let sourceState;
+  let currentPauses;
   try {
     if (recover) {
       if (kind === "legacy" || !existsSync(paths.recovery)) throw new Error("Восстановление из копии недоступно.");
-      if (kind === "protected") ensureRestorable(paths.database, nativeBinding, key);
+      if (kind === "protected") currentPauses = readCurrentPauses(paths.database, nativeBinding, key);
       durableCopy(paths.recovery, candidate);
     } else if (kind === "legacy") {
       legacyExport(paths.database, candidate, nativeBinding, key);
@@ -143,6 +150,14 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
     const store = bindBackups(db);
     try {
       store.importSettings(settings);
+      if (currentPauses) {
+        const insert = db.prepare(`INSERT INTO network_pauses (scope, code, retry_at, resume_after)
+          VALUES (@scope, @code, @retry_at, @resume_after)`);
+        db.transaction(() => {
+          db.exec("DELETE FROM network_pauses");
+          for (const row of currentPauses) insert.run(row);
+        }).immediate();
+      }
       validate(db);
     } finally {
       store.close();

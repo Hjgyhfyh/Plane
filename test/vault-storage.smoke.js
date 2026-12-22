@@ -36,7 +36,7 @@ const settings = {
   PLANE_TELEGRAM_PROXY: "socks5://fixture:" + secondCanary + "@192.0.2.1:8080",
 };
 
-test("migrates v0 and restores the verified encrypted snapshot with real SQLCipher", allow, async (t) => {
+test("migrates v0 and restores the encrypted snapshot while preserving current Telegram pauses", allow, async (t) => {
   const directory = await temporaryDirectory(t);
   const paths = fixtureLegacy(directory);
   const key = randomBytes(32);
@@ -51,6 +51,9 @@ test("migrates v0 and restores the verified encrypted snapshot with real SQLCiph
     assert.equal(store.setting("telegram-proxy"), settings.PLANE_TELEGRAM_PROXY);
     assert.throws(() => openProtectedBackups(options), { code: "SQLITE_BUSY" });
     store.save({ id: "102", name: "After migration" }, "synthetic-second-session");
+    store.setUnknownPause(60_000);
+    store.setPause("global", "FLOOD_WAIT", 90_000);
+    store.setPause("key:synthetic", "AUTH_KEY_DUPLICATED", null);
   } finally {
     store.close();
   }
@@ -87,6 +90,11 @@ test("migrates v0 and restores the verified encrypted snapshot with real SQLCiph
   try {
     assert.deepEqual(restored.list().map(({ id }) => id), ["101"]);
     assert.equal(restored.session("101"), synthetic);
+    assert.deepEqual(restored.pause("global", 50_000), { scope: "global", code: "FLOOD_WAIT", retryAt: 90_000 });
+    assert.deepEqual(restored.pause("global", 90_000), {
+      scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: 60_000,
+    });
+    assert.equal(restored.pause("key:synthetic", 90_000).code, "AUTH_KEY_DUPLICATED");
   } finally {
     restored.close();
   }
