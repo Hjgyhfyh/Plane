@@ -245,6 +245,31 @@ export function telegramRoutes({
     res.json({ date });
   });
 
+  api.get("/folders", (_, res) => res.json(backups.listFolders()));
+  api.post("/folders", json({ limit: "4kb" }), (req, res) => {
+    res.json(backups.createFolder(req.body?.name));
+  });
+  api.patch("/folders/:id", json({ limit: "4kb" }), (req, res) => {
+    res.json(backups.renameFolder(req.params.id, req.body?.name));
+  });
+  api.delete("/folders/:id", (req, res) => {
+    backups.deleteFolder(req.params.id);
+    res.sendStatus(204);
+  });
+  api.post("/accounts/:id/notes", json({ limit: "24kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (typeof req.body?.notes !== "string") throw new RequestError(400, "Заметка должна быть текстом.");
+    res.json(backups.setNotes(req.params.id, req.body.notes));
+  });
+  api.post("/accounts/:id/folder", json({ limit: "4kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const { folderId } = req.body ?? {};
+    if (folderId !== null && typeof folderId !== "string") {
+      throw new RequestError(400, "Укажите папку или снимите привязку.");
+    }
+    res.json(backups.moveAccount(req.params.id, folderId));
+  });
+
   api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {
     if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
     res.status(202).json(batch.start(req.body ?? {}));

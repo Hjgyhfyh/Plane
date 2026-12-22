@@ -54,6 +54,9 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
     store.setUnknownPause(60_000);
     store.setPause("global", "FLOOD_WAIT", 90_000);
     store.setPause("key:synthetic", "AUTH_KEY_DUPLICATED", null);
+    const folder = store.createFolder("Synthetic local group");
+    store.setNotes("101", "Synthetic private memo");
+    store.moveAccount("101", folder.id);
   } finally {
     store.close();
   }
@@ -61,6 +64,8 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
     const raw = await readFile(path);
     assert.equal(raw.includes(synthetic), false);
     assert.equal(raw.includes(secondCanary), false);
+    assert.equal(raw.includes(Buffer.from("Synthetic private memo")), false);
+    assert.equal(raw.includes(Buffer.from("Synthetic local group")), false);
     assert.equal(databaseKind(path), "protected");
     const plain = new Database(path, { readonly: true });
     try {
@@ -86,6 +91,24 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
   assert.deepEqual(await readFile(paths.database), original);
   assert.throws(() => openBackups(directory), /защищено/);
 
+  const reopenedLocal = openProtectedBackups(options);
+  try {
+    const folderId = reopenedLocal.listFolders()[0]?.id;
+    assert.ok(folderId);
+    assert.equal(reopenedLocal.profile("101").notes, "Synthetic private memo");
+    assert.equal(reopenedLocal.profile("101").folderId, folderId);
+    const version = reopenedLocal.sessionEntry("101").version;
+    const refreshed = reopenedLocal.updateProfile("101", version, {
+      name: "Refreshed", notes: "must not overwrite", folderId: null,
+    }, undefined, {});
+    assert.equal(refreshed.name, "Refreshed");
+    assert.equal(refreshed.notes, "Synthetic private memo");
+    assert.equal(refreshed.folderId, folderId);
+  } finally {
+    reopenedLocal.close();
+  }
+  const beforeRestore = await readFile(paths.database);
+
   const restored = openProtectedBackups({ ...options, recover: true });
   try {
     assert.deepEqual(restored.list().map(({ id }) => id), ["101"]);
@@ -100,7 +123,7 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
   }
   const preserved = (await readdir(directory)).find((name) => name.startsWith("accounts-before-restore-"));
   assert.ok(preserved);
-  assert.deepEqual(await readFile(join(directory, preserved)), original);
+  assert.deepEqual(await readFile(join(directory, preserved)), beforeRestore);
 });
 
 test("keeps the original intact across disk exhaustion and resumes after the switch was interrupted", allow, async (t) => {
