@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
 import { planeDataDirectory } from "../plane-paths.js";
+import { readTheme, validTheme, windowBackgroundColor, writeTheme } from "../theme-settings.js";
 import { vaultPaths } from "../vault-paths.js";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
@@ -13,6 +14,7 @@ const data = planeDataDirectory(true);
 const paths = vaultPaths(data);
 const desktopData = join(data, "desktop");
 mkdirSync(desktopData, { recursive: true, mode: 0o700 });
+let currentTheme = readTheme(data);
 app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
 app.setName("Plane");
@@ -191,7 +193,7 @@ async function openWindow() {
     icon,
     frame: false,
     roundedCorners: true,
-    backgroundColor: "#11121e",
+    backgroundColor: windowBackgroundColor(currentTheme),
     show: false,
     webPreferences: {
       session: browserSession,
@@ -247,6 +249,21 @@ if (!app.requestSingleInstanceLock()) {
     if (trustedFrame(event, isAppPage)) void lockVault().catch(() => {});
   });
   ipcMain.handle("plane:release-status", (event) => trustedFrame(event, isAppPage) ? releaseChecker.status() : null);
+  ipcMain.on("plane:theme-get", (event) => {
+    event.returnValue = trustedFrame(event, (url) => url === lockedPage || isAppPage(url))
+      ? currentTheme : "mono";
+  });
+  ipcMain.handle("plane:theme-set", (event, theme) => {
+    if (!trustedFrame(event, isAppPage) || !validTheme(theme)) return { ok: false, theme: currentTheme };
+    try {
+      writeTheme(data, theme);
+    } catch {
+      return { ok: false, theme: currentTheme };
+    }
+    currentTheme = theme;
+    if (window && !window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor(theme));
+    return { ok: true, theme };
+  });
   ipcMain.handle("plane:check-releases", (event) => trustedFrame(event, isAppPage) ? releaseChecker.check() : null);
   ipcMain.handle("plane:open-releases", async (event) => {
     if (!trustedFrame(event, isAppPage)) return false;

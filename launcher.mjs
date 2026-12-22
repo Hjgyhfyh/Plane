@@ -66,7 +66,18 @@ async function readBundledSources() {
   if (!["server.js", "index.html", "package.json", "package-lock.json"].every((name) => names.includes(name))) {
     throw new Error("Для локального запуска распакуйте весь ZIP-архив Plane и запустите Start Plane.cmd из этой папки.");
   }
-  const files = await Promise.all(names.map(async (name) => [name, await readFile(join(source, name))]));
+  let publicNames = [];
+  try {
+    publicNames = (await readdir(join(source, "public"), { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /^[\w-]+\.(?:js|css|html)$/.test(entry.name))
+      .map((entry) => entry.name).sort();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const files = await Promise.all([
+    ...names.map(async (name) => [name, await readFile(join(source, name))]),
+    ...publicNames.map(async (name) => [`public/${name}`, await readFile(join(source, "public", name))]),
+  ]);
   const hash = createHash("sha256");
   for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);
   return { version: "local-" + hash.digest("hex"), files };
@@ -98,7 +109,11 @@ async function prepareVersion({ version, files }) {
   console.log("Plane · сборка из скачанной папки");
   const stage = await mkdtemp(join(versions, "staging-"));
   try {
-    await Promise.all(files.map(([name, bytes]) => writeFile(join(stage, name), bytes)));
+    await Promise.all(files.map(async ([name, bytes]) => {
+      const path = join(stage, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, bytes);
+    }));
     await run(process.execPath, [npm, "ci", "--include=dev", "--no-audit", "--no-fund"], stage);
     await run(process.execPath, [npm, "run", "build"], stage);
     await writeFile(join(stage, ".node-abi"), abi);

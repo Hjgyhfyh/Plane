@@ -4,6 +4,7 @@ import express from "express";
 import { openBackups } from "./backups.js";
 import { planeDataDirectory } from "./plane-paths.js";
 import { telegramRoutes } from "./telegram.js";
+import { readTheme, validTheme, writeTheme } from "./theme-settings.js";
 
 export async function readSettings(file) {
   if (!file) return {};
@@ -76,7 +77,27 @@ export async function startPlane({
       return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
     }
     next();
-  }, telegram);
+  });
+
+  const preferences = express.Router();
+  preferences.get("/theme", (_req, res) => res.json({ theme: readTheme(directory) }));
+  preferences.post("/theme", express.json({ limit: "1kb" }), (req, res) => {
+    const theme = req.body?.theme;
+    if (!validTheme(theme)) return res.status(400).json({ error: "Тема оформления не поддерживается." });
+    try {
+      writeTheme(directory, theme);
+    } catch {
+      return res.status(500).json({ error: "Не удалось сохранить тему оформления." });
+    }
+    res.sendStatus(204);
+  });
+  preferences.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error?.type === "entity.too.large" ? 413 : 400;
+    res.status(status).json({ error: "Проверьте данные для запроса." });
+  });
+  app.use("/api/preferences", preferences);
+  app.use("/api", telegram);
 
   try {
     if (assets) {

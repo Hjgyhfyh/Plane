@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import "./theme.css";
 import { Accounts } from "./Accounts.jsx";
 import "./desktop.css";
 if (window.planeDesktop) {

@@ -1,14 +1,41 @@
-:root {
+:root,
+:root[data-theme="mono"] {
   color-scheme: dark;
+  --bg-canvas: #121212;
+  --bg-surface: #1e1e1e;
+  --bg-surface-strong: #262626;
+  --border: #ffffff26;
+  --text-primary: #f2f2f2;
+  --text-secondary: #c2c2c2;
+  --text-muted: #919191;
+  --accent: #e8e8e8;
+  --accent-contrast: #161616;
+  --focus-ring: #ffffff;
+  --danger: #ff9da7;
   font: 15px "Segoe UI", sans-serif;
-  color: #f0eef7;
-  background: #11121e;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+}
+:root[data-theme="violet"] {
+  --bg-canvas: #11121e;
+  --bg-surface: #242236;
+  --bg-surface-strong: #32304a;
+  --border: #49445c;
+  --text-primary: #f0eef7;
+  --text-secondary: #c4bfd7;
+  --text-muted: #a9a7bc;
+  --accent: #66569c;
+  --accent-contrast: #ffffff;
+  --focus-ring: #c9c1ff;
+  --danger: #ffb1bf;
 }
 body {
   margin: 0;
   min-height: 100vh;
   display: grid;
   grid-template-rows: auto 1fr;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
 }
 header {
   display: flex;
@@ -38,21 +65,26 @@ form {
 }
 p {
   margin: 0 0 8px;
-  color: #c4bfd7;
+  color: var(--text-secondary);
 }
 #error {
-  color: #ffb1bf;
+  color: var(--danger);
 }
 input, button {
-  border: 1px solid #49445c;
+  border: 1px solid var(--border);
   border-radius: 9px;
   padding: 8px 10px;
   color: inherit;
   font: inherit;
-  background: #242236;
+  background: var(--bg-surface);
 }
 button {
   cursor: pointer;
+}
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 button:disabled {
   opacity: .55;
@@ -65,5 +97,7 @@ button:disabled {
   margin-top: 6px;
 }
 button#submit {
-  background: #66569c;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: transparent;
 }
