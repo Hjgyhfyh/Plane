@@ -122,7 +122,11 @@ function helloFailure(error, action = "unlock") {
   return new Error(messages[code] || fallback);
 }
 
-async function saveKey(path, value, safeStorage, replace, mode = "password") {
+function helloOnlyFreshError() {
+  return new Error("Хранилище без мастер-пароля доступно только для нового хранилища. Старые базы, перенос и восстановление открываются по мастер-паролю.");
+}
+
+async function saveKey(path, value, safeStorage, { replace = false, mode = "password", beforePublish } = {}) {
   const encrypted = await safeStorage.encryptStringAsync(value);
   const temp = path + "." + randomUUID() + ".tmp";
   const stored = mode === "windows-hello"
@@ -132,10 +136,15 @@ async function saveKey(path, value, safeStorage, replace, mode = "password") {
     writeFileSync(temp, JSON.stringify(stored), {
       flag: "wx", mode: 0o600, flush: true,
     });
+    if (beforePublish) beforePublish();
     if (replace) renameSync(temp, path);
     else linkSync(temp, path);
   } finally {
-    rmSync(temp, { force: true });
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // A locked temporary name after successful publication must not undo the published key.
+    }
   }
 }
 
@@ -177,9 +186,7 @@ export async function createHelloVaultKey({ directory, safeStorage, helloProvide
   if (!allowCreate) {
     throw new Error("Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
   }
-  if (!canCreateHelloVault(directory)) {
-    throw new Error("Хранилище без мастер-пароля доступно только для нового хранилища. Старые базы, перенос и восстановление открываются по мастер-паролю.");
-  }
+  if (!canCreateHelloVault(directory)) throw helloOnlyFreshError();
   if (!await safeStorage.isAsyncEncryptionAvailable()) {
     throw new Error("Защита ключей Windows сейчас недоступна.");
   }
@@ -199,6 +206,9 @@ export async function createHelloVaultKey({ directory, safeStorage, helloProvide
     } catch (error) {
       throw helloFailure(error, "create");
     }
+    // protectSecret can wait for Windows Hello confirmation. Recheck right after it returns so a legacy database,
+    // migration snapshot, marker or .env that appeared meanwhile never gets wrapped with the new Hello key.
+    if (!canCreateHelloVault(directory)) throw helloOnlyFreshError();
     if (!created || typeof created !== "object" || typeof created.keyName !== "string" ||
         !helloKeyName.test(created.keyName) || !canonicalBase64(created.wrapped, helloCipherBytes)) {
       throw new Error("Не удалось создать защищённый ключ Windows Hello.");
@@ -207,7 +217,13 @@ export async function createHelloVaultKey({ directory, safeStorage, helloProvide
       version: 1, mode: "windows-hello", algorithm: "RSA-OAEP-SHA256",
       keyName: created.keyName, encryptedSecret: created.wrapped,
     });
-    await saveKey(paths.key, inner, safeStorage, false, "windows-hello");
+    await saveKey(paths.key, inner, safeStorage, {
+      replace: false,
+      mode: "windows-hello",
+      beforePublish() {
+        if (!canCreateHelloVault(directory)) throw helloOnlyFreshError();
+      },
+    });
     return secret;
   } catch (error) {
     if (created && typeof created.keyName === "string" && helloKeyName.test(created.keyName)) {
@@ -295,7 +311,7 @@ export async function unlockVaultKeyHello({ directory, safeStorage, helloProvide
   }
   if (decoded.shouldReEncrypt) {
     try {
-      await saveKey(paths.key, decoded.result, safeStorage, true, "windows-hello");
+      await saveKey(paths.key, decoded.result, safeStorage, { replace: true, mode: "windows-hello" });
     } catch (error) {
       secret.fill(0);
       throw error;
@@ -340,7 +356,7 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
     const secret = await unwrapKey(decoded.result, password);
     if (decoded.shouldReEncrypt) {
       try {
-        await saveKey(paths.key, decoded.result, safeStorage, true);
+        await saveKey(paths.key, decoded.result, safeStorage, { replace: true });
       } catch (error) {
         secret.fill(0);
         throw error;
@@ -354,7 +370,7 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
   if ([...password].length < 12) throw new Error("Новый мастер-пароль должен содержать не менее 12 символов.");
   const secret = randomBytes(32);
   try {
-    await saveKey(paths.key, await wrapKey(secret, password), safeStorage, false);
+    await saveKey(paths.key, await wrapKey(secret, password), safeStorage, { replace: false });
     return secret;
   } catch (error) {
     secret.fill(0);

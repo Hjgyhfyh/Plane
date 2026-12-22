@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import Database from "better-sqlite3";
 import {
@@ -149,7 +151,7 @@ function inspectableWindowsProfile() {
   };
 }
 
-function fakeHelloProvider({ available = true, code, confirmed = true } = {}) {
+function fakeHelloProvider({ available = true, code, confirmed = true, onProtect } = {}) {
   const keys = new Map();
   const calls = { availability: 0, protect: 0, recover: 0, delete: 0, prompts: 0 };
   const provider = {
@@ -166,6 +168,7 @@ function fakeHelloProvider({ available = true, code, confirmed = true } = {}) {
       const keyName = "Plane Vault " + randomUUID();
       const wrapped = randomBytes(256).toString("base64");
       keys.set(keyName, { secret: Buffer.from(secret), wrapped });
+      if (onProtect) await onProtect();
       return { keyName, wrapped };
     },
     async recoverSecret({ keyName, wrapped } = {}) {
@@ -336,6 +339,120 @@ test("keeps old databases, legacy settings, migration and recovery on the passwo
     assert.equal(vaultKeyMode(envDirectory), "password");
   } finally {
     key.fill(0);
+  }
+});
+
+test("rejects Hello creation when legacy state appears while protectSecret is running", async (t) => {
+  const safeStorage = inspectableWindowsProfile();
+  const cases = [
+    {
+      name: "legacy database",
+      create: async (directory) => { await writeFile(vaultPaths(directory).database, "SQLite format 3\0synthetic legacy header"); },
+      password: async (directory) => {
+        const key = await unlockVaultKey({ directory, password, safeStorage });
+        key.fill(0);
+        assert.equal(vaultKeyMode(directory), "password");
+      },
+    },
+    {
+      name: ".env settings",
+      create: async (directory) => { await writeFile(directory + "/.env", "TELEGRAM_API_ID=1\n"); },
+      password: async (directory) => {
+        const key = await unlockVaultKey({ directory, password, safeStorage });
+        key.fill(0);
+        assert.equal(vaultKeyMode(directory), "password");
+      },
+    },
+    {
+      name: "vault marker",
+      create: async (directory) => { await writeFile(vaultPaths(directory).marker, "1\n"); },
+      password: async (directory) => {
+        await assert.rejects(() => unlockVaultKey({ directory, password, safeStorage }), /Ключ существующего хранилища/);
+        await assert.rejects(() => readFile(vaultPaths(directory).key), { code: "ENOENT" });
+      },
+    },
+  ];
+  for (const testCase of cases) {
+    const directory = await temporaryDirectory(t);
+    const helloProvider = fakeHelloProvider({ onProtect: () => testCase.create(directory) });
+    await assert.rejects(
+      () => createHelloVaultKey({ directory, safeStorage, helloProvider }),
+      /только для нового хранилища/,
+      testCase.name,
+    );
+    assert.equal(helloProvider.calls.availability, 1, testCase.name);
+    assert.equal(helloProvider.calls.protect, 1, testCase.name);
+    assert.equal(helloProvider.calls.delete, 1, testCase.name);
+    assert.equal(helloProvider.keys.size, 0, testCase.name);
+    await assert.rejects(() => readFile(vaultPaths(directory).key), { code: "ENOENT" });
+    assert.equal(canCreateHelloVault(directory), false, testCase.name);
+    const leftovers = (await readdir(directory)).filter((name) => name.startsWith("vault-key.json."));
+    assert.deepEqual(leftovers, [], testCase.name);
+    await testCase.password(directory);
+  }
+});
+
+test("rejects Hello creation when legacy state appears before key publication", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const base = inspectableWindowsProfile();
+  let createdDuringSave = false;
+  const safeStorage = {
+    ...base,
+    async encryptStringAsync(value) {
+      if (!createdDuringSave) {
+        createdDuringSave = true;
+        await writeFile(vaultPaths(directory).database, "SQLite format 3\0synthetic legacy header");
+      }
+      return base.encryptStringAsync(value);
+    },
+  };
+  const helloProvider = fakeHelloProvider();
+  await assert.rejects(
+    () => createHelloVaultKey({ directory, safeStorage, helloProvider }),
+    /только для нового хранилища/,
+  );
+  assert.equal(createdDuringSave, true);
+  assert.equal(helloProvider.calls.protect, 1);
+  assert.equal(helloProvider.calls.delete, 1);
+  assert.equal(helloProvider.keys.size, 0);
+  await assert.rejects(() => readFile(vaultPaths(directory).key), { code: "ENOENT" });
+  const leftovers = (await readdir(directory)).filter((name) => name.startsWith("vault-key.json."));
+  assert.deepEqual(leftovers, []);
+});
+
+test("keeps a published Hello key consistent when temporary-file cleanup fails after linking", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const safeStorage = inspectableWindowsProfile();
+  const helloProvider = fakeHelloProvider();
+  const originalRmSync = fs.rmSync;
+  let cleanupFailures = 0;
+  fs.rmSync = function patchedRmSync(path, options) {
+    if (typeof path === "string" && /vault-key\.json\..*\.tmp$/.test(path)) {
+      cleanupFailures++;
+      throw Object.assign(new Error("synthetic locked temporary file"), { code: "EBUSY" });
+    }
+    return originalRmSync.call(fs, path, options);
+  };
+  syncBuiltinESMExports();
+  let key;
+  try {
+    key = await createHelloVaultKey({ directory, safeStorage, helloProvider });
+  } finally {
+    fs.rmSync = originalRmSync;
+    syncBuiltinESMExports();
+  }
+  try {
+    assert.ok(key);
+    assert.equal(key.length, 32);
+    assert.ok(cleanupFailures >= 1);
+    assert.equal(helloProvider.calls.delete, 0);
+    assert.equal(helloProvider.keys.size, 1);
+    assert.equal(vaultKeyMode(directory), "windows-hello");
+    const reopened = await unlockVaultKeyHello({ directory, safeStorage, helloProvider });
+    assert.deepEqual(reopened, key);
+    reopened.fill(0);
+  } finally {
+    key?.fill(0);
   }
 });
 
