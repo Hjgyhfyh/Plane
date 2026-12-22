@@ -53,7 +53,7 @@ try {
     copyFile(join(runtime, "LICENSE"), join(stage, "runtime", "LICENSE")),
   ]);
   const files = [
-    "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js",
+    "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js", "migrations.js",
     "backup-import.js", "import-formats.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
     "desktop/main.mjs", "desktop/preload.cjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
