@@ -1,0 +1,72 @@
+export function inactiveSnapshot(list) {
+  return list.filter((row) => row.sessionHealth?.state === "inactive")
+    .map(({ id, name, sessionVersion }) => ({ id, name: name || id, version: sessionVersion }));
+}
+
+export function selectionSnapshot(list, marked, visibleIds) {
+  return list.filter((row) => marked.has(row.id))
+    .map(({ id, name, sessionVersion }) => ({
+      id, name: name || id, version: sessionVersion,
+      hidden: !visibleIds.has(id),
+    }));
+}
+
+export function sameConfirmation(confirmed, current) {
+  if (!Array.isArray(confirmed) || !Array.isArray(current) || confirmed.length !== current.length) return false;
+  const versions = new Map(confirmed.map(({ id, version }) => [id, version]));
+  return current.every(({ id, version }) => versions.has(id) && versions.get(id) === version);
+}
+
+export function removeFromCatalogue({ rows, selected, marked }, removed) {
+  const ids = new Set(removed);
+  return {
+    rows: rows.filter((row) => !ids.has(row.id)),
+    selected: ids.has(selected) ? null : selected,
+    marked: new Set([...marked].filter((id) => !ids.has(id))),
+  };
+}
+
+export function mergeProfiles(rows, profiles) {
+  const updated = new Map(profiles.map((profile) => [profile.id, profile]));
+  return rows.map((row) => updated.has(row.id) ? { ...row, ...updated.get(row.id) } : row);
+}
+
+export async function runLocalBatch(targets, apply, { signal, onProgress } = {}) {
+  const results = [];
+  let cancelled = false;
+  for (let index = 0; index < targets.length; index++) {
+    const target = targets[index];
+    if (signal?.aborted) {
+      cancelled = true;
+      for (const rest of targets.slice(index)) {
+        results.push({ id: rest.id, name: rest.name, state: "cancelled" });
+      }
+      break;
+    }
+    try {
+      const value = await apply(target);
+      results.push({ id: target.id, name: target.name, state: "done", value });
+    } catch (error) {
+      results.push({
+        id: target.id, name: target.name,
+        state: error?.status === 409 ? "skipped" : "failed",
+        error: error?.message || "",
+      });
+    }
+    onProgress?.(results.length, targets.length, results.at(-1));
+  }
+  return {
+    results, cancelled,
+    done: results.filter(({ state }) => state === "done"),
+    skipped: results.filter(({ state }) => state === "skipped"),
+    failed: results.filter(({ state }) => state === "failed"),
+  };
+}
+
+export function localBatchSummary({ results, done, skipped, failed, cancelled }) {
+  const parts = [`Готово: ${done.length} из ${results.length}.`];
+  if (skipped.length) parts.push(`Пропущено (аккаунт изменён): ${skipped.length}.`);
+  if (failed.length) parts.push(`Ошибок: ${failed.length}.`);
+  if (cancelled) parts.push("Остальные не отправлялись.");
+  return parts.join(" ");
+}
