@@ -60,6 +60,7 @@ try {
     "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
     "desktop/locked.html", "desktop/locked.css", "desktop/locked.js",
     "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
+    "desktop/windows-hello.mjs", "desktop/windows-hello.ps1",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];
   await Promise.all(files.map((file) => copyFile(join(project, file), join(stage, file))));
