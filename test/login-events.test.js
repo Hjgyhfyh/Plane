@@ -39,6 +39,7 @@ test("handles settings and new sign-in notifications without interpreting other 
   }
   for (const text of [
     "Login code: 12345 / 67890", "Login code: 12345. Another number 98765.", "Login code: 12345.6789",
+    "Login code: 12345. Another code: -98765.",
     "Login code: 12345678", "Код входа: 1234", "Código de inicio de sesión: 12345 67890",
     "登录验证码：2026-03-21", "An account number is 12345.", "Your login code was changed. 12345",
     "Use the login code: 12345", "Votre code de connexion : 12345",

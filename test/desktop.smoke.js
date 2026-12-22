@@ -266,6 +266,21 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
     assert.equal(await optIn.isChecked(), true);
     await optIn.click();
     await page.getByText("The history is empty.").waitFor({ state: "hidden" });
+    const historyPath = "**/api/login-history";
+    let writeFailed = false;
+    await page.route(historyPath, (route) => {
+      if (route.request().method() === "GET") return route.fallback();
+      writeFailed = true;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const refreshedHistory = page.waitForResponse((response) => writeFailed &&
+      response.url().endsWith("/api/login-history") && response.request().method() === "GET");
+    await optIn.click();
+    await (await refreshedHistory).finished();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.getByText("Could not open or change the local history.").isVisible(), true);
+    assert.equal(await optIn.isChecked(), false);
+    await page.unroute(historyPath);
     await page.getByText("Local sign-in history", { exact: true }).click();
 
     await page.getByRole("button", { name: "Start checking" }).click();

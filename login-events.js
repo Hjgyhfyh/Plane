@@ -15,7 +15,6 @@ const noticeHeadings = {
 };
 
 const codeToken = /^[\t\p{Zs}]*((?:[0-9]-*){5,7})(?=$|[\t\p{Zs}]*(?:[\r\n]|[.!。！](?=$|\s|\p{L})))/u;
-const anotherToken = /(?<![0-9-])(?:[0-9]-*){5,7}(?![0-9-])/u;
 const historyLimit = 100;
 
 export function messageId(value) {
@@ -41,7 +40,9 @@ export function recognizeLoginEvent(raw, now) {
     if (!heading) continue;
     const rest = text.slice(heading[0].length);
     const match = codeToken.exec(rest);
-    if (!match || anotherToken.test(rest.slice(match[0].length))) return null;
+    if (!match) return null;
+    const numbers = rest.slice(match[0].length).match(/[0-9][0-9-]*/g) ?? [];
+    if (numbers.some((number) => /^[0-9]{5,7}$/.test(number.replaceAll("-", "")))) return null;
     return { id: raw.id, type: "login_code", receivedAt, code: match[1].replace(/-/g, "") };
   }
   for (const [type, pattern] of Object.entries(noticeHeadings)) {

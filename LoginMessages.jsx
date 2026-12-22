@@ -37,20 +37,23 @@ function LoginHistory({ text, time, revision }) {
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   function apply({ enabled, events }) {
     setResult({ enabled, events: safeMetadata(events) });
-    setFailed(false);
   }
 
   useEffect(() => {
     if (!open || saving) return;
     const request = new AbortController();
     loginRequest("login-history", { signal: request.signal }).then((result) => {
-      if (!request.signal.aborted) apply(result);
+      if (!request.signal.aborted) {
+        apply(result);
+        setLoadFailed(false);
+      }
     }).catch(() => {
-      if (!request.signal.aborted) setFailed(true);
+      if (!request.signal.aborted) setLoadFailed(true);
     });
     return () => request.abort();
   }, [open, saving, revision]);
@@ -58,10 +61,11 @@ function LoginHistory({ text, time, revision }) {
   async function change(event) {
     const enabled = event.target.checked;
     setSaving(true);
+    setSaveFailed(false);
     try {
       apply(await loginRequest("login-history", { method: "POST", body: { enabled } }));
     } catch {
-      setFailed(true);
+      setSaveFailed(true);
     } finally {
       setSaving(false);
     }
@@ -75,7 +79,7 @@ function LoginHistory({ text, time, revision }) {
         {text.historyOptIn}
       </label>
       <p>{text.historyInfo}</p>
-      {failed && <p className="form-error" role="alert">{text.historyError}</p>}
+      {(loadFailed || saveFailed) && <p className="form-error" role="alert">{text.historyError}</p>}
       {result?.enabled && !result.events.length && <p>{text.historyEmpty}</p>}
       {result?.events.length > 0 && (
         <ul className="login-messages-list" aria-label={text.history}>
@@ -242,7 +246,7 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
           : <button type="button" disabled={Boolean(pause) || inactive} onClick={start}>{text.start}</button>}
       </div>
       {failure ? <p className="form-error" role="alert">{until ? text.pausedUntil(until) : text[failure.kind]}</p>
-        : <p role="status">{events?.length === 0 ? text.empty : !events && (running ? text.waiting : text.instructions)}</p>}
+        : !events?.length && <p role="status">{events ? text.empty : running ? text.waiting : text.instructions}</p>}
       {!desktop && <p>{text.desktopOnly}</p>}
       {desktop && protectedWindow === false && <p>{text.protectionError}</p>}
       {events?.length > 0 && (
