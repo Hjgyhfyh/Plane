@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
-    <title>Хранилище Plane</title>
+    <title data-i18n="documentTitle">Хранилище Plane</title>
     <script src="locked-theme.js"></script>
     <link rel="stylesheet" href="window-controls.css">
     <link rel="stylesheet" href="locked.css">
@@ -14,35 +14,51 @@
     <header>
       <strong>Plane</strong>
       <div class="window-controls" role="group" aria-label="Управление окном">
-        <button type="button" id="minimize" aria-label="Свернуть" title="Свернуть">
+        <button type="button" id="minimize" aria-label="Свернуть" title="Свернуть" data-i18n-aria="minimize"> data-i18n-aria="minimize">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path></svg>
         </button>
-        <button type="button" id="close" aria-label="Закрыть Plane" title="Закрыть Plane">
+        <button type="button" id="close" aria-label="Закрыть Plane" title="Закрыть Plane" data-i18n-aria="close"> data-i18n-aria="close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
         </button>
       </div>
     </header>
     <main>
-      <h1 id="title">Хранилище заблокировано</h1>
-      <form id="unlock">
-        <p id="setup" hidden>Рекомендуется мастер-пароль из 12 или более символов. Plane не сможет восстановить пароль.</p>
-        <label id="password-label" for="password">Мастер-пароль</label>
-        <input id="password" type="password" maxlength="1024" autocomplete="current-password" required autofocus>
-        <label id="confirm-label" for="confirm" hidden>Повторите мастер-пароль</label>
-        <input id="confirm" type="password" maxlength="1024" autocomplete="new-password" hidden>
-        <p id="legacy" hidden>В старом файле .env могут оставаться реквизиты Telegram и прокси.</p>
-        <div class="actions">
-          <button type="submit" id="submit" disabled>Разблокировать</button>
-          <button type="submit" id="recover" hidden>Восстановить копию миграции</button>
+      <section class="panel" aria-labelledby="title">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M21 3 4 10l6 2.5L12.5 19 21 3Z"></path>
+              <path d="m10 12.5 11-9.5"></path>
+            </svg>
+          </span>
+          <span class="brand-name">Plane</span>
         </div>
-        <section id="hello" class="hello" aria-labelledby="hello-title" hidden>
-          <h2 id="hello-title" hidden>Вход через Windows Hello</h2>
-          <p id="hello-text" hidden></p>
-          <button type="button" id="hello-submit" hidden>Разблокировать с Windows Hello</button>
-          <p id="hello-note" class="note" hidden></p>
-        </section>
-        <p id="error" role="alert"></p>
-      </form>
+        <h1 id="title" data-i18n="titleLocked">Хранилище заблокировано</h1>
+        <p id="intro" class="intro" data-i18n="lockedHint">Введите мастер-пароль, чтобы открыть локальное хранилище.</p>
+        <form id="unlock">
+          <p id="setup" class="notice" data-i18n="setupHint" hidden>Рекомендуется мастер-пароль из 12 или более символов. Plane не сможет восстановить пароль.</p>
+          <div class="field">
+            <label id="password-label" for="password" data-i18n="passwordLabel">Мастер-пароль</label>
+            <input id="password" type="password" maxlength="1024" autocomplete="current-password" required autofocus>
+          </div>
+          <div class="field" id="confirm-field" hidden>
+            <label id="confirm-label" for="confirm" data-i18n="confirmLabel" hidden>Повторите мастер-пароль</label>
+            <input id="confirm" type="password" maxlength="1024" autocomplete="new-password" hidden>
+          </div>
+          <p id="legacy" class="notice" data-i18n="legacyHint" hidden>В старом файле .env могут оставаться реквизиты Telegram и прокси.</p>
+          <p id="error" role="alert"></p>
+          <div class="actions">
+            <button type="submit" id="submit" class="primary" disabled data-i18n="unlock">Разблокировать</button>
+            <button type="submit" id="recover" class="secondary" hidden data-i18n="recover">Восстановить копию миграции</button>
+          </div>
+          <section id="hello" class="hello" aria-labelledby="hello-title" hidden>
+            <h2 id="hello-title" hidden>Вход через Windows Hello</h2>
+            <p id="hello-text" hidden></p>
+            <button type="button" id="hello-submit" class="secondary" hidden>Разблокировать с Windows Hello</button>
+            <p id="hello-note" class="note" hidden></p>
+          </section>
+        </form>
+      </section>
     </main>
   </body>
 </html>
