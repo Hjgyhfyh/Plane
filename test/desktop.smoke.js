@@ -479,3 +479,67 @@ test("the installed app keeps the tray opt-in, closes to a locked tray window an
     await app.close();
   }
 });
+
+test("the installed app keeps code copying off by default and copies only after opt-in", {
+  skip: process.platform !== "win32",
+  timeout: 55_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  try {
+    backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    backups.save({ id: "101", name: "Synthetic copy profile" }, writeStringSession(fixtureSession()));
+  } finally {
+    backups.close();
+  }
+  const app = await electron.launch({ executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000 });
+  try {
+    const page = await app.firstWindow();
+    const time = Date.now();
+    await page.clock.install({ time });
+    await page.route("**/api/accounts/*/login-messages", (route) => route.fulfill({
+      json: { events: [{ id: 17, type: "login_code", receivedAt: time - 42_000, canReveal: true }] },
+    }));
+    await page.route("**/api/accounts/*/login-messages/reveal", (route) => route.fulfill({ json: { code: "12345" } }));
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Synthetic copy profile" }).waitFor();
+    await page.getByRole("button", { name: "Коды входа", exact: true }).click();
+    await page.getByRole("button", { name: "Начать проверку" }).click();
+    const show = page.getByRole("button", { name: "Показать код", exact: true });
+    await show.waitFor();
+    await show.click();
+    await page.locator(".login-secret").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Копировать код", exact: true }).count(), 0);
+    const stub = await page.evaluate(() => {
+      const clipboard = navigator.clipboard;
+      const descriptor = {
+        configurable: true,
+        value: async (value) => { window.__copiedLoginCode = value; },
+      };
+      try {
+        Object.defineProperty(clipboard, "writeText", descriptor);
+        return "instance";
+      } catch {
+        try {
+          Object.defineProperty(Object.getPrototypeOf(clipboard), "writeText", descriptor);
+          return "prototype";
+        } catch {
+          return "failed";
+        }
+      }
+    });
+    assert.notEqual(stub, "failed");
+    const enabled = await page.evaluate(() => window.planeDesktop.setDesktopSetting("copyLoginCode", true));
+    assert.equal(enabled.error, undefined);
+    const copy = page.getByRole("button", { name: "Копировать код", exact: true });
+    await copy.waitFor();
+    await copy.click();
+    await page.getByRole("button", { name: "Код скопирован", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__copiedLoginCode), "12345");
+    await page.evaluate(() => window.planeDesktop.setDesktopSetting("copyLoginCode", false));
+    assert.equal(await page.getByRole("button", { name: "Копировать код", exact: true }).count(), 0);
+  } finally {
+    await app.close();
+  }
+});
