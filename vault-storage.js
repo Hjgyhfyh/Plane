@@ -292,7 +292,7 @@ export async function restoreProtectedBackups({
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const paths = vaultPaths(directory);
   if (databaseKind(paths.database) !== "protected" || !existsSync(paths.marker)) {
-    throw new Error("Восстановление копии доступно только для защищённого хранилища Plane.");
+    throw Object.assign(new Error("Восстановление копии доступно только для защищённого хранилища Plane."), { code: "RESTORE_UNAVAILABLE" });
   }
   let backupBytes;
   try {
@@ -300,7 +300,7 @@ export async function restoreProtectedBackups({
     if (!info.isFile()) throw new Error("not a file");
     backupBytes = info.size;
   } catch {
-    throw new Error("Не удалось открыть файл резервной копии.");
+    throw Object.assign(new Error("Не удалось открыть файл резервной копии."), { code: "BACKUP_OPEN_FAILED" });
   }
   const lock = new Database(join(directory, "vault-lock.sqlite"), { timeout: 1_000 });
   let staged;
@@ -317,7 +317,7 @@ export async function restoreProtectedBackups({
       if (currentPauses) replaceNetworkPauses(check, currentPauses);
       validate(check);
       if (check.pragma("user_version", { simple: true }) !== schemaVersion) {
-        throw new Error("Восстановленная база Plane имеет несовместимую версию схемы.");
+        throw Object.assign(new Error("Восстановленная база Plane имеет несовместимую версию схемы."), { code: "RESTORE_SCHEMA_INCOMPATIBLE" });
       }
       // Preparing every statement catches missing or incomplete tables before the current database is replaced.
       candidateStore = bindBackups(check);

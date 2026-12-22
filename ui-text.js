@@ -2,10 +2,13 @@
 // Existing modules language.js, login-event-text.js and release-text.js stay the
 // source for their own keys and are merged into the same i18next resources.
 
+import { desktopErrors } from "./desktop-text.js";
+
 /** @typedef {"ru" | "en" | "es" | "zh-CN"} PlaneLocale */
 
 /** @type {Record<string, Record<PlaneLocale, string>>} */
 const errorMessages = {
+  ...desktopErrors,
   LOCAL_ORIGIN_REQUIRED: {
     ru: "Откройте Plane на локальном адресе.",
     en: "Open Plane at the local address.",

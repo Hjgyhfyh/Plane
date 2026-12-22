@@ -6,6 +6,7 @@ import { planeDataDirectory } from "../plane-paths.js";
 import { readSettings, startPlane } from "../plane-server.js";
 import { createPermitGuard, executeExportBackup, executeExportSession } from "../backup-service.js";
 import { openProtectedBackups, restoreProtectedBackups } from "../vault-storage.js";
+import { uiText } from "../ui-text.js";
 import { vaultPaths } from "../vault-paths.js";
 
 /** @typedef {Awaited<ReturnType<typeof startPlane>>} PlaneServer */
@@ -14,6 +15,21 @@ const data = planeDataDirectory(true);
 /** @type {PlaneServer | undefined} */
 let server;
 
+/** @param {string} code @returns {string} */
+function ruError(code) {
+  return uiText.ru.errors[code] || code;
+}
+
+/** @param {string} code @param {string} [message] @param {Record<string, unknown>} [params] @returns {Error & { code: string, params: Record<string, unknown> }} */
+function codedError(code, message = ruError(code), params = {}) {
+  return Object.assign(new Error(message), { code, params });
+}
+
+/** @param {unknown} code @returns {boolean} */
+function knownErrorCode(code) {
+  return typeof code === "string" && Object.hasOwn(uiText.ru.errors, code);
+}
+
 process.once("disconnect", () => {
   if (server) void server.shutdown().finally(() => process.exit(0));
   else process.exit(0);
@@ -21,19 +37,8 @@ process.once("disconnect", () => {
 
 /** @param {{ code?: string, message?: string }} error @returns {{ error: string, code: string }} */
 function serviceError(error) {
-  /** @type {Record<string, string>} */
-  const errors = {
-    SQLITE_NOTADB: "Не удалось открыть зашифрованную базу. Проверьте ключ или восстановите копию миграции.",
-    SQLITE_CORRUPT: "База Plane повреждена. Восстановите копию миграции.",
-    SQLITE_BUSY: "Хранилище Plane занято. Закройте другой экземпляр приложения.",
-    SQLITE_FULL: "На диске недостаточно места для базы Plane.",
-    ENOSPC: "На диске недостаточно места для базы Plane.",
-    EBUSY: "Файл базы занят. Закройте другой экземпляр Plane.",
-    EPERM: "Plane не удалось заменить файл базы. Проверьте, закрыт ли другой экземпляр приложения.",
-  };
-  const code = error.code && Object.hasOwn(errors, error.code) ? error.code : "VAULT_SERVICE_START_FAILED";
-  const message = errors[error.code ?? ""] ||
-    (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message || "Plane");
+  const code = knownErrorCode(error.code) ? /** @type {string} */ (error.code) : "VAULT_SERVICE_START_FAILED";
+  const message = knownErrorCode(code) ? ruError(code) : (error.message || "Plane");
   return { error: message, code };
 }
 
@@ -45,7 +50,7 @@ process.once("message", async (message) => {
   try {
     if (typeof token !== "string" || !Array.isArray(keyBytes) || keyBytes.length !== 32 ||
         keyBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
-      throw Object.assign(new Error("Служба Plane не получила ключ хранилища."), { code: "VAULT_KEY_NOT_RECEIVED" });
+      throw codedError("VAULT_KEY_NOT_RECEIVED");
     }
     key = Buffer.from(keyBytes);
     keyBytes.fill(0);
@@ -59,7 +64,7 @@ process.once("message", async (message) => {
             /** @type {any} */ (restore).path.includes("\0") ||
             typeof /** @type {any} */ (restore).password !== "string" || !/** @type {any} */ (restore).password ||
             /** @type {any} */ (restore).password.length > 1024) {
-          throw new Error("Не удалось прочитать параметры восстановления резервной копии.");
+          throw codedError("VAULT_RESTORE_PARAMS_INVALID");
         }
         const { path, password } = /** @type {{ path: string, password: string }} */ (restore);
         await restoreProtectedBackups({
@@ -95,12 +100,12 @@ process.once("message", async (message) => {
           if (command.type === "export-session") {
             if (!["session", "tdata"].includes(command.format) ||
                 typeof command.accountId !== "string" || !/^\d{1,20}$/.test(command.accountId)) {
-              throw new Error("Проверьте аккаунт и формат экспорта.");
+              throw codedError("EXPORT_ACCOUNT_INVALID");
             }
             const expected = command.format === "tdata" ? "export-tdata" : "export-session";
             const permit = permits.consume(command.permit, expected);
             if (permit.accountId !== command.accountId || permit.format !== command.format) {
-              throw new Error("Разрешение выдано для другого аккаунта или формата.");
+              throw codedError("EXPORT_PERMIT_MISMATCH");
             }
             const result = await executeExportSession({
               backups: protectedStore, permit, accountId: command.accountId, format: command.format,
@@ -113,10 +118,16 @@ process.once("message", async (message) => {
             });
             reply({ ok: true, result });
           } else {
-            reply({ ok: false, error: "Неизвестная команда службы Plane." });
+            reply({ ok: false, code: "SERVICE_COMMAND_UNKNOWN", error: ruError("SERVICE_COMMAND_UNKNOWN") });
           }
         } catch (error) {
-          reply({ ok: false, error: /** @type {{ message?: string }} */ (error)?.message || "Не удалось выполнить операцию экспорта." });
+          const failure = /** @type {{ code?: string, message?: string, params?: Record<string, unknown> }} */ (error);
+          const code = knownErrorCode(failure?.code) ? /** @type {string} */ (failure.code) : "EXPORT_OPERATION_FAILED";
+          reply({
+            ok: false, code,
+            error: failure?.message || ruError(code),
+            params: failure?.params || {},
+          });
         }
       })();
     });

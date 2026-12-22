@@ -10,12 +10,15 @@ import { validLanguage } from "../language.js";
 import { planeDataDirectory } from "../plane-paths.js";
 import { readTheme, validTheme, windowBackgroundColor, writeTheme } from "../theme-settings.js";
 import { uiText } from "../ui-text.js";
+import { desktopTextFor, formatDesktopMessage } from "../desktop-text.js";
 import { vaultPaths } from "../vault-paths.js";
 import { normalizeBackupOptions } from "../backup-options.js";
 import { applyAutoStart, isAutoStartLaunch, loadAppSettings, saveAppSettings } from "./app-settings.mjs";
 import {
-  backupConfirmation, backupFileName, createExportPermit, ensureExtension, exportOptionsProblem, isSyncedPath,
-  passwordProblem, sessionExportName, sessionsConfirmation,
+  backupConfirmation, backupExportSaveDialog, backupFileName, createExportPermit, diagnosticsSaveDialog,
+  ensureExtension, exportOptionsProblem, isSyncedPath, passwordProblem, restoreConfirmation, restoreFailureDialog,
+  restoreOpenDialog, sessionExportConfirmation, sessionExportName, sessionExportSaveDialog, sessionsConfirmation,
+  syncedPathDialog,
 } from "./backup-dialogs.mjs";
 import { createLoginWatcher } from "./login-notify.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
@@ -77,7 +80,32 @@ const systemLocale = () => {
   if (language.startsWith("en")) return "en";
   return "ru";
 };
-function codedError(code, message = code) {
+/** @param {string} [code] @param {string} [locale] @param {Record<string, unknown>} [params] */
+function errorMessageText(code, locale = uiLocale, params = {}) {
+  const errors = texts(locale).errors || {};
+  const template = typeof code === "string" ? errors[code] : "";
+  return template ? formatDesktopMessage(template, params) : "";
+}
+/** @param {unknown} code @param {string} [locale] */
+function knownErrorCode(code, locale = uiLocale) {
+  return typeof code === "string" && Boolean(texts(locale).errors?.[code]);
+}
+/** @param {string} code @param {string} [locale] */
+function failureReply(code, locale = uiLocale) {
+  return { error: errorMessageText(code, locale) || code, code };
+}
+/** @param {string} code */
+function lockedFailure(code) {
+  return { error: code, message: errorMessageText(code) || code, code };
+}
+/** @param {unknown} error @param {string} fallbackCode */
+function failureFromError(error, fallbackCode) {
+  const source = error && typeof error === "object" ? /** @type {{ code?: unknown }} */ (error) : {};
+  const code = knownErrorCode(source.code) ? /** @type {string} */ (source.code) : fallbackCode;
+  return failureReply(code);
+}
+/** @param {string} code @param {string} [message] */
+function codedError(code, message = errorMessageText(code) || code) {
   return Object.assign(new Error(message), { code });
 }
 const releaseChecker = createReleaseChecker({
@@ -120,12 +148,12 @@ function rejectServiceRequests(error) {
  */
 function sendServiceCommand(command, timeoutMs = 120_000) {
   const child = service;
-  if (!child?.connected) return Promise.reject(new Error("Служба Plane не запущена."));
+  if (!child?.connected) return Promise.reject(codedError("VAULT_SERVICE_NOT_RUNNING"));
   const requestId = randomUUID();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       servicePending.delete(requestId);
-      reject(new Error("Служба Plane не ответила вовремя."));
+      reject(codedError("VAULT_SERVICE_TIMEOUT"));
     }, timeoutMs);
     servicePending.set(requestId, { resolve, reject, timer });
     child.send({ ...command, requestId }, (error) => {
@@ -244,7 +272,11 @@ function startService(desktopToken, key, { recover = false, restore } = {}) {
           clearTimeout(request.timer);
           servicePending.delete(typed.requestId);
           if (typed.ok) request.resolve(typed.result);
-          else request.reject(codedError(typed.code || "VAULT_SERVICE_COMMAND_FAILED", typed.error || "Не удалось выполнить операцию."));
+          else {
+            const failureCode = typed.code || "VAULT_SERVICE_COMMAND_FAILED";
+            request.reject(codedError(failureCode,
+              errorMessageText(failureCode) || typed.error || errorMessageText("VAULT_SERVICE_COMMAND_FAILED")));
+          }
         }
         return;
       }
@@ -259,7 +291,10 @@ function startService(desktopToken, key, { recover = false, restore } = {}) {
           if (error) finish(error);
         });
       } else if (Number.isInteger(typed?.port) && /** @type {number} */ (typed.port) > 0) finish(null, typed.port);
-      else finish(codedError(typed?.code || "VAULT_SERVICE_START_FAILED", typed?.error));
+      else {
+        const failureCode = typed?.code || "VAULT_SERVICE_START_FAILED";
+        finish(codedError(failureCode, errorMessageText(failureCode) || typed?.error));
+      }
     });
   });
 }
@@ -268,7 +303,7 @@ function stopService() {
   const child = service;
   if (!child) return stopping;
   service = null;
-  rejectServiceRequests(new Error("Служба Plane остановлена."));
+  rejectServiceRequests(codedError("VAULT_SERVICE_STOPPED"));
   stopping = /** @type {Promise<void>} */ (new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve(undefined);
@@ -317,7 +352,7 @@ async function lockVault(navigate = true) {
 /** @param {any} event @param {string} password @param {boolean} [recover] */
 async function unlock(event, password, recover = false) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
-    return { error: "VAULT_UNLOCK_BUSY" };
+    return lockedFailure("VAULT_UNLOCK_BUSY");
   }
   const started = Date.now();
   const unlockDuration = () => Math.min(86_400_000, Math.max(0, Date.now() - started));
@@ -371,9 +406,9 @@ async function unlock(event, password, recover = false) {
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
     const failure = /** @type {{ code?: string, message?: string }} */ (error);
-    const code = failure.code && texts().errors[failure.code] ? failure.code : "VAULT_OPEN_FAILED";
+    const code = knownErrorCode(failure.code) ? /** @type {string} */ (failure.code) : "VAULT_OPEN_FAILED";
     diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "ERROR", count: 1, durationMs: unlockDuration() });
-    return { error: code, message: failure.message };
+    return lockedFailure(code);
   } finally {
     key?.fill(0);
     unlocking = false;
@@ -382,35 +417,22 @@ async function unlock(event, password, recover = false) {
 
 async function confirmSyncedPath(filePath) {
   if (!isSyncedPath(filePath)) return true;
-  const answer = await dialog.showMessageBox(window, {
-    type: "warning", title: "Синхронизируемая папка",
-    message: "Выбранная папка синхронизируется с облаком",
-    detail: "Файл может попасть на другие устройства и в облачные резервные копии. Храните действующие сессии и копии отдельно.",
-    buttons: ["Выбрать другую папку", "Продолжить"], cancelId: 0, defaultId: 0,
-  });
+  const answer = await dialog.showMessageBox(window, syncedPathDialog(uiLocale));
   return answer.response === 1;
 }
 
 async function exportSession(id, format) {
-  if (typeof id !== "string" || !/^\d{1,20}$/.test(id) || !["session", "tdata"].includes(format) || !service?.connected) {
-    return { error: "Экспорт сессии доступен только в приложении Plane для Windows." };
+  if (typeof id !== "string" || !/^\d{1,20}$/.test(id) || !["session", "tdata"].includes(format)) {
+    return failureReply("EXPORT_ACCOUNT_INVALID");
   }
-  const confirmation = await dialog.showMessageBox(window, {
-    type: "warning", title: "Экспорт сессии Telegram",
-    message: format === "tdata"
-      ? "Экспортировать действующую авторизацию в папку tdata для Telegram Desktop?"
-      : "Экспортировать действующую авторизацию в файл .session для Telethon или Pyrogram?",
-    detail: "Файл даёт полный доступ к выбранному аккаунту Telegram. Это независимая копия для другого клиента: храните её отдельно и не подключайтесь к одной сессии из двух клиентов одновременно.",
-    buttons: ["Отмена", "Экспортировать"], cancelId: 0, defaultId: 0,
-  });
+  if (!service?.connected) return failureReply("VAULT_SERVICE_NOT_RUNNING");
+  const confirmation = await dialog.showMessageBox(window, sessionExportConfirmation(format, uiLocale));
   if (confirmation.response !== 1) return { canceled: true };
   const extension = format === "session" ? ".session" : ".zip";
+  const saveDialog = sessionExportSaveDialog(format, uiLocale);
   const saved = await dialog.showSaveDialog(window, {
-    title: "Экспорт сессии Telegram",
-    defaultPath: join(app.getPath("documents"), sessionExportName(format)),
-    filters: format === "session"
-      ? [{ name: "Сессия Telethon или Pyrogram", extensions: ["session"] }]
-      : [{ name: "Архив tdata для Telegram Desktop", extensions: ["zip"] }],
+    ...saveDialog,
+    defaultPath: join(app.getPath("documents"), sessionExportName(format, new Date(), uiLocale)),
   });
   if (saved.canceled || !saved.filePath) return { canceled: true };
   const filePath = ensureExtension(saved.filePath, extension);
@@ -422,31 +444,31 @@ async function exportSession(id, format) {
   try {
     return await sendServiceCommand({ type: "export-session", permit, accountId: id, format });
   } catch (error) {
-    return { error: error.message || "Не удалось экспортировать сессию." };
+    return failureFromError(error, "EXPORT_FAILED");
   }
 }
 
 async function exportBackup(options) {
-  const problem = exportOptionsProblem(options, options?.password);
+  const problem = exportOptionsProblem(options, options?.password, { locale: uiLocale });
   if (problem) return { error: problem };
-  if (!service?.connected) return { error: "Служба Plane не запущена." };
+  if (!service?.connected) return failureReply("VAULT_SERVICE_NOT_RUNNING");
   const normalized = normalizeBackupOptions(options);
+  const backupText = desktopTextFor(uiLocale).backup;
   const confirmation = await dialog.showMessageBox(window, {
-    type: "question", ...backupConfirmation(normalized),
-    buttons: ["Отмена", "Создать копию"], cancelId: 0, defaultId: 0,
+    type: "question", ...backupConfirmation(normalized, uiLocale),
+    buttons: [backupText.cancel, backupText.confirm], cancelId: 0, defaultId: 0,
   });
   if (confirmation.response !== 1) return { canceled: true };
   if (normalized.sessions) {
     const sessionsReply = await dialog.showMessageBox(window, {
-      type: "warning", ...sessionsConfirmation(normalized),
-      buttons: ["Отмена", "Включить сессии"], cancelId: 0, defaultId: 0,
+      type: "warning", ...sessionsConfirmation(normalized, uiLocale),
+      buttons: [backupText.cancel, backupText.includeSessions], cancelId: 0, defaultId: 0,
     });
     if (sessionsReply.response !== 1) return { canceled: true };
   }
   const saved = await dialog.showSaveDialog(window, {
-    title: "Резервная копия Plane",
+    ...backupExportSaveDialog(uiLocale),
     defaultPath: join(app.getPath("documents"), backupFileName()),
-    filters: [{ name: "Резервная копия Plane", extensions: ["planebackup"] }],
   });
   if (saved.canceled || !saved.filePath) return { canceled: true };
   const filePath = ensureExtension(saved.filePath, ".planebackup");
@@ -460,25 +482,17 @@ async function exportBackup(options) {
       type: "export-backup", permit, options: normalized, password: options.password,
     }, 180_000);
   } catch (error) {
-    return { error: error.message || "Не удалось создать резервную копию Plane." };
+    return failureFromError(error, "BACKUP_EXPORT_FAILED");
   }
 }
 
 async function restoreBackup(password) {
-  const problem = passwordProblem(password);
+  const problem = passwordProblem(password, { locale: uiLocale });
   if (problem) return { error: problem };
-  if (!service?.connected || !vaultKey) return { error: "Служба Plane не запущена." };
-  const picked = await dialog.showOpenDialog(window, {
-    title: "Восстановление Plane", properties: ["openFile"],
-    filters: [{ name: "Резервная копия Plane", extensions: ["planebackup"] }],
-  });
+  if (!service?.connected || !vaultKey) return failureReply("VAULT_SERVICE_NOT_RUNNING");
+  const picked = await dialog.showOpenDialog(window, restoreOpenDialog(uiLocale));
   if (picked.canceled || !picked.filePaths?.[0]) return { canceled: true };
-  const confirmation = await dialog.showMessageBox(window, {
-    type: "warning", title: "Восстановление Plane",
-    message: "Заменить данные Plane данными из резервной копии?",
-    detail: "Текущие профили, метки и настройки будут заменены. Перед заменой текущая база сохраняется отдельным файлом. Для восстановления нужен пароль копии; без него восстановление невозможно.",
-    buttons: ["Отмена", "Восстановить"], cancelId: 0, defaultId: 0,
-  });
+  const confirmation = await dialog.showMessageBox(window, restoreConfirmation(uiLocale));
   if (confirmation.response !== 1) return { canceled: true };
   const newToken = randomUUID();
   const attemptKey = Buffer.from(vaultKey);
@@ -495,7 +509,11 @@ async function restoreBackup(password) {
     await window.loadURL(origin);
     return { ok: true };
   } catch (error) {
-    const restoreError = error?.message || "Не удалось восстановить резервную копию.";
+    const failureInfo = /** @type {{ code?: string }} */ (error);
+    const restoreCode = knownErrorCode(failureInfo?.code) &&
+      !["VAULT_SERVICE_START_FAILED", "VAULT_SERVICE_TIMEOUT", "VAULT_SERVICE_STOPPED"].includes(/** @type {string} */ (failureInfo.code))
+      ? /** @type {string} */ (failureInfo.code) : "RESTORE_FAILED";
+    const restoreError = errorMessageText(restoreCode) || errorMessageText("RESTORE_FAILED");
     let recoveryError = null;
     if (restored) {
       recoveryError = error;
@@ -504,7 +522,7 @@ async function restoreBackup(password) {
       try {
         const fallbackToken = randomUUID();
         const fallbackKey = vaultKey ? Buffer.from(vaultKey) : null;
-        if (!fallbackKey || fallbackKey.length !== 32) throw new Error("Ключ хранилища недоступен. Разблокируйте Plane заново.");
+        if (!fallbackKey || fallbackKey.length !== 32) throw codedError("VAULT_STORAGE_KEY_UNAVAILABLE");
         try {
           const port = await startService(fallbackToken, fallbackKey, {});
           token = fallbackToken;
@@ -527,16 +545,11 @@ async function restoreBackup(password) {
       }
     }
     if (window && !window.isDestroyed()) {
-      await dialog.showMessageBox(window, {
-        type: "error", title: "Восстановление Plane", message: restoreError,
-        detail: restored
-          ? "Резервная копия применена, но окно Plane не удалось обновить. Перезапустите Plane."
-          : recoveryError
-            ? "Не удалось снова открыть хранилище. Разблокируйте Plane мастер-паролем."
-            : "Текущая база Plane не изменена.",
-      });
+      await dialog.showMessageBox(window, restoreFailureDialog(restoreError, {
+        restored, recoveryFailed: Boolean(recoveryError), locale: uiLocale,
+      }));
     }
-    return { error: restoreError };
+    return { error: restoreError, code: restoreCode };
   } finally {
     attemptKey.fill(0);
   }
@@ -544,7 +557,7 @@ async function restoreBackup(password) {
 
 async function unlockHello(event) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
-    return { error: "Разблокировка уже выполняется или окно недоступно." };
+    return lockedFailure("VAULT_UNLOCK_BUSY");
   }
   unlocking = true;
   const attempt = generation;
@@ -584,7 +597,9 @@ async function unlockHello(event) {
     }
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
-    return { error: error.message || "Не удалось открыть хранилище Plane." };
+    const failure = /** @type {{ code?: string }} */ (error);
+    const code = knownErrorCode(failure?.code) ? /** @type {string} */ (failure.code) : "VAULT_OPEN_FAILED";
+    return lockedFailure(code);
   } finally {
     key?.fill(0);
     unlocking = false;
@@ -725,9 +740,8 @@ if (!app.requestSingleInstanceLock()) {
     let choice;
     try {
       choice = await dialog.showSaveDialog(window, {
-        title: "Сохранить архив диагностики",
+        ...diagnosticsSaveDialog(uiLocale),
         defaultPath: join(app.getPath("downloads"), `plane-diagnostics-${stamp}.zip`),
-        filters: [{ name: "Архив ZIP", extensions: ["zip"] }],
       });
     } catch {
       diagnostics.record({
@@ -764,15 +778,15 @@ if (!app.requestSingleInstanceLock()) {
     return window.isContentProtected() === protect;
   });
   ipcMain.handle("plane:export-session", (event, id, format) => {
-    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для экспорта." };
+    if (!trustedFrame(event, isAppPage)) return failureReply("DESKTOP_WINDOW_UNAVAILABLE_EXPORT");
     return exportSession(id, format);
   });
   ipcMain.handle("plane:export-backup", (event, options) => {
-    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для резервной копии." };
+    if (!trustedFrame(event, isAppPage)) return failureReply("DESKTOP_WINDOW_UNAVAILABLE_BACKUP");
     return exportBackup(options);
   });
   ipcMain.handle("plane:restore-backup", (event, password) => {
-    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для восстановления." };
+    if (!trustedFrame(event, isAppPage)) return failureReply("DESKTOP_WINDOW_UNAVAILABLE_RESTORE");
     return restoreBackup(password);
   });
   const settingsSnapshot = () => ({ ...appSettings });
@@ -878,7 +892,9 @@ if (!app.requestSingleInstanceLock()) {
     return openWindow();
   }).catch((error) => {
     void stopService();
-    dialog.showErrorBox("Plane", `${texts().lock.openFailed}\n\n${error.message}`);
+    const failure = /** @type {{ code?: string }} */ (error);
+    const code = knownErrorCode(failure?.code) ? /** @type {string} */ (failure.code) : "VAULT_OPEN_FAILED";
+    dialog.showErrorBox("Plane", `${texts().lock.openFailed}\n\n${errorMessageText(code)}`);
     app.exit(1);
   });
   app.on("window-all-closed", () => app.quit());

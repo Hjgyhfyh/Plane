@@ -10,6 +10,10 @@ import {
 } from "./backup-database.js";
 import { migrateAccounts, schemaVersion } from "./migrations.js";
 
+function restoreError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 export function durableCopy(source, destination) {
   copyFileSync(source, destination, constants.COPYFILE_EXCL);
   const fd = openSync(destination, "r+");
@@ -40,7 +44,7 @@ export async function stageRestore({ directory, backupPath, password }) {
   try {
     const { manifest, snapshot } = await readEncryptedBackupFile(backupPath, password);
     if (!hasPlainSnapshotHeader(snapshot)) {
-      throw new Error("Содержимое резервной копии не является базой Plane.");
+      throw restoreError("RESTORE_SNAPSHOT_NOT_DATABASE", "Содержимое резервной копии не является базой Plane.");
     }
     const snapshotPath = join(stage, "snapshot.sqlite");
     writeSnapshotFile(snapshotPath, snapshot);
@@ -48,16 +52,16 @@ export async function stageRestore({ directory, backupPath, password }) {
     try {
       db.pragma("trusted_schema = OFF");
       if (db.pragma("integrity_check", { simple: true }) !== "ok") {
-        throw new Error("Проверка целостности снимка резервной копии не пройдена.");
+        throw restoreError("RESTORE_SNAPSHOT_INTEGRITY_FAILED", "Проверка целостности снимка резервной копии не пройдена.");
       }
       if (db.pragma("foreign_key_check").length) {
-        throw new Error("В снимке резервной копии нарушены связи между записями.");
+        throw restoreError("RESTORE_SNAPSHOT_LINKS_FAILED", "В снимке резервной копии нарушены связи между записями.");
       }
       const version = validateSnapshotVersion(db, manifest);
       db.pragma("foreign_keys = ON");
       if (version < schemaVersion) migrateAccounts(db);
       if (db.pragma("user_version", { simple: true }) !== schemaVersion) {
-        throw new Error("Не удалось обновить схему резервной копии до текущей версии.");
+        throw restoreError("RESTORE_SCHEMA_UPDATE_FAILED", "Не удалось обновить схему резервной копии до текущей версии.");
       }
       validateRestoredSnapshot(db, manifest);
     } finally {

@@ -39,16 +39,22 @@ function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function formatError(message = "Файл не является резервной копией Plane или повреждён.") {
-  return new Error(message);
+function backupError(code, message, params = {}) {
+  return Object.assign(new Error(message), { code, params });
+}
+
+function formatError(message = "Файл не является резервной копией Plane или повреждён.", code = "BACKUP_FORMAT_INVALID") {
+  return backupError(code, message);
 }
 
 export function validateBackupPassword(password, { forCreation = false } = {}) {
   if (typeof password !== "string" || password.length === 0 || Buffer.byteLength(password, "utf8") > backupContainer.maxPasswordLength) {
-    throw new Error("Введите пароль резервной копии.");
+    throw backupError("BACKUP_PASSWORD_REQUIRED", "Введите пароль резервной копии.");
   }
   if (forCreation && [...password].length < backupContainer.minPasswordLength) {
-    throw new Error(`Пароль резервной копии должен содержать не менее ${backupContainer.minPasswordLength} символов.`);
+    throw backupError("BACKUP_PASSWORD_SHORT",
+      `Пароль резервной копии должен содержать не менее ${backupContainer.minPasswordLength} символов.`,
+      { min: backupContainer.minPasswordLength });
   }
 }
 
@@ -69,14 +75,14 @@ export function validateBackupManifest(manifest) {
       !manifest.snapshot || typeof manifest.snapshot !== "object" ||
       !isCount(manifest.snapshot.size) || manifest.snapshot.size > backupContainer.maxSnapshotBytes ||
       typeof manifest.snapshot.sha256 !== "string" || !/^[a-f\d]{64}$/.test(manifest.snapshot.sha256)) {
-    throw formatError("Формат резервной копии Plane не поддерживается или повреждён.");
+    throw formatError("Формат резервной копии Plane не поддерживается или повреждён.", "BACKUP_FORMAT_UNSUPPORTED");
   }
   return manifest;
 }
 
 export function buildBackupManifest({ schemaVersion, options, counts, snapshot, createdAt = new Date().toISOString() }) {
   if (!Buffer.isBuffer(snapshot) || snapshot.length > backupContainer.maxSnapshotBytes) {
-    throw new Error("Резервная копия Plane слишком большая.");
+    throw backupError("PLANE_BACKUP_TOO_LARGE", "Резервная копия Plane слишком большая.");
   }
   const manifest = {
     format: backupContainer.format,
@@ -100,7 +106,7 @@ export function buildBackupManifest({ schemaVersion, options, counts, snapshot, 
 
 function encodeHeader(header) {
   const json = Buffer.from(JSON.stringify(header), "utf8");
-  if (json.length > backupContainer.maxHeaderBytes) throw formatError("Заголовок резервной копии слишком большой.");
+  if (json.length > backupContainer.maxHeaderBytes) throw formatError("Заголовок резервной копии слишком большой.", "BACKUP_HEADER_TOO_LARGE");
   const length = Buffer.alloc(4);
   length.writeUInt32BE(json.length, 0);
   return Buffer.concat([backupContainer.magic, length, json]);
@@ -112,7 +118,8 @@ function readHeader(buffer) {
       buffer.length > backupContainer.maxContainerBytes) {
     throw formatError(buffer?.length > backupContainer.maxContainerBytes
       ? "Файл резервной копии превышает допустимый размер."
-      : "Файл не является резервной копией Plane или повреждён.");
+      : "Файл не является резервной копией Plane или повреждён.",
+    buffer?.length > backupContainer.maxContainerBytes ? "BACKUP_FILE_TOO_LARGE" : "BACKUP_FORMAT_INVALID");
   }
   if (!buffer.subarray(0, backupContainer.magic.length).equals(backupContainer.magic)) {
     throw formatError();
@@ -136,7 +143,7 @@ function readHeader(buffer) {
     header.cipher && header.cipher.name === cipher.name && header.cipher.tagLength === cipher.tagLength &&
     typeof header.salt === "string" && /^[a-f\d]{32}$/.test(header.salt) &&
     typeof header.cipher.iv === "string" && /^[a-f\d]{24}$/.test(header.cipher.iv);
-  if (!valid) throw formatError("Формат резервной копии Plane не поддерживается.");
+  if (!valid) throw formatError("Формат резервной копии Plane не поддерживается.", "BACKUP_FORMAT_UNSUPPORTED");
   return { header, aad: buffer.subarray(0, prefix + length), offset: prefix + length };
 }
 
@@ -156,7 +163,7 @@ export async function encryptBackupPayload({ manifest, snapshot, password }) {
   validateBackupManifest(manifest);
   if (!Buffer.isBuffer(snapshot) || snapshot.length !== manifest.snapshot.size ||
       sha256(snapshot) !== manifest.snapshot.sha256) {
-    throw new Error("Данные резервной копии не совпадают с описанием.");
+    throw backupError("BACKUP_DATA_MISMATCH", "Данные резервной копии не совпадают с описанием.");
   }
   const salt = randomBytes(16);
   const iv = randomBytes(backupContainer.cipher.ivLength);
@@ -171,10 +178,10 @@ export async function encryptBackupPayload({ manifest, snapshot, password }) {
   const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
   const manifestLength = Buffer.alloc(4);
   manifestLength.writeUInt32BE(manifestBytes.length, 0);
-  if (manifestBytes.length > backupContainer.maxHeaderBytes * 4) throw formatError("Описание резервной копии слишком большое.");
+  if (manifestBytes.length > backupContainer.maxHeaderBytes * 4) throw formatError("Описание резервной копии слишком большое.", "BACKUP_DESCRIPTION_TOO_LARGE");
   const plain = gzipSync(Buffer.concat([manifestLength, manifestBytes, snapshot]), { level: 6 });
   if (plain.length > backupContainer.maxExpandedBytes) {
-    throw new Error("Резервная копия Plane превышает допустимый размер.");
+    throw backupError("PLANE_BACKUP_TOO_LARGE", "Резервная копия Plane превышает допустимый размер.");
   }
   const key = await deriveKey(password, salt);
   try {
@@ -205,7 +212,7 @@ export async function decryptBackupPayload(buffer, password) {
     try {
       plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     } catch {
-      throw new Error("Неверный пароль резервной копии или файл повреждён.");
+      throw backupError("BACKUP_DECRYPT_FAILED", "Неверный пароль резервной копии или файл повреждён.");
     }
   } finally {
     key.fill(0);
@@ -215,9 +222,9 @@ export async function decryptBackupPayload(buffer, password) {
     try {
       decoded = gunzipSync(plain, { maxOutputLength: backupContainer.maxExpandedBytes + 1 });
     } catch {
-      throw formatError("Не удалось распаковать резервную копию Plane.");
+      throw formatError("Не удалось распаковать резервную копию Plane.", "BACKUP_UNPACK_FAILED");
     }
-    if (decoded.length > backupContainer.maxExpandedBytes) throw formatError("Распакованная резервная копия слишком большая.");
+    if (decoded.length > backupContainer.maxExpandedBytes) throw formatError("Распакованная резервная копия слишком большая.", "BACKUP_UNPACKED_TOO_LARGE");
     if (decoded.length < 4) throw formatError();
     const manifestLength = decoded.readUInt32BE(0);
     if (manifestLength < 2 || manifestLength > backupContainer.maxHeaderBytes * 4 || 4 + manifestLength > decoded.length) {
@@ -233,7 +240,7 @@ export async function decryptBackupPayload(buffer, password) {
     const snapshot = Buffer.from(decoded.subarray(4 + manifestLength));
     if (snapshot.length !== manifest.snapshot.size || snapshot.length > backupContainer.maxSnapshotBytes ||
         sha256(snapshot) !== manifest.snapshot.sha256) {
-      throw formatError("Содержимое резервной копии не прошло проверку целостности.");
+      throw formatError("Содержимое резервной копии не прошло проверку целостности.", "BACKUP_INTEGRITY_FAILED");
     }
     return { manifest, snapshot };
   } finally {
@@ -248,7 +255,7 @@ export async function decryptBackupPayload(buffer, password) {
  */
 export async function writeAtomicVerified(target, bytes, { mode = 0o600, hooks = {} } = {}) {
   if (typeof target !== "string" || !target || target.includes("\0") || Buffer.byteLength(target) > 4096) {
-    throw new Error("Недопустимый путь для сохранения файла.");
+    throw backupError("BACKUP_WRITE_PATH_INVALID", "Недопустимый путь для сохранения файла.");
   }
   const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
@@ -263,7 +270,7 @@ export async function writeAtomicVerified(target, bytes, { mode = 0o600, hooks =
     await hooks.afterWrite?.(temp);
     const readBack = readFileSync(temp);
     if (readBack.length !== expected.size || sha256(readBack) !== expected.sha256) {
-      throw new Error("Проверка полного чтения записанного файла не пройдена.");
+      throw backupError("BACKUP_WRITE_VERIFY_FAILED", "Проверка полного чтения записанного файла не пройдена.");
     }
     await hooks.verify?.(temp, readBack);
     await hooks.beforeRename?.(temp, target);
@@ -292,7 +299,7 @@ export async function writeEncryptedBackupFile({ path, manifest, snapshot, passw
         const decoded = await decryptBackupPayload(readBack, password);
         if (decoded.manifest.snapshot.sha256 !== manifest.snapshot.sha256 ||
             decoded.snapshot.length !== snapshot.length || !decoded.snapshot.equals(snapshot)) {
-          throw new Error("Проверка полного чтения резервной копии не пройдена.");
+          throw backupError("BACKUP_READBACK_FAILED", "Проверка полного чтения резервной копии не пройдена.");
         }
         await hooks?.verify?.(temp, readBack);
       },
@@ -306,15 +313,15 @@ export async function readEncryptedBackupFile(path, password) {
   try {
     stat = statSync(path);
   } catch {
-    throw formatError("Не удалось открыть файл резервной копии.");
+    throw formatError("Не удалось открыть файл резервной копии.", "BACKUP_OPEN_FAILED");
   }
   if (!stat.isFile() || stat.size <= 0) throw formatError();
-  if (stat.size > backupContainer.maxContainerBytes) throw formatError("Файл резервной копии превышает допустимый размер.");
+  if (stat.size > backupContainer.maxContainerBytes) throw formatError("Файл резервной копии превышает допустимый размер.", "BACKUP_FILE_TOO_LARGE");
   let bytes;
   try {
     bytes = readFileSync(path);
   } catch {
-    throw formatError("Не удалось прочитать файл резервной копии.");
+    throw formatError("Не удалось прочитать файл резервной копии.", "BACKUP_READ_FAILED");
   }
   return decryptBackupPayload(bytes, password);
 }

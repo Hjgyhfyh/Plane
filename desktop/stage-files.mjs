@@ -28,6 +28,7 @@ export const stageFiles = [
   "premium-display.js",
   "i18n.js",
   "ui-text.js",
+  "desktop-text.js",
   "release-text.js",
   "login-event-text.js",
   "catalog-values.js",
