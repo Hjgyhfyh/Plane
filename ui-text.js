@@ -782,8 +782,8 @@ const ru = {
   },
   premium: {
     active: "Активен", inactive: "Нет подписки", renewal: "Продление", expiry: "Окончание",
-    manual: "Указано вручную", today: "Сегодня", passed: "Дата прошла", period: "Период подписки",
-    unavailable: "Срок недоступен", endDateAria: "Дата окончания Premium", saveDate: "Сохранить дату",
+    manual: "Указано вручную", today: "Сегодня", passed: "Дата прошла", compact: "Premium · {{period}}",
+    unknownDate: "Дата неизвестна", endDateAria: "Дата окончания Premium", saveDate: "Сохранить дату",
     cancelDate: "Отменить", removeDate: "Убрать дату", editDate: "Изменить дату", setDate: "Указать дату",
   },
   lock: {
@@ -880,8 +880,8 @@ const en = {
   },
   premium: {
     active: "Active", inactive: "No subscription", renewal: "Renewal", expiry: "Expiry",
-    manual: "Set manually", today: "Today", passed: "Date passed", period: "Subscription period",
-    unavailable: "Term unavailable", endDateAria: "Premium end date", saveDate: "Save date",
+    manual: "Set manually", today: "Today", passed: "Date passed", compact: "Premium · {{period}}",
+    unknownDate: "Date unknown", endDateAria: "Premium end date", saveDate: "Save date",
     cancelDate: "Cancel", removeDate: "Remove date", editDate: "Change date", setDate: "Set date",
   },
   lock: {
@@ -979,8 +979,8 @@ const es = {
   },
   premium: {
     active: "Activa", inactive: "Sin suscripción", renewal: "Renovación", expiry: "Finalización",
-    manual: "Indicada manualmente", today: "Hoy", passed: "Fecha vencida", period: "Periodo de suscripción",
-    unavailable: "Plazo no disponible", endDateAria: "Fecha de finalización de Premium", saveDate: "Guardar fecha",
+    manual: "Indicada manualmente", today: "Hoy", passed: "Fecha vencida", compact: "Premium · {{period}}",
+    unknownDate: "Fecha desconocida", endDateAria: "Fecha de finalización de Premium", saveDate: "Guardar fecha",
     cancelDate: "Cancelar", removeDate: "Quitar fecha", editDate: "Cambiar fecha", setDate: "Indicar fecha",
   },
   lock: {
@@ -1077,8 +1077,8 @@ const zhCN = {
   },
   premium: {
     active: "有效", inactive: "无订阅", renewal: "续订", expiry: "到期",
-    manual: "手动指定", today: "今天", passed: "日期已过", period: "订阅期限",
-    unavailable: "期限不可用", endDateAria: "Premium 结束日期", saveDate: "保存日期",
+    manual: "手动指定", today: "今天", passed: "日期已过", compact: "Premium · {{period}}",
+    unknownDate: "日期未知", endDateAria: "Premium 结束日期", saveDate: "保存日期",
     cancelDate: "取消", removeDate: "移除日期", editDate: "更改日期", setDate: "指定日期",
   },
   lock: {

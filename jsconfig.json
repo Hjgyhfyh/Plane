@@ -11,7 +11,7 @@
     "types": ["node"]
   },
   "include": [
-    "catalog-values.js", "plane-paths.js", "premium.js",
+    "catalog-values.js", "plane-paths.js", "premium.js", "premium-display.js",
     "language.js", "login-event-text.js", "release-text.js", "ui-text.js", "i18n.js"
   ]
 }

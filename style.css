@@ -373,16 +373,16 @@ nav .account-item {
 .premium-filter {
   gap: 5px;
   padding: 5px 8px;
-  color: #ddd;
+  color: var(--text-secondary, #ddd);
 }
 .premium-filter[aria-pressed="true"] {
-  border-color: #b98aff71;
-  background: #a76bff28;
-  color: #e2caff;
+  border-color: var(--glass-edge-hover, #ffffff45);
+  background: var(--bg-active, #ffffff1f);
+  color: var(--premium, #e6e6e6);
 }
 .premium-filter[aria-pressed="true"] svg {
-  fill: #b98aff;
-  stroke: #b98aff;
+  fill: var(--premium, #e6e6e6);
+  stroke: var(--premium, #e6e6e6);
 }
 [aria-pressed="true"],
 .add {
@@ -409,7 +409,7 @@ nav .account-item {
   width: 14px;
   height: 14px;
   flex: none;
-  color: #b98aff;
+  color: var(--premium, #e6e6e6);
   fill: currentColor;
   stroke-linejoin: round;
 }
@@ -478,7 +478,7 @@ nav .account-item {
 }
 .account-details .premium-sparkles,
 .account-details .premium-active {
-  color: #d7bdff;
+  color: var(--premium, #e6e6e6);
 }
 .account-details .premium-detail {
   grid-column: 1 / -1;
@@ -532,7 +532,7 @@ nav .account-item {
   font-size: 12px;
 }
 .premium-date-line span:last-child {
-  color: #d7bdff;
+  color: var(--premium, #e6e6e6);
 }
 .premium-date-button {
   justify-self: start;
