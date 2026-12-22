@@ -274,14 +274,15 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setSavingLanguage(false);
     }
   }
+  const settingsLabel = configured ? "Настройки Telegram API" : "Настройки";
   const settings = (
     <div className="app-tools">
       <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
         onChange={changeLanguage} disabled={savingLanguage}>
         {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
       </select>
-      <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
-        title="Настройки Telegram API" aria-haspopup="dialog" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
+      <button type="button" className="api-settings-button" aria-label={settingsLabel}
+        title={settingsLabel} aria-haspopup="dialog" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
     </div>
   );
   return (
@@ -573,7 +574,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         )}
         {mode === "settings" && (
           <>
-            <h2 id="account-dialog-title">{configured ? "Настройки Telegram API" : "Настройки"}</h2>
+            <h2 id="account-dialog-title">{settingsLabel}</h2>
             {configured && (
               <div className="settings-api-section">
                 <ApiSettings onBusy={setBusy} onSaved={() => {

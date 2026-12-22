@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { startPlane } from "../plane-server.js";
 import { appearanceFor, themeOptions } from "../theme-text.js";
 import { DEFAULT_THEME, THEMES, validTheme } from "../theme-values.js";
@@ -121,7 +122,7 @@ test("theme contract applies before the first frame and keeps hardcoded colors o
   const [themeCss, lockedCss, styleCss, desktopCss, index, lockedHtml, themeInit, lockedTheme, preload, main, build, accounts, appearance] =
     await Promise.all([
       read("theme.css"), read("desktop/locked.css"), read("style.css"), read("desktop.css"),
-      read("index.html"), read("desktop/locked.html"), read("theme-init.js"), read("desktop/locked-theme.js"),
+      read("index.html"), read("desktop/locked.html"), read("public/theme-init.js"), read("desktop/locked-theme.js"),
       read("desktop/preload.cjs"), read("desktop/main.mjs"), read("desktop/build.mjs"),
       read("Accounts.jsx"), read("AppearanceSettings.jsx"),
     ]);
@@ -158,9 +159,14 @@ test("theme contract applies before the first frame and keeps hardcoded colors o
   assert.doesNotMatch(desktopCss, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(accounts, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(styleCss, /img\s*\{[^}]*filter\s*:/);
-  assert.ok(index.indexOf("theme-init.js") < index.indexOf("main.jsx"));
-  assert.match(themeInit, /planeDesktop\?\.getTheme/);
-  assert.match(themeInit, /\/api\/preferences\/theme/);
+  assert.match(index, /<script src="\/theme-init\.js"><\/script>/);
+  assert.doesNotMatch(index, /<script[^>]*type="module"[^>]*src="\/theme-init\.js"/);
+  assert.ok(index.indexOf('<script src="/theme-init.js"></script>') < index.indexOf('<div id="root">'));
+  assert.ok(index.indexOf('<script src="/theme-init.js"></script>') < index.indexOf('<script type="module" src="/main.jsx">'));
+  assert.match(themeInit, /window\.planeDesktop\.getTheme\(\)/);
+  assert.match(themeInit, /request\.open\("GET", "\/api\/preferences\/theme", false\)/);
+  assert.match(styleCss, /\.appearance-glass \.glass \{[^}]*transition: none !important;/);
+  assert.match(styleCss, /\.appearance-glass \.glass > div \{[^}]*font-family: inherit !important;[^}]*text-shadow: none !important;/);
   assert.ok(lockedHtml.indexOf("locked-theme.js") < lockedHtml.indexOf("locked.css"));
   assert.match(lockedHtml, /default-src 'none'; script-src 'self'; style-src 'self'/);
   assert.match(lockedTheme, /planeDesktop\.getTheme/);
@@ -173,8 +179,47 @@ test("theme contract applies before the first frame and keeps hardcoded colors o
   }
   assert.match(accounts, /<AppearanceSettings locale=\{locale\} onBusy=\{setBusy\} \/>/);
   assert.match(accounts, /className="api-settings-button"/);
+  assert.match(accounts, /const settingsLabel = configured \? "Настройки Telegram API" : "Настройки";/);
+  assert.match(accounts, /aria-label=\{settingsLabel\}/);
+  assert.match(accounts, /id="account-dialog-title">\{settingsLabel\}/);
   assert.doesNotMatch(accounts, /\{configured && \(\s*<button type="button" className="api-settings-button"/);
   assert.match(appearance, /from "liquid-glass-react"/);
   assert.match(appearance, /role="radiogroup"/);
   assert.match(appearance, /<Check aria-hidden="true" \/>/);
+});
+
+test("blocking theme bootstrap applies the whitelisted theme synchronously", async () => {
+  const source = await readFile(new URL("../public/theme-init.js", import.meta.url), "utf8");
+  function bootstrap(overrides = {}) {
+    const dataset = {};
+    const sandbox = {
+      document: { documentElement: { dataset } },
+      window: {},
+      ...overrides,
+    };
+    runInNewContext(source, sandbox);
+    return dataset.theme;
+  }
+  const browserResponse = (theme) => function FakeRequest() {
+    this.status = 200;
+    this.responseText = JSON.stringify(theme === undefined ? {} : { theme });
+    this.open = (method, url, isAsync) => {
+      assert.equal(method, "GET");
+      assert.equal(url, "/api/preferences/theme");
+      assert.equal(isAsync, false);
+    };
+    this.send = () => {};
+  };
+  assert.equal(bootstrap(), "mono");
+  assert.equal(bootstrap({ window: { planeDesktop: { getTheme: () => "violet" } } }), "violet");
+  assert.equal(bootstrap({ window: { planeDesktop: { getTheme: () => "mono" } } }), "mono");
+  assert.equal(bootstrap({ window: { planeDesktop: { getTheme: () => "neon" } } }), "mono");
+  assert.equal(bootstrap({ window: { planeDesktop: { getTheme: () => { throw new Error("synthetic"); } } } }), "mono");
+  assert.equal(bootstrap({ XMLHttpRequest: browserResponse("violet") }), "violet");
+  assert.equal(bootstrap({ XMLHttpRequest: browserResponse("neon") }), "mono");
+  assert.equal(bootstrap({ XMLHttpRequest: browserResponse(undefined) }), "mono");
+  assert.equal(bootstrap({ XMLHttpRequest: function BrokenRequest() {
+    this.open = () => {};
+    this.send = () => { throw new Error("offline"); };
+  } }), "mono");
 });
