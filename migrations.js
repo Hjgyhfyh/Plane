@@ -99,6 +99,23 @@ const migrations = [splitAccountData, (db) => {
     UPDATE network_pauses SET resume_after = 0
       WHERE scope = 'global' AND code = 'FLOOD_WAIT_UNKNOWN' AND retry_at IS NULL;
   `);
+}, (db) => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS account_login_history_settings (
+      account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS account_login_history (
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      received_at INTEGER NOT NULL,
+      PRIMARY KEY (account_id, type, received_at)
+    );
+  `);
+  const legacyEnabled = db.prepare("SELECT 1 FROM app_settings WHERE name = 'login-event-history'").pluck().get();
+  if (legacyEnabled !== undefined) {
+    db.exec("INSERT INTO account_login_history_settings (account_id) SELECT id FROM accounts");
+  }
+  db.exec("DELETE FROM app_settings WHERE name = 'login-event-history'");
 }];
 export const schemaVersion = migrations.length;
 

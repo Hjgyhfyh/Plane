@@ -51,17 +51,40 @@ function accountStore(db) {
   const writeSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
   const deleteSetting = db.prepare("DELETE FROM app_settings WHERE name = ?");
-  const loginHistoryKey = "login-event-history";
-  const loginHistory = db.transaction((now, extra = []) => {
-    const saved = readSetting.get(loginHistoryKey);
-    if (saved === undefined) return { enabled: false, events: [] };
-    let rows;
-    try { rows = JSON.parse(saved); } catch { rows = []; }
-    const events = trimLoginHistory([...(Array.isArray(rows) ? rows : []), ...extra], now);
-    const next = JSON.stringify(events);
-    if (next !== saved) writeSetting.run(loginHistoryKey, next);
+  const enabledHistoryAccounts = db.prepare("SELECT account_id FROM account_login_history_settings").pluck();
+  const historyEnabled = db.prepare("SELECT 1 FROM account_login_history_settings WHERE account_id = ?").pluck();
+  const enableHistory = db.prepare(`INSERT INTO account_login_history_settings (account_id) VALUES (?)
+    ON CONFLICT(account_id) DO NOTHING`);
+  const disableHistory = db.prepare("DELETE FROM account_login_history_settings WHERE account_id = ?");
+  const readHistory = db.prepare(`SELECT type, received_at AS receivedAt FROM account_login_history
+    WHERE account_id = ?`);
+  const clearHistory = db.prepare("DELETE FROM account_login_history WHERE account_id = ?");
+  const insertHistory = db.prepare(`INSERT INTO account_login_history (account_id, type, received_at)
+    VALUES (?, ?, ?)`);
+  const loginHistory = db.transaction((id, now, extra = []) => {
+    if (!historyEnabled.get(id)) return { enabled: false, events: [] };
+    const stored = readHistory.all(id);
+    const events = trimLoginHistory([...stored, ...extra], now);
+    const storedKeys = new Set(stored.map(({ type, receivedAt }) => `${receivedAt}/${type}`));
+    const unchanged = stored.length === events.length &&
+      events.every(({ type, receivedAt }) => storedKeys.has(`${receivedAt}/${type}`));
+    if (!unchanged) {
+      clearHistory.run(id);
+      for (const { type, receivedAt } of events) insertHistory.run(id, type, receivedAt);
+    }
     return { enabled: true, events };
   }).immediate;
+  const setLoginHistory = db.transaction((id, enabled) => {
+    if (enabled) {
+      enableHistory.run(id);
+      return;
+    }
+    disableHistory.run(id);
+    clearHistory.run(id);
+  }).immediate;
+  const cleanupLoginHistories = (now) => {
+    for (const id of enabledHistoryAccounts.all()) loginHistory(id, now);
+  };
   const importSettings = db.transaction((settings) => {
     if (readSetting.get("legacy-settings-imported")) return;
     const apiId = Number(settings.TELEGRAM_API_ID);
@@ -191,7 +214,8 @@ function accountStore(db) {
     setting: (name) => readSetting.get(name),
     saveSetting: (name, value) => writeSetting.run(name, value),
     loginHistory,
-    setLoginHistory: (enabled) => enabled ? insertSetting.run(loginHistoryKey, "[]") : deleteSetting.run(loginHistoryKey),
+    setLoginHistory,
+    cleanupLoginHistories,
     importSettings,
     save: (data, session, freshness) => save(data, session, freshness).profile,
     beginAccountWrite,

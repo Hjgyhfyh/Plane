@@ -11,7 +11,7 @@ export const loginEventText = {
     inactive: "Сессия неактивна. Войдите заново.", missing: "Этот код больше недоступен в Plane.",
     failed: "Не удалось получить события входа. Проверка остановлена.",
     history: "Локальная история входов", historyOptIn: "Сохранять историю", historyEmpty: "История пуста.",
-    historyInfo: "До 100 событий за 7 дней. Хранятся только время и тип. Отключение очищает историю.",
+    historyInfo: "До 100 событий за 7 дней для этого аккаунта. Хранятся только время и тип. Отключение очищает историю аккаунта.",
     historyError: "Не удалось открыть или изменить локальную историю.",
   },
   en: {
@@ -26,7 +26,7 @@ export const loginEventText = {
     inactive: "The session is inactive. Sign in again.", missing: "This code is no longer available in Plane.",
     failed: "Sign-in events could not be retrieved. Checking stopped.",
     history: "Local sign-in history", historyOptIn: "Keep history", historyEmpty: "The history is empty.",
-    historyInfo: "Up to 100 events over 7 days. Only time and type are stored. Turning history off clears it.",
+    historyInfo: "Up to 100 events over 7 days for this account. Only time and type are stored. Turning history off clears this account's history.",
     historyError: "Could not open or change the local history.",
   },
   es: {
@@ -42,7 +42,7 @@ export const loginEventText = {
     inactive: "La sesión está inactiva. Vuelve a iniciar sesión.", missing: "Este código ya no está disponible en Plane.",
     failed: "No se pudieron consultar los eventos de inicio de sesión. Se detuvo la comprobación.",
     history: "Historial local de inicios de sesión", historyOptIn: "Guardar el historial", historyEmpty: "El historial está vacío.",
-    historyInfo: "Hasta 100 eventos en 7 días. Solo se guardan la hora y el tipo. Al desactivarlo, se borra el historial.",
+    historyInfo: "Hasta 100 eventos en 7 días para esta cuenta. Solo se guardan la hora y el tipo. Al desactivarlo, se borra el historial de esta cuenta.",
     historyError: "No se pudo abrir o modificar el historial local.",
   },
   "zh-CN": {
@@ -54,7 +54,7 @@ export const loginEventText = {
     paused: "Telegram 已暂停请求。", pausedUntil: (date) => `Telegram 已暂停请求，直到 ${date}。`,
     inactive: "会话已失效，请重新登录。", missing: "此验证码在 Plane 中已不可用。", failed: "无法获取登录事件，已停止检查。",
     history: "本地登录历史", historyOptIn: "保留历史记录", historyEmpty: "没有历史记录。",
-    historyInfo: "保留最近 7 天内最多 100 条事件，仅保存时间和类型。关闭后将清除记录。",
+    historyInfo: "保留该账号最近 7 天内最多 100 条事件，仅保存时间和类型。关闭后将清除该账号的记录。",
     historyError: "无法打开或更改本地历史记录。",
   },
 };

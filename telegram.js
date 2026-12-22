@@ -80,9 +80,9 @@ export function telegramRoutes({
     onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
   });
   const loginSnapshots = new Map();
-  if (allowCodeReveal) backups.loginHistory(queue.now());
+  if (allowCodeReveal) backups.cleanupLoginHistories(queue.now());
   const historyCleanup = allowCodeReveal && setInterval(() => {
-    try { backups.loginHistory(queue.now()); } catch { /* Retry cleanup on the next access. */ }
+    try { backups.cleanupLoginHistories(queue.now()); } catch { /* Retry cleanup on the next access. */ }
   }, 60 * 60_000).unref();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
@@ -156,14 +156,18 @@ export function telegramRoutes({
     backups.saveSetting("language", locale);
     res.sendStatus(204);
   });
-  api.get("/login-history", (_, res) => {
-    res.json(allowCodeReveal ? backups.loginHistory(queue.now()) : { enabled: false, events: [] });
+  api.get("/accounts/:id/login-history", (req, res) => {
+    const { id } = req.params;
+    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "Аккаунт не найден.");
+    res.json(allowCodeReveal ? backups.loginHistory(id, queue.now()) : { enabled: false, events: [] });
   });
-  api.post("/login-history", json({ limit: "1kb" }), (req, res) => {
+  api.post("/accounts/:id/login-history", json({ limit: "1kb" }), (req, res) => {
     if (!allowCodeReveal) throw new RequestError(403, "История входов доступна в приложении Plane для Windows.");
+    const { id } = req.params;
+    if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "Аккаунт не найден.");
     if (typeof req.body?.enabled !== "boolean") throw new RequestError(400, "Укажите состояние истории входов.");
-    backups.setLoginHistory(req.body.enabled);
-    res.json(backups.loginHistory(queue.now()));
+    backups.setLoginHistory(id, req.body.enabled);
+    res.json(backups.loginHistory(id, queue.now()));
   });
   api.post("/telegram/pause/acknowledge", json({ limit: "4kb" }), (req, res) => {
     if (req.body?.confirm !== true) throw new RequestError(400, "Подтвердите ручное возобновление запросов.");
@@ -303,7 +307,7 @@ export function telegramRoutes({
       loginSnapshots.delete(id);
       loginSnapshots.set(id, { version: stored.version, expiresAt: now + loginSnapshotLifetime, events });
       if (loginSnapshots.size > 32) loginSnapshots.delete(loginSnapshots.keys().next().value);
-      backups.loginHistory(now, events);
+      backups.loginHistory(id, now, events);
     }
     res.json({ events });
   });

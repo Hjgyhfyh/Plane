@@ -33,7 +33,7 @@ function pollingIssue(error) {
   return { kind: "failed" };
 }
 
-function LoginHistory({ text, time, revision }) {
+function LoginHistory({ accountId, text, time, revision }) {
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -47,7 +47,7 @@ function LoginHistory({ text, time, revision }) {
   useEffect(() => {
     if (!open || saving) return;
     const request = new AbortController();
-    loginRequest("login-history", { signal: request.signal }).then((result) => {
+    loginRequest(`accounts/${accountId}/login-history`, { signal: request.signal }).then((result) => {
       if (!request.signal.aborted) {
         apply(result);
         setLoadFailed(false);
@@ -56,14 +56,14 @@ function LoginHistory({ text, time, revision }) {
       if (!request.signal.aborted) setLoadFailed(true);
     });
     return () => request.abort();
-  }, [open, saving, revision]);
+  }, [open, saving, revision, accountId]);
 
   async function change(event) {
     const enabled = event.target.checked;
     setSaving(true);
     setSaveFailed(false);
     try {
-      apply(await loginRequest("login-history", { method: "POST", body: { enabled } }));
+      apply(await loginRequest(`accounts/${accountId}/login-history`, { method: "POST", body: { enabled } }));
     } catch {
       setSaveFailed(true);
     } finally {
@@ -270,7 +270,7 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
           })}
         </ul>
       )}
-      {desktop && <LoginHistory text={text} time={time} revision={events} />}
+      {desktop && <LoginHistory accountId={accountId} text={text} time={time} revision={events} />}
     </div>
   );
 }
