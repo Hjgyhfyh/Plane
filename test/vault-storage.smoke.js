@@ -36,6 +36,16 @@ const settings = {
   PLANE_TELEGRAM_PROXY: "socks5://fixture:" + secondCanary + "@192.0.2.1:8080",
 };
 
+async function allFiles(directory) {
+  const found = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) found.push(...await allFiles(path));
+    else if (entry.isFile()) found.push(path);
+  }
+  return found;
+}
+
 test("migrates v0 and restores the encrypted snapshot while preserving current Telegram pauses", allow, async (t) => {
   const directory = await temporaryDirectory(t);
   const paths = fixtureLegacy(directory);
@@ -85,6 +95,13 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
   wrongKey.fill(0);
   assert.deepEqual(await readFile(paths.database), original);
   assert.throws(() => openBackups(directory), /защищено/);
+  const files = await allFiles(directory);
+  assert.equal(files.some((file) => file.includes(".plane-migration-")), false);
+  for (const file of files) {
+    const bytes = await readFile(file);
+    assert.equal(bytes.includes(synthetic), false, file);
+    assert.equal(bytes.includes(secondCanary), false, file);
+  }
 
   const restored = openProtectedBackups({ ...options, recover: true });
   try {
@@ -101,6 +118,62 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
   const preserved = (await readdir(directory)).find((name) => name.startsWith("accounts-before-restore-"));
   assert.ok(preserved);
   assert.deepEqual(await readFile(join(directory, preserved)), original);
+});
+
+test("creates a fresh encrypted vault and keeps data and pauses across clean reopens", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const paths = vaultPaths(directory);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  const store = openProtectedBackups(options);
+  try {
+    assert.deepEqual(store.list(), []);
+    store.save({ id: "201", name: "Fresh" }, "synthetic-fresh-session");
+    store.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    store.setUnknownPause(111);
+    store.setPause("global", "FLOOD_WAIT", 222);
+    store.setPause("key:synthetic", "AUTH_KEY_DUPLICATED", null);
+  } finally {
+    store.close();
+  }
+  assert.equal(databaseKind(paths.database), "protected");
+  assert.ok((await readdir(directory)).includes("vault-initialized"));
+  const raw = await readFile(paths.database);
+  assert.equal(raw.includes("synthetic-fresh-session"), false);
+  assert.equal(raw.includes(fixtureCredentials.apiHash), false);
+  const reopened = openProtectedBackups(options);
+  try {
+    assert.equal(reopened.session("201"), "synthetic-fresh-session");
+    assert.deepEqual(reopened.profile("201").name, "Fresh");
+    assert.deepEqual(reopened.credentials(), { apiId: 12345, apiHash: fixtureCredentials.apiHash });
+    assert.deepEqual(reopened.pause("global", 100), { scope: "global", code: "FLOOD_WAIT", retryAt: 222 });
+    assert.deepEqual(reopened.pause("global", 222), {
+      scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: 111,
+    });
+    assert.deepEqual(reopened.pause("key:synthetic", 100), {
+      scope: "key:synthetic", code: "AUTH_KEY_DUPLICATED", retryAt: null,
+    });
+  } finally {
+    reopened.close();
+  }
+});
+
+test("refuses an unknown legacy schema without replacing the original or writing a recovery copy", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const paths = vaultPaths(directory);
+  const legacy = new Database(paths.database);
+  try {
+    legacy.exec("CREATE TABLE unrelated (marker TEXT); INSERT INTO unrelated VALUES ('synthetic')");
+  } finally {
+    legacy.close();
+  }
+  const original = await readFile(paths.database);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  assert.throws(() => openProtectedBackups({ directory, nativeBinding, key }), /Неизвестная схема/);
+  assert.deepEqual(await readFile(paths.database), original);
+  assert.deepEqual((await readdir(directory)).sort(), ["accounts.sqlite", "vault-lock.sqlite"]);
 });
 
 test("keeps the original intact across disk exhaustion and resumes after the switch was interrupted", allow, async (t) => {
