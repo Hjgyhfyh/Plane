@@ -98,7 +98,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
   const dragDepth = useRef(0);
-  const animationTimer = useRef();
+  const animationTimer = useRef(null);
   const catalogueVersion = useRef(0);
   const term = query.trim().toLowerCase();
   const visible = list.filter((u) => (!premiumOnly || u.premium) &&
@@ -110,7 +110,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     visible.sort((a, b) => direction * names.compare(a.name || a.username || a.id, b.name || b.username || b.id));
   }
   if (sort === "stars") visible.sort(compareStars);
-  const nav = useRef();
+  const nav = useRef(null);
   function navigate(e) {
     const buttons = Array.from(nav.current.querySelectorAll(".account-item"));
     const i = buttons.indexOf(e.target);
@@ -155,9 +155,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     set((rows) => rows.map((row) => row.id === accountId && row[field] !== value ? { ...row, [field]: value } : row));
   }, []);
   const [mode, show] = useState(""),
-    dialog = useRef(),
+    dialog = useRef(null),
     [note, say] = useState(""),
-    timer = useRef();
+    timer = useRef(null);
   function toast(msg) {
     say(msg);
     clearTimeout(timer.current);
@@ -416,7 +416,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                       }} />
                     <button
                       className={`account-item${importedRows?.has(u.id) ? " account-just-added" : ""}`}
-                      style={importedRows?.has(u.id) ? { "--arrival-delay": `${Math.min(index, 7) * 45}ms` } : undefined}
+                      style={importedRows?.has(u.id)
+                        ? /** @type {any} */ ({ "--arrival-delay": `${Math.min(index, 7) * 45}ms` })
+                        : undefined}
                       aria-pressed={id === u.id}
                       onClick={() => { if (id !== u.id) setCodesFor(null); select(u.id); }}
                     >
@@ -537,7 +539,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setDialogDragging(mode === "add" && !busy);
         }}
         onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDialogDragging(false);
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+            setDialogDragging(false);
+          }
         }}
         onDrop={(event) => dropFiles(event, true)}
         onCancel={(event) => {

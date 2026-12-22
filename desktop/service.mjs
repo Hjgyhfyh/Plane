@@ -14,7 +14,8 @@ process.once("disconnect", () => {
   else process.exit(0);
 });
 
-process.once("message", async ({ token, keyBytes, recover }) => {
+process.once("message", async (raw) => {
+  const { token, keyBytes, recover } = /** @type {any} */ (raw);
   let key;
   try {
     if (typeof token !== "string" || !Array.isArray(keyBytes) || keyBytes.length !== 32 ||

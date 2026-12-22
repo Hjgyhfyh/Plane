@@ -15,6 +15,18 @@ export async function readSettings(file) {
   }
 }
 
+/**
+ * @param {{
+ *   directory?: string,
+ *   settingsFile?: string,
+ *   assets?: string,
+ *   port?: number,
+ *   desktopToken?: string,
+ *   clientFactory?: (options: any) => any,
+ *   queueOptions?: any,
+ *   protectedStore?: any,
+ * }} [options]
+ */
 export async function startPlane({
   directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions, protectedStore,
 } = {}) {

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ArrowUpRight, KeyRound } from "lucide-react";
 import { post } from "./profiles.js";
 
+/** @param {{onSaved: () => void, onBusy?: (busy: boolean) => void}} props */
 export function ApiSettings({ onSaved, onBusy }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

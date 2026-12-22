@@ -10,6 +10,6 @@ export function PhoneFlag({ phone }) {
   parsed.input(phone.trim());
   const candidates = countriesByCallingCode.get(parsed.getCallingCode());
   const country = parsed.getCountry() || (candidates?.length === 1 ? candidates[0] : undefined);
-  const Flag = flags[country];
+  const Flag = /** @type {any} */ (flags[country]);
   return Flag ? <Flag className="phone-flag" title={countryNames.of(country)} aria-hidden="true" /> : null;
 }

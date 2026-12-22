@@ -283,12 +283,12 @@ export async function desktopBackup(session) {
   const files = new Map();
   await convertToTdata(session, {
     path: "/tdata",
-    fs: {
+    fs: /** @type {any} */ ({
       async mkdir() {},
       async writeFile(path, bytes) {
         files.set(path.slice(1), Buffer.from(bytes));
       },
-    },
+    }),
   });
   const zip = new ZipArchive();
   const output = new PassThrough();

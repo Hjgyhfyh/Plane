@@ -6,6 +6,10 @@ const pollInterval = 10_000;
 const revealDuration = 15_000;
 const foreground = () => !document.hidden && document.hasFocus();
 
+/**
+ * @param {string} path
+ * @param {{method?: string, body?: unknown, signal?: AbortSignal}} [options]
+ */
 async function loginRequest(path, { method = "GET", body, signal } = {}) {
   const deadline = AbortSignal.timeout(25_000);
   const response = await fetch(`/api/${path}`, {
@@ -92,6 +96,7 @@ function LoginHistory({ accountId, text, time, revision }) {
   );
 }
 
+/** @param {{accountId: string, locale: string, pause: any, inactive: boolean}} props */
 export function LoginMessages({ accountId, locale, pause, inactive }) {
   const desktop = window.planeDesktop;
   const text = loginEventText[locale];

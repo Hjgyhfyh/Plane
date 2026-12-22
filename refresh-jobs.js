@@ -53,6 +53,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
   }
 
   return {
+    /** @param {any} [body] */
     start(body = {}) {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         throw new RequestError(400, "Укажите аккаунты и поля для проверки.");

@@ -22,6 +22,11 @@ export function sessionStatus(previous, now, success, failure) {
   };
 }
 
+/**
+ * @param {any} client
+ * @param {any} context
+ * @param {{expectedId?: string, readPrevious: (id: string) => any, fields: string[], readableError: (error: any) => any}} options
+ */
 export async function getProfile(client, context, { expectedId, readPrevious, fields, readableError }) {
   const read = (action) => context.read((options) => action(client.withParams(options), options));
   const me = await read((sdk) => sdk.getMe());
