@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from "react";
 import LiquidGlass from "liquid-glass-react";
 import { Check, LoaderCircle, Shield } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { failureMessage } from "./i18n.js";
 
 function fileName(path) {
   return typeof path === "string" ? path.split(/[\\/]/).pop() || path : "";
 }
 
 export function GroupExport({ profiles, onBusy }) {
+  const { t } = useTranslation();
   const desktop = typeof window !== "undefined" ? window.planeDesktop : null;
   const selected = useMemo(() => {
     const seen = new Set();
@@ -31,23 +34,23 @@ export function GroupExport({ profiles, onBusy }) {
     event.preventDefault();
     if (busy) return;
     if (!accounts.length) {
-      setError("Выберите аккаунты для архива.");
+      setError(t("groupExport.selectAccounts"));
       return;
     }
     if (!desktop?.exportBackup) {
-      setError("Защищённый архив доступен в приложении Plane для Windows.");
+      setError(t("groupExport.desktopOnly"));
       return;
     }
     if ([...password].length < 8) {
-      setError("Пароль архива должен содержать не менее 8 символов.");
+      setError(t("groupExport.passwordShort"));
       return;
     }
     if (password !== repeat) {
-      setError("Пароли не совпадают.");
+      setError(t("groupExport.passwordsMismatch"));
       return;
     }
     if (!confirmed) {
-      setError("Подтвердите экспорт выбранных профилей в зашифрованный архив.");
+      setError(t("groupExport.confirmRequired"));
       return;
     }
     setBusy(true);
@@ -63,11 +66,14 @@ export function GroupExport({ profiles, onBusy }) {
         accounts,
       });
       if (result?.canceled) return;
-      if (result?.error) throw new Error(result.error);
-      const sessionsText = result.sessions ? `, сессий: ${result.sessions}` : "";
-      setDone(`Архив сохранён: ${fileName(result.path)}. Профилей: ${result.accounts}${sessionsText}.`);
+      if (result?.error) {
+        throw Object.assign(new Error(result.error), { code: result.code ?? result.error });
+      }
+      setDone(t(result.sessions ? "groupExport.savedSessions" : "groupExport.saved", {
+        file: fileName(result.path), accounts: result.accounts, sessions: result.sessions,
+      }));
     } catch (failure) {
-      setError(failure?.message || "Не удалось создать защищённый архив.");
+      setError(failureMessage(failure, t) || t("groupExport.operationFailed"));
     } finally {
       setBusy(false);
       setPassword("");
@@ -92,41 +98,38 @@ export function GroupExport({ profiles, onBusy }) {
         <div className="group-export-summary-body">
           <Shield aria-hidden="true" />
           <div>
-            <strong>Выбранные профили: {accounts.length}</strong>
-            <p>{names.join(", ")}{rest > 0 ? ` и ещё ${rest}` : ""}</p>
+            <strong>{t("groupExport.selectedCount", { count: accounts.length })}</strong>
+            <p>{names.join(", ")}{rest > 0 ? ` ${t("groupExport.more", { count: rest })}` : ""}</p>
           </div>
         </div>
       </LiquidGlass>
-      <p className="account-help">
-        Только зашифрованный архив .planebackup: открытой выгрузки группы сессий нет.
-        Это копия выбранных профилей, а не всей базы Plane; восстановление заменит текущие данные Plane.
-      </p>
+      <p className="account-help">{t("groupExport.help")}</p>
       <form className="account-form" aria-busy={busy} onSubmit={createArchive}>
         <fieldset disabled={busy}>
           <label className="account-field">
-            <span>Пароль архива</span>
+            <span>{t("groupExport.passwordLabel")}</span>
             <input type="password" name="group-password" autoComplete="new-password" minLength={8} maxLength={256}
               required value={password} onChange={(event) => setPassword(event.target.value)} />
           </label>
           <label className="account-field">
-            <span>Повторите пароль</span>
+            <span>{t("groupExport.repeatLabel")}</span>
             <input type="password" name="group-repeat" autoComplete="new-password" minLength={8} maxLength={256}
               required value={repeat} onChange={(event) => setRepeat(event.target.value)} />
           </label>
-          <div className="backup-options" role="group" aria-label="Состав архива">
+          <div className="backup-options" role="group" aria-label={t("groupExport.optionsAria")}>
             <label className="backup-option">
               <input type="checkbox" checked={sessions} onChange={(event) => setSessions(event.target.checked)} />
-              <span>Действующие сессии выбранных аккаунтов <small>нужно отдельное подтверждение</small></span>
+              <span>{t("groupExport.sessions")} <small>{t("groupExport.sessionsNote")}</small></span>
             </label>
             <label className="backup-option">
               <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-              <span>Подтверждаю экспорт выбранных профилей в зашифрованный архив</span>
+              <span>{t("groupExport.confirm")}</span>
             </label>
           </div>
         </fieldset>
         <button className="primary" type="submit" disabled={busy || !confirmed || !accounts.length}>
           {busy ? <LoaderCircle className="import-spinner" aria-hidden="true" /> : <Shield aria-hidden="true" />}
-          {busy ? "Сохранение…" : "Создать защищённый архив"}
+          {busy ? t("common.saving") : t("groupExport.create")}
         </button>
       </form>
       {done && <p className="backup-success" role="status"><Check aria-hidden="true" />{done}</p>}

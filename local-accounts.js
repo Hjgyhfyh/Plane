@@ -1,3 +1,5 @@
+import { i18next } from "./i18n.js";
+
 export function inactiveSnapshot(list) {
   return list.filter((row) => row.sessionHealth?.state === "inactive")
     .map(({ id, name, sessionVersion }) => ({ id, name: name || id, version: sessionVersion }));
@@ -68,10 +70,15 @@ export async function runLocalBatch(targets, apply, { signal, onProgress } = {})
   };
 }
 
-export function localBatchSummary({ results, done, skipped, failed, cancelled }) {
-  const parts = [`Готово: ${done.length} из ${results.length}.`];
-  if (skipped.length) parts.push(`Пропущено (аккаунт изменён): ${skipped.length}.`);
-  if (failed.length) parts.push(`Ошибок: ${failed.length}.`);
-  if (cancelled) parts.push("Остальные не отправлялись.");
+/**
+ * @param {{ results: any[], done: any[], skipped: any[], failed: any[], cancelled: boolean }} summary
+ * @param {any} [t]
+ */
+export function localBatchSummary({ results, done, skipped, failed, cancelled }, t) {
+  const translate = t || ((key, options) => i18next.t(key, options));
+  const parts = [translate("accounts.localBatch.done", { done: done.length, total: results.length })];
+  if (skipped.length) parts.push(translate("accounts.localBatch.skipped", { count: skipped.length }));
+  if (failed.length) parts.push(translate("accounts.localBatch.failed", { count: failed.length }));
+  if (cancelled) parts.push(translate("accounts.localBatch.cancelled"));
   return parts.join(" ");
 }

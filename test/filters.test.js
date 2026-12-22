@@ -142,6 +142,20 @@ test("keeps exact Stars values through BigInt nanos, filtering and sorting", () 
   assert.equal(ids(filterAccounts(rows, { sort: "az", now })).split(",")[0], "1");
 });
 
+test("account name sorting uses the active locale while keeping the Russian default", () => {
+  const rows = [
+    { id: "1", name: "Яблоко" },
+    { id: "2", name: "Alpha" },
+    { id: "3", name: "上海" },
+    { id: "4", name: "北京" },
+  ];
+  assert.equal(ids(filterAccounts(rows, { sort: "az" })), "1,2,3,4");
+  assert.equal(ids(filterAccounts(rows, { sort: "az", locale: "ru" })), "1,2,3,4");
+  assert.equal(ids(filterAccounts(rows, { sort: "az", locale: "en" })), "2,1,3,4");
+  assert.equal(ids(filterAccounts(rows, { sort: "az", locale: "zh-CN" })), "4,3,2,1");
+  assert.equal(ids(filterAccounts(rows, { sort: "za", locale: "en" })), "4,3,1,2");
+});
+
 test("validates local tags and saved filters and drops damaged stored settings", () => {
   assert.deepEqual(validateTags(["  work ", "vip", "work"]), ["work", "vip"]);
   assert.deepEqual(validateTags([]), []);

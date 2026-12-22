@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { i18next } from "../i18n.js";
 import {
   inactiveSnapshot, localBatchSummary, mergeProfiles, removeFromCatalogue,
   runLocalBatch, sameConfirmation, selectionSnapshot,
@@ -123,4 +124,22 @@ test("local batch runs sequentially, reports progress, cancellation and exact re
   assert.match(text, /Готово: 1 из 3\./);
   assert.match(text, /Пропущено \(аккаунт изменён\): 1\./);
   assert.match(text, /Ошибок: 1\./);
+});
+
+test("local batch summary follows the active locale and keeps Russian as the default fallback", () => {
+  const summary = {
+    results: [{}, {}, {}], done: [{}], skipped: [{}], failed: [{}], cancelled: true,
+  };
+  assert.equal(localBatchSummary(summary),
+    "Готово: 1 из 3. Пропущено (аккаунт изменён): 1. Ошибок: 1. Остальные не отправлялись.");
+  const expected = {
+    en: "Done: 1 of 3. Skipped (account changed): 1. Errors: 1. The rest were not sent.",
+    es: "Listo: 1 de 3. Omitidas (cuenta modificada): 1. Errores: 1. Las demás no se enviaron.",
+    "zh-CN": "完成：1 / 3。 已跳过（账号已更改）：1。 错误：1。 其余未发送。",
+  };
+  for (const [locale, text] of Object.entries(expected)) {
+    const actual = localBatchSummary(summary, i18next.getFixedT(locale));
+    assert.equal(actual, text, locale);
+    assert.doesNotMatch(actual, /[А-Яа-яЁё]/, locale);
+  }
 });

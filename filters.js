@@ -21,8 +21,6 @@ export const defaultFilters = Object.freeze({
   attention: "any",
 });
 
-const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
-
 /**
  * @param {unknown} source
  * @param {string[]} allowed
@@ -217,9 +215,11 @@ const matches = (selected, actual) => selected === "any" || selected === actual;
 
 /**
  * @param {any[]} list
- * @param {{query?: string, premiumOnly?: boolean, filters?: unknown, sort?: string, now?: number}} [options]
+ * @param {{query?: string, premiumOnly?: boolean, filters?: unknown, sort?: string, now?: number, locale?: string}} [options]
  */
-export function filterAccounts(list, { query = "", premiumOnly = false, filters, sort = "recent", now = Date.now() } = {}) {
+export function filterAccounts(list, {
+  query = "", premiumOnly = false, filters, sort = "recent", now = Date.now(), locale = "ru",
+} = {}) {
   const state = normalizeFilters(filters);
   const term = String(query).trim().toLowerCase();
   const visible = (Array.isArray(list) ? list : []).filter((user) => {
@@ -238,7 +238,8 @@ export function filterAccounts(list, { query = "", premiumOnly = false, filters,
   if (sort === "oldest") visible.reverse();
   if (sort === "az" || sort === "za") {
     const direction = sort === "az" ? 1 : -1;
-    visible.sort((a, b) => direction * names.compare(a?.name || a?.username || a?.id || "", b?.name || b?.username || b?.id || ""));
+    const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+    visible.sort((a, b) => direction * collator.compare(a?.name || a?.username || a?.id || "", b?.name || b?.username || b?.id || ""));
   }
   if (sort === "stars") visible.sort(compareStars);
   return visible;
