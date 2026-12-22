@@ -61,7 +61,7 @@ export function PremiumDetails({ user, onProfileChange }) {
                 const value = new FormData(event.currentTarget).get("date");
                 if (value) void save(/** @type {string} */ (value));
               }}>
-                <input type="date" name="date" aria-label="Дата окончания Premium" defaultValue={manual || ""} required />
+                <input type="date" name="date" aria-label="Дата окончания Premium" defaultValue={typeof manual === "string" ? manual : ""} required />
                 <button type="submit" disabled={saving} aria-label="Сохранить дату"><Check aria-hidden="true" /></button>
                 <button type="button" disabled={saving} aria-label="Отменить" onClick={() => setEditing(false)}>
                   <X aria-hidden="true" />
