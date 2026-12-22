@@ -290,7 +290,10 @@ export function telegramRoutes({
   function proxyView() {
     if (!proxyRoute.raw) return { ...publicProxyView(null), updates: updatesRoute };
     if (!proxyRoute.profile) {
-      return { ...invalidProxyView(proxyRoute.error?.message || "PROXY_INVALID"), updates: updatesRoute };
+      return {
+        ...invalidProxyView(proxyRoute.error?.code || "PROXY_INVALID", proxyRoute.error?.params || {}),
+        updates: updatesRoute,
+      };
     }
     return { ...publicProxyView(proxyRoute.profile), updates: updatesRoute };
   }

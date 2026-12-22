@@ -190,7 +190,9 @@ test("makeClient rejects VLESS and never leaks the proxy string with its secret"
   const view = await plane.api("proxy");
   assert.equal(view.status, 200);
   assert.equal(view.body.valid, false);
-  assert.match(view.body.error, /VLESS/);
+  assert.equal(view.body.code, "PROXY_UNSUPPORTED");
+  assert.equal(view.body.error, "PROXY_UNSUPPORTED");
+  assert.doesNotMatch(JSON.stringify(view.body), /[А-Яа-яЁё]/);
   assert.equal(JSON.stringify(view.body).includes(canary), false);
   const response = await plane.api("accounts/101/login-messages", { method: "POST" });
   assert.equal(response.status, 400);

@@ -177,10 +177,12 @@ export function publicProxyView(profile) {
   };
 }
 
-export function invalidProxyView(message) {
+export function invalidProxyView(code = "PROXY_INVALID", params = {}) {
+  const stableCode = typeof code === "string" && code ? code : "PROXY_INVALID";
   return {
     mode: "proxy", protocol: null, configured: true, valid: false,
-    masked: null, warning: null, host: null, port: null, secure: false, error: message,
+    masked: null, warning: null, host: null, port: null, secure: false,
+    error: stableCode, code: stableCode, params: params && typeof params === "object" ? params : {},
   };
 }
 

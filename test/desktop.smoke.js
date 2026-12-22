@@ -130,7 +130,9 @@ async function controlSnapshot(page, labels) {
       active: active?.id || active?.tagName,
       focus: {
         visible: Boolean(active?.matches?.(":focus-visible")),
-        outline: activeStyle.outline,
+        outlineColor: activeStyle.outlineColor,
+        outlineStyle: activeStyle.outlineStyle,
+        outlineWidth: activeStyle.outlineWidth,
         offset: activeStyle.outlineOffset,
       },
     };
@@ -335,7 +337,9 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     assert.equal(await page.evaluate(() => document.activeElement?.id), "close");
     const lockCloseFocus = (await controlSnapshot(page, lockLabels)).focus;
     assert.equal(lockCloseFocus.visible, true);
-    assert.equal(lockCloseFocus.outline, "rgb(255, 255, 255) solid 2px");
+    assert.equal(lockCloseFocus.outlineColor, "rgb(255, 255, 255)");
+    assert.equal(lockCloseFocus.outlineStyle, "solid");
+    assert.equal(lockCloseFocus.outlineWidth, "2px");
     assert.equal(lockCloseFocus.offset, "-2px");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "minimize");

@@ -108,6 +108,9 @@ export function ProxySettings({ onBusy }) {
     return warning ? t("proxy.httpWarning") : "";
   }
 
+  const invalidViewMessage = view.code && hasTextKey(t, `errors.${view.code}`)
+    ? t(`errors.${view.code}`, view.params || {})
+    : t("proxy.invalid");
   const resultClass = result?.ok
     ? (result.routeChecked ? "proxy-result-ok" : "proxy-result-warn")
     : "form-error";
@@ -121,7 +124,7 @@ export function ProxySettings({ onBusy }) {
       </div>
       <div className="proxy-current">
         {loading ? t("proxy.loading") : !view.valid ? (
-          <span className="form-error" role="alert">{view.error || t("proxy.invalid")}</span>
+          <span className="form-error" role="alert">{invalidViewMessage}</span>
         ) : view.configured ? (
           <>{t("proxy.configured")} <code>{view.masked}</code></>
         ) : t("proxy.direct")}
