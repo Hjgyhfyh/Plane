@@ -36,6 +36,7 @@ const BASE_LOCK = {
   opening: "Открываем хранилище…",
   setupMismatch: "Мастер-пароли не совпадают.",
   serviceUnavailable: "Служба Plane недоступна.",
+  controls: "Управление окном",
   minimize: "Свернуть",
   close: "Закрыть Plane",
   helloTitleLocked: "Вход через Windows Hello",
@@ -174,7 +175,9 @@ function applyStrings() {
     const value = key === undefined ? undefined : lock[key];
     if (typeof value === "string" && typeof element.setAttribute === "function") {
       element.setAttribute("aria-label", value);
-      element.setAttribute("title", value);
+      if (typeof element.hasAttribute === "function" && element.hasAttribute("title")) {
+        element.setAttribute("title", value);
+      }
     }
   }
 }
