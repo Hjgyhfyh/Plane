@@ -1,38 +1,58 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import "./theme.css";
 import { Accounts } from "./Accounts.jsx";
+import { applyLocale, i18next, localeFromLanguage } from "./i18n.js";
 import "./desktop.css";
-if (window.planeDesktop) document.documentElement.classList.add("plane-desktop");
-const root = createRoot(document.getElementById("root"));
-
-async function loadConfig() {
-  const response = await fetch("/api/config", { signal: AbortSignal.timeout(5_000) });
-  if (!response.ok) throw new Error("Plane недоступен.");
-  return response.json();
-}
-
-async function checkVersion(version) {
-  try {
-    const current = await loadConfig();
-    if (current.version && current.version !== version) {
-      location.reload();
-      return;
-    }
-  } catch {
-    // The server can be briefly unavailable during an update.
+import "./desktop/window-controls.css";
+if (window.planeDesktop) {
+  document.documentElement.classList.add("plane-desktop");
+  for (const event of ["pointerdown", "keydown", "wheel"]) {
+    window.addEventListener(event, (activity) => {
+      if (activity.isTrusted) window.planeDesktop.activity();
+    }, { passive: true });
   }
-  setTimeout(() => checkVersion(version), 5_000);
+}
+const root = createRoot(document.getElementById("root"));
+/** @type {string | undefined} */
+let version;
+let configRequest = 0;
+
+async function updateConfig() {
+  const request = ++configRequest;
+  const response = await fetch("/api/config", { signal: AbortSignal.timeout(5_000) });
+  if (!response.ok) throw new Error("CONFIG_UNAVAILABLE");
+  const config = await response.json();
+  if (request !== configRequest) return;
+  if (version && config.version && config.version !== version) {
+    location.reload();
+    return;
+  }
+  version = config.version ?? version;
+  await applyLocale(config.locale);
+  document.title = i18next.t("accounts.title");
+  window.planeDesktop?.setLocale?.(config.locale);
+  root.render(<Accounts configured={config.configured} pause={config.pause} initialLocale={config.locale}
+    onPauseAcknowledged={updateConfig} />);
 }
 
-loadConfig()
-  .then((config) => {
-    root.render(<Accounts configured={config.configured} />);
-    if (config.version) setTimeout(() => checkVersion(config.version), 5_000);
-  })
-  .catch(() =>
+async function checkConfig() {
+  try {
+    if (!document.hidden) await updateConfig();
+  } catch {
+    // Keep the catalogue open if the service is briefly unavailable.
+  }
+  setTimeout(checkConfig, 5_000);
+}
+
+updateConfig()
+  .then(() => setTimeout(checkConfig, 5_000))
+  .catch(async () => {
+    // Without the local API, fall back to the system language for the retry screen.
+    await applyLocale(localeFromLanguage(typeof navigator === "undefined" ? "ru" : navigator.language));
     root.render(
       <button onClick={() => location.reload()}>
-        Ошибка подключения · Повторить
+        {i18next.t("startup.retry")}
       </button>,
-    ),
-  );
+    );
+  });

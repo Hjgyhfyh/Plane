@@ -1,31 +1,36 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Send } from "lucide-react";
+import { failureMessage } from "./i18n.js";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { BackupImport } from "./BackupImport.jsx";
 import { post } from "./profiles.js";
 
-const methods = [
-  { id: "phone", label: "По коду" },
-  { id: "backups", label: "Файлы и папки" },
-];
-const deliveryText = {
-  app: "Введите код из сообщения от Telegram.",
-  email: "Введите код из письма Telegram.",
-  call: "Введите код, который Telegram сообщит по телефону.",
-  sms: "Введите код из SMS.",
-  sms_word: "Введите слово из SMS.",
-  sms_phrase: "Введите фразу из SMS.",
-  fragment: "Введите код, полученный в Fragment.",
-};
+/** @typedef {{ file: File, path: string }} BackupFile */
+/** @typedef {{ id: string, stage: string, delivery?: string }} PhoneFlow */
+/** @typedef {{ message?: string, status?: number, code?: string }} UiFailure */
+
+const deliveryKeys = ["app", "email", "call", "sms", "sms_word", "sms_phrase", "fragment"];
+
+/**
+ * @param {{
+ *   initialFiles: BackupFile[] | null,
+ *   onDropHandled: () => void,
+ *   busy: boolean,
+ *   setBusy: (busy: boolean) => void,
+ *   onAdded: (result: any) => void,
+ * }} props
+ */
 export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded }) {
+  const { t } = useTranslation();
   const [method, setMethod] = useState(initialFiles ? "backups" : "phone");
   const [phone, setPhone] = useState("");
-  const [flow, setFlow] = useState(null);
+  const [flow, setFlow] = useState(/** @type {PhoneFlow | null} */ (null));
   const [value, setValue] = useState("");
-  const [error, setError] = useState("");
-  const flowId = useRef(null);
+  const [error, setError] = useState(/** @type {unknown} */ (null));
+  const flowId = useRef(/** @type {string | null} */ (null));
   const submitting = useRef(false);
-  const verification = useRef();
+  const verification = useRef(null);
 
   function resetFlow() {
     const id = flowId.current;
@@ -44,17 +49,19 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
     if (initialFiles?.length && method === "phone") {
       resetFlow();
       setMethod("backups");
-      setError("");
+      setError(null);
     }
   }, [initialFiles, method]);
 
+  /** @param {import("react").FormEvent<HTMLFormElement>} event */
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
+      if (flow) setValue("");
       const response = flow
         ? await post("phone/verify", { id: flow.id, value })
         : await post("phone/start", { phone: phone.replace(/[\s()-]/g, "") });
@@ -68,8 +75,9 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
         onAdded(response);
       }
     } catch (failure) {
-      if (failure.status === 410) resetFlow();
-      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message);
+      const details = /** @type {UiFailure} */ (failure);
+      if (details.status === 410 || details.code === "CODE_EXPIRED") resetFlow();
+      setError(failure);
     } finally {
       setBusy(false);
       submitting.current = false;
@@ -77,21 +85,22 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
   }
 
   const password = flow?.stage === "password";
-  const action = flow ? "Подтвердить" : "Получить код";
+  const action = flow ? t("add.confirm") : t("add.getCode");
+  const delivery = deliveryKeys.includes(flow?.delivery) ? t(`add.delivery.${flow.delivery}`) : t("add.delivery.fallback");
   return (
     <>
-      <h2 id="account-dialog-title">Добавить аккаунт</h2>
-      <div className="methods segmented" role="group" aria-label="Способ добавления">
-        {methods.map(({ id, label }) => (
+      <h2 id="account-dialog-title">{t("accounts.add")}</h2>
+      <div className="methods segmented" role="group" aria-label={t("add.methodGroup")}>
+        {["phone", "backups"].map((id) => (
           <button key={id} type="button" aria-pressed={method === id} disabled={busy}
             onClick={() => {
               if (method === id) return;
               resetFlow();
               setMethod(id);
-              setError("");
+              setError(null);
             }}
           >
-            {label}
+            {id === "phone" ? t("add.methodPhone") : t("add.methodBackups")}
           </button>
         ))}
       </div>
@@ -102,7 +111,7 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
         <fieldset disabled={busy}>
           {!flow && (
             <label className="account-field">
-              <span>Номер телефона</span>
+              <span>{t("add.phoneLabel")}</span>
               <span className="phone-field">
                 <PhoneFlag phone={phone} />
                 <input type="tel" placeholder="+7 999 123-45-67" autoComplete="tel"
@@ -112,27 +121,27 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
           )}
           {flow && (
             <label className="account-field">
-              <span>{password ? "Пароль двухэтапной проверки" : "Код подтверждения"}</span>
-              {!password && <span className="account-help">{deliveryText[flow.delivery] || "Введите код, полученный от Telegram."}</span>}
+              <span>{password ? t("add.passwordLabel") : t("add.codeLabel")}</span>
+              {!password && <span className="account-help">{delivery}</span>}
               <input key={flow.stage} ref={verification} type={password ? "password" : "text"}
-                inputMode={password || ["sms_word", "sms_phrase"].includes(flow.delivery) ? "text" : "numeric"}
-                autoComplete={password ? "current-password" : "one-time-code"}
+                inputMode={password || ["sms_word", "sms_phrase"].includes(flow.delivery ?? "") ? "text" : "numeric"}
+                autoComplete="off"
                 required maxLength={password ? 256 : 80} value={value}
                 onChange={(event) => setValue(event.target.value)} />
             </label>
           )}
         </fieldset>
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {error && <p className="form-error" role="alert">{failureMessage(error, t)}</p>}
         <button className="primary" type="submit" disabled={busy}>
           {!busy && <Send />}
-          {busy ? "Подождите…" : action}
+          {busy ? t("add.wait") : action}
         </button>
         {flow && (
           <button className="change-phone" type="button" disabled={busy} onClick={() => {
-            setError("");
+            setError(null);
             resetFlow();
           }}>
-            Изменить номер
+            {t("add.changePhone")}
           </button>
         )}
       </form>

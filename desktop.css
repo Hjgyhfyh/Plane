@@ -33,10 +33,16 @@
   padding: 17px 15px;
   border: 1px solid var(--glass-edge);
   border-radius: 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
   backdrop-filter: blur(18px) saturate(1.15);
-  box-shadow: var(--glass-light), 0 10px 24px #0b0d1a42;
+  box-shadow: var(--glass-light), var(--shadow-sidebar);
 }
 .plane-desktop nav {
+  flex: 1 1 0;
+  min-height: 118px;
   max-height: none;
 }
 .plane-desktop nav .account-item {
@@ -47,7 +53,7 @@
   font-size: 13px;
 }
 .plane-desktop nav .account-item[aria-pressed="true"] {
-  border-color: #eee7ff43;
+  border-color: var(--selected-border);
 }
 .plane-desktop nav .avatar {
   width: 36px;
@@ -59,7 +65,7 @@
   color: var(--text-muted);
 }
 .plane-desktop nav .inactive-label {
-  color: #ffb3c1;
+  color: var(--danger);
 }
 .plane-desktop aside h1 {
   margin: 8px 3px 12px;
@@ -84,9 +90,7 @@
   left: 18px;
 }
 .sidebar-brand button,
-.desktop-empty-brand button,
-.window-controls,
-.window-controls button {
+.desktop-empty-brand button {
   -webkit-app-region: no-drag;
 }
 .desktop-drag {
@@ -96,36 +100,170 @@
   height: 49px;
   -webkit-app-region: drag;
 }
-.window-controls {
-  position: absolute;
-  z-index: 4;
-  top: 15px;
-  right: 17px;
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--glass-edge);
-  border-radius: 14px;
-  background: var(--glass-clear);
-  box-shadow: var(--glass-light);
+.release-trigger[data-available="true"] {
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.release-dialog {
+  width: min(490px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+.release-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 14px;
+  font-size: 13px;
+}
+.release-status dt, .release-history time {
   color: var(--text-secondary);
 }
-.window-controls button {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 27px;
+.release-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.release-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.release-actions svg {
+  width: 15px;
+  height: 15px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.release-history {
+  min-width: 0;
+}
+.release-history h3 {
+  margin: 16px 0 8px;
+  font-size: 15px;
+}
+.release-history details {
+  min-width: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--glass-edge);
+}
+.release-history summary {
+  border-radius: 8px;
+  cursor: pointer;
+}
+.release-history summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.release-history summary strong {
+  font-variant-numeric: tabular-nums;
+}
+.release-history time {
+  display: inline-block;
+  margin-inline-start: 8px;
+  font-size: 12px;
+}
+.release-notes {
+  min-width: 0;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.release-notes > :first-child {
+  margin-top: 0;
+}
+.release-notes > :last-child {
+  margin-bottom: 0;
+}
+.release-notes p {
+  margin: 8px 0 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.release-notes-fallback {
+  white-space: pre-wrap;
+}
+.release-notes h4,
+.release-notes h5,
+.release-notes h6 {
+  margin: 16px 0 4px;
+  color: var(--text-primary);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.release-notes h4 {
+  font-size: 15px;
+}
+.release-notes h5 {
+  font-size: 14px;
+}
+.release-notes h6 {
+  font-size: 13px;
+}
+.release-notes strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.release-notes em {
+  font-style: italic;
+}
+.release-notes code {
+  padding: 1px 6px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 6px;
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.release-notes pre {
+  max-width: 100%;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--bg-inset);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+.release-notes pre:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.release-notes pre code {
+  display: block;
   padding: 0;
-  border-radius: 10px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  white-space: pre;
+  overflow-wrap: normal;
+  line-height: 1.5;
 }
-.window-controls button:last-child:hover {
-  border-color: #ffc0ca43;
-  background: #ff6c8230;
-  color: #ffe4e8;
+.release-notes ul,
+.release-notes ol {
+  margin: 8px 0 0;
+  padding-inline-start: 20px;
 }
-.window-controls svg {
-  width: 13px;
-  height: 13px;
+.release-notes li {
+  min-width: 0;
+  margin-top: 4px;
+}
+.release-notes li::marker {
+  color: var(--text-muted);
+}
+.release-notes li > ul,
+.release-notes li > ol {
+  margin-top: 4px;
 }
 .plane-desktop .workspace > section {
   width: auto;
@@ -152,8 +290,8 @@
   box-shadow: var(--glass-light);
 }
 .plane-desktop section .remove:hover {
-  color: #ffc2ce;
-  border-color: #ffc2ce50;
+  color: var(--danger);
+  border-color: var(--danger-border);
 }
 .plane-desktop section .id {
   margin: 8px 0 17px;
@@ -180,8 +318,42 @@
 .plane-desktop .window-drop-overlay {
   z-index: 5;
 }
+.plane-desktop .sidebar-brand {
+  gap: 6px;
+}
+.plane-desktop .sidebar-brand .plane-brand {
+  gap: 8px;
+  font-size: 21px;
+}
+.plane-desktop .sidebar-brand .brand-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.plane-desktop .sidebar-brand .app-tools {
+  gap: 6px;
+}
 @media (prefers-reduced-transparency: reduce) {
   .plane-desktop aside {
     backdrop-filter: none;
   }
+}
+
+.plane-desktop .account-name-row {
+  margin-top: 16px;
+}
+.plane-desktop .account-name-row h2 {
+  margin: 0;
+}
+.plane-desktop .account-meta {
+  margin: 8px 0 17px;
+}
+.plane-desktop .account-meta .id {
+  margin: 0;
+}
+.plane-desktop .account-filters {
+  font-size: 11px;
+}
+.plane-desktop .account-notes-wrap {
+  width: min(390px, 100%);
 }

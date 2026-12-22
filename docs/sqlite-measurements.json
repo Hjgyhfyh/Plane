@@ -1,0 +1,633 @@
+{
+  "generatedAt": "2026-12-22T14:20:10.117Z",
+  "settings": {
+    "accounts": 300,
+    "iterations": 200,
+    "httpIterations": 80,
+    "sqlcipherBinding": "configured"
+  },
+  "engines": {
+    "node": "v26.15.0",
+    "betterSqlite3": "12.10.0",
+    "sqlcipherBinding": true,
+    "plain": {
+      "version": "3.53.1",
+      "sourceId": "2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+      "cipherVersion": null,
+      "walResetFixed": true,
+      "journalMode": "memory",
+      "synchronous": 2,
+      "busyTimeout": 5000
+    },
+    "sqlcipher": {
+      "version": "3.55.0",
+      "sourceId": "2026-12-07 14:18:39 d27dbdaf8fad7db6b4bed268dbf87808df8f38d29f07d18b02b850aa737ealt1",
+      "cipherVersion": "4.22.0 community",
+      "walResetFixed": true,
+      "journalMode": "memory",
+      "synchronous": 2,
+      "busyTimeout": 5000
+    }
+  },
+  "benchmarks": {
+    "plainDelete": {
+      "label": "better-sqlite3 rollback journal (DELETE)",
+      "openMs": 15.7097,
+      "population": {
+        "accounts": 300,
+        "ms": 968.0226,
+        "perAccountMs": 3.2267
+      },
+      "operations": {
+        "list": {
+          "samples": 200,
+          "minMs": 8.7178,
+          "p50Ms": 13.6589,
+          "p95Ms": 25.4404,
+          "p99Ms": 35.468,
+          "maxMs": 112.1546,
+          "meanMs": 15.2321
+        },
+        "profile": {
+          "samples": 200,
+          "minMs": 0.0515,
+          "p50Ms": 0.0796,
+          "p95Ms": 0.1666,
+          "p99Ms": 0.2199,
+          "maxMs": 0.3798,
+          "meanMs": 0.0918
+        },
+        "saveUpdate": {
+          "samples": 200,
+          "minMs": 2.1671,
+          "p50Ms": 2.6841,
+          "p95Ms": 3.4942,
+          "p99Ms": 3.7147,
+          "maxMs": 4.1635,
+          "meanMs": 2.7426
+        },
+        "updateProfile": {
+          "samples": 200,
+          "minMs": 2.1014,
+          "p50Ms": 2.5569,
+          "p95Ms": 3.1098,
+          "p99Ms": 3.3638,
+          "maxMs": 4.9923,
+          "meanMs": 2.6232
+        },
+        "pauseWrite": {
+          "samples": 200,
+          "minMs": 1.9604,
+          "p50Ms": 2.2481,
+          "p95Ms": 2.5784,
+          "p99Ms": 2.7755,
+          "maxMs": 3.1198,
+          "meanMs": 2.275
+        },
+        "pauseRead": {
+          "samples": 200,
+          "minMs": 0.0222,
+          "p50Ms": 0.0242,
+          "p95Ms": 0.0468,
+          "p99Ms": 0.141,
+          "maxMs": 0.1617,
+          "meanMs": 0.0304
+        },
+        "loginHistory": {
+          "samples": 120,
+          "minMs": 2.1208,
+          "p50Ms": 2.4754,
+          "p95Ms": 2.8381,
+          "p99Ms": 2.9535,
+          "maxMs": 3.0045,
+          "meanMs": 2.5031
+        }
+      },
+      "http": {
+        "accounts": {
+          "samples": 80,
+          "minMs": 8.5856,
+          "p50Ms": 9.6721,
+          "p95Ms": 14.786,
+          "p99Ms": 31.4504,
+          "maxMs": 31.4504,
+          "meanMs": 11.3107
+        },
+        "config": {
+          "samples": 80,
+          "minMs": 0.3399,
+          "p50Ms": 0.3953,
+          "p95Ms": 0.6224,
+          "p99Ms": 0.7677,
+          "maxMs": 0.7677,
+          "meanMs": 0.433
+        },
+        "accountsAfterWrite": {
+          "samples": 80,
+          "minMs": 10.8363,
+          "p50Ms": 13.6888,
+          "p95Ms": 17.2859,
+          "p99Ms": 22.9208,
+          "maxMs": 22.9208,
+          "meanMs": 13.9154
+        },
+        "languageWrite": {
+          "samples": 50,
+          "minMs": 2.4415,
+          "p50Ms": 2.6619,
+          "p95Ms": 3.1965,
+          "p99Ms": 9.5009,
+          "maxMs": 9.5009,
+          "meanMs": 2.8396
+        }
+      },
+      "filesWhileOpen": {
+        "database": 352256,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 352256
+      },
+      "filesAfterClose": {
+        "database": 352256,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 352256
+      },
+      "database": {
+        "version": "3.53.1",
+        "sourceId": "2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+        "cipherVersion": null,
+        "walResetFixed": true,
+        "journalMode": "delete",
+        "synchronous": 2,
+        "busyTimeout": 5000,
+        "pageSize": 4096,
+        "pageCount": 86,
+        "freelistCount": 0,
+        "userVersion": 5
+      }
+    },
+    "sqlcipherDelete": {
+      "label": "SQLCipher rollback journal (DELETE, wal:false)",
+      "openMs": 44.0662,
+      "population": {
+        "accounts": 300,
+        "ms": 824.4119,
+        "perAccountMs": 2.748
+      },
+      "operations": {
+        "list": {
+          "samples": 200,
+          "minMs": 8.9151,
+          "p50Ms": 9.6573,
+          "p95Ms": 15.6414,
+          "p99Ms": 21.8255,
+          "maxMs": 22.9132,
+          "meanMs": 10.6754
+        },
+        "profile": {
+          "samples": 200,
+          "minMs": 0.0545,
+          "p50Ms": 0.0683,
+          "p95Ms": 0.1525,
+          "p99Ms": 0.1809,
+          "maxMs": 0.2524,
+          "meanMs": 0.0801
+        },
+        "saveUpdate": {
+          "samples": 200,
+          "minMs": 2.065,
+          "p50Ms": 2.2266,
+          "p95Ms": 2.6997,
+          "p99Ms": 2.8101,
+          "maxMs": 3.316,
+          "meanMs": 2.3207
+        },
+        "updateProfile": {
+          "samples": 200,
+          "minMs": 2.1269,
+          "p50Ms": 2.3075,
+          "p95Ms": 2.6314,
+          "p99Ms": 2.9073,
+          "maxMs": 3.2662,
+          "meanMs": 2.3475
+        },
+        "pauseWrite": {
+          "samples": 200,
+          "minMs": 1.9977,
+          "p50Ms": 2.1207,
+          "p95Ms": 2.3625,
+          "p99Ms": 2.4625,
+          "maxMs": 7.2453,
+          "meanMs": 2.1683
+        },
+        "pauseRead": {
+          "samples": 200,
+          "minMs": 0.0259,
+          "p50Ms": 0.0272,
+          "p95Ms": 0.0425,
+          "p99Ms": 0.0699,
+          "maxMs": 0.083,
+          "meanMs": 0.0306
+        },
+        "loginHistory": {
+          "samples": 120,
+          "minMs": 2.0931,
+          "p50Ms": 2.3216,
+          "p95Ms": 2.6745,
+          "p99Ms": 3.1553,
+          "maxMs": 4.102,
+          "meanMs": 2.3652
+        }
+      },
+      "http": {
+        "accounts": {
+          "samples": 80,
+          "minMs": 10.8957,
+          "p50Ms": 14.3252,
+          "p95Ms": 17.4703,
+          "p99Ms": 20.6485,
+          "maxMs": 20.6485,
+          "meanMs": 14.1757
+        },
+        "config": {
+          "samples": 80,
+          "minMs": 0.3608,
+          "p50Ms": 0.3922,
+          "p95Ms": 0.562,
+          "p99Ms": 0.6503,
+          "maxMs": 0.6503,
+          "meanMs": 0.4189
+        },
+        "accountsAfterWrite": {
+          "samples": 80,
+          "minMs": 13.9095,
+          "p50Ms": 17.0915,
+          "p95Ms": 28.3228,
+          "p99Ms": 29.3359,
+          "maxMs": 29.3359,
+          "meanMs": 18.5079
+        },
+        "languageWrite": {
+          "samples": 50,
+          "minMs": 2.461,
+          "p50Ms": 2.8002,
+          "p95Ms": 3.1592,
+          "p99Ms": 4.1059,
+          "maxMs": 4.1059,
+          "meanMs": 2.8334
+        }
+      },
+      "filesWhileOpen": {
+        "database": 364544,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 364544
+      },
+      "filesAfterClose": {
+        "database": 364544,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 364544
+      },
+      "database": {
+        "version": "3.55.0",
+        "sourceId": "2026-12-07 14:18:39 d27dbdaf8fad7db6b4bed268dbf87808df8f38d29f07d18b02b850aa737ealt1",
+        "cipherVersion": "4.22.0 community",
+        "walResetFixed": true,
+        "journalMode": "delete",
+        "synchronous": 2,
+        "busyTimeout": 5000,
+        "pageSize": "4096",
+        "pageCount": 89,
+        "freelistCount": 0,
+        "userVersion": 5
+      }
+    },
+    "sqlcipherWalDefault": {
+      "label": "SQLCipher WAL default after checks (synchronous=FULL, busy_timeout=250, journal_size_limit=4 MiB)",
+      "openMs": 48.2244,
+      "population": {
+        "accounts": 300,
+        "ms": 262.0671,
+        "perAccountMs": 0.8736
+      },
+      "operations": {
+        "list": {
+          "samples": 200,
+          "minMs": 1.8969,
+          "p50Ms": 2.0021,
+          "p95Ms": 4.7463,
+          "p99Ms": 5.0131,
+          "maxMs": 6.1291,
+          "meanMs": 2.55
+        },
+        "profile": {
+          "samples": 200,
+          "minMs": 0.0067,
+          "p50Ms": 0.0069,
+          "p95Ms": 0.0107,
+          "p99Ms": 0.012,
+          "maxMs": 0.0329,
+          "meanMs": 0.0074
+        },
+        "saveUpdate": {
+          "samples": 200,
+          "minMs": 0.5014,
+          "p50Ms": 0.5916,
+          "p95Ms": 0.9429,
+          "p99Ms": 13.4372,
+          "maxMs": 14.0822,
+          "meanMs": 0.9261
+        },
+        "updateProfile": {
+          "samples": 200,
+          "minMs": 0.5303,
+          "p50Ms": 0.5973,
+          "p95Ms": 0.6716,
+          "p99Ms": 0.8099,
+          "maxMs": 0.9406,
+          "meanMs": 0.607
+        },
+        "pauseWrite": {
+          "samples": 200,
+          "minMs": 0.4948,
+          "p50Ms": 0.5436,
+          "p95Ms": 0.6376,
+          "p99Ms": 0.8059,
+          "maxMs": 0.9625,
+          "meanMs": 0.5574
+        },
+        "pauseRead": {
+          "samples": 200,
+          "minMs": 0.0028,
+          "p50Ms": 0.0029,
+          "p95Ms": 0.003,
+          "p99Ms": 0.0111,
+          "maxMs": 0.0221,
+          "meanMs": 0.0031
+        },
+        "loginHistory": {
+          "samples": 120,
+          "minMs": 0.5413,
+          "p50Ms": 0.7215,
+          "p95Ms": 0.852,
+          "p99Ms": 0.9429,
+          "maxMs": 0.9466,
+          "meanMs": 0.7177
+        }
+      },
+      "http": {
+        "accounts": {
+          "samples": 80,
+          "minMs": 3.8412,
+          "p50Ms": 4.249,
+          "p95Ms": 7.3788,
+          "p99Ms": 8.5844,
+          "maxMs": 8.5844,
+          "meanMs": 4.7211
+        },
+        "config": {
+          "samples": 80,
+          "minMs": 0.2481,
+          "p50Ms": 0.3287,
+          "p95Ms": 0.3864,
+          "p99Ms": 0.6166,
+          "maxMs": 0.6166,
+          "meanMs": 0.3319
+        },
+        "accountsAfterWrite": {
+          "samples": 80,
+          "minMs": 4.4198,
+          "p50Ms": 5.2594,
+          "p95Ms": 8.1369,
+          "p99Ms": 10.2867,
+          "maxMs": 10.2867,
+          "meanMs": 5.6757
+        },
+        "languageWrite": {
+          "samples": 50,
+          "minMs": 0.8099,
+          "p50Ms": 0.9896,
+          "p95Ms": 1.1787,
+          "p99Ms": 1.6453,
+          "maxMs": 1.6453,
+          "meanMs": 0.9942
+        }
+      },
+      "filesWhileOpen": {
+        "database": 364544,
+        "wal": 4148872,
+        "shm": 32768,
+        "journal": 0,
+        "total": 4546184
+      },
+      "filesAfterClose": {
+        "database": 364544,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 364544
+      },
+      "database": {
+        "version": "3.55.0",
+        "sourceId": "2026-12-07 14:18:39 d27dbdaf8fad7db6b4bed268dbf87808df8f38d29f07d18b02b850aa737ealt1",
+        "cipherVersion": "4.22.0 community",
+        "walResetFixed": true,
+        "journalMode": "wal",
+        "synchronous": 2,
+        "busyTimeout": 250,
+        "pageSize": "4096",
+        "pageCount": 89,
+        "freelistCount": 0,
+        "userVersion": 5
+      }
+    }
+  },
+  "contention": {
+    "binding": true,
+    "scenarios": [
+      {
+        "label": "reader during EXCLUSIVE writer, timeout 5000",
+        "bank": "delete",
+        "lock": "exclusive",
+        "holdMs": 500,
+        "timeoutMs": 5000,
+        "ok": true,
+        "elapsedMs": 511.4932
+      },
+      {
+        "label": "reader during EXCLUSIVE writer, timeout 250",
+        "bank": "delete",
+        "lock": "exclusive",
+        "holdMs": 1000,
+        "timeoutMs": 250,
+        "ok": false,
+        "elapsedMs": 756.0469,
+        "code": "SQLITE_BUSY"
+      },
+      {
+        "label": "writer during IMMEDIATE writer, timeout 5000",
+        "bank": "delete",
+        "lock": "immediate",
+        "holdMs": 500,
+        "timeoutMs": 5000,
+        "ok": true,
+        "elapsedMs": 542.9376
+      },
+      {
+        "label": "writer during IMMEDIATE writer, timeout 250",
+        "bank": "delete",
+        "lock": "immediate",
+        "holdMs": 1000,
+        "timeoutMs": 250,
+        "ok": false,
+        "elapsedMs": 354.6103,
+        "code": "SQLITE_BUSY"
+      },
+      {
+        "label": "reader during EXCLUSIVE writer, timeout 5000",
+        "bank": "wal",
+        "lock": "exclusive",
+        "holdMs": 500,
+        "timeoutMs": 5000,
+        "ok": true,
+        "elapsedMs": 0.1361
+      },
+      {
+        "label": "reader during EXCLUSIVE writer, timeout 250",
+        "bank": "wal",
+        "lock": "exclusive",
+        "holdMs": 1000,
+        "timeoutMs": 250,
+        "ok": true,
+        "elapsedMs": 0.1656
+      },
+      {
+        "label": "writer during IMMEDIATE writer, timeout 5000",
+        "bank": "wal",
+        "lock": "immediate",
+        "holdMs": 500,
+        "timeoutMs": 5000,
+        "ok": true,
+        "elapsedMs": 541.9523
+      },
+      {
+        "label": "writer during IMMEDIATE writer, timeout 250",
+        "bank": "wal",
+        "lock": "immediate",
+        "holdMs": 1000,
+        "timeoutMs": 250,
+        "ok": false,
+        "elapsedMs": 355.6099,
+        "code": "SQLITE_BUSY"
+      }
+    ]
+  },
+  "snapshot": {
+    "binding": true,
+    "writerJournalMode": "wal",
+    "walFileBytes": 37112,
+    "naiveMainFileCopyRows": [
+      "701",
+      "702"
+    ],
+    "sqlcipherExportSnapshotRows": [
+      "701",
+      "702",
+      "703"
+    ],
+    "snapshotMs": 12.455,
+    "snapshotBytes": 106496
+  },
+  "walJournal": {
+    "binding": true,
+    "commits": 1200,
+    "elapsedMs": 776.96,
+    "perCommitMs": 0.6475,
+    "journalSizeLimitBytes": 4194304,
+    "autoCheckpointPages": 1000,
+    "maxWalBytesObserved": 4120032,
+    "walSamples": 48,
+    "filesWhileOpen": {
+      "database": 106496,
+      "wal": 4120032,
+      "shm": 32768,
+      "journal": 0,
+      "total": 4259296
+    }
+  },
+  "maintenance": {
+    "deleted": {
+      "connections": 2000,
+      "pauses": 500
+    },
+    "maintenanceMs": 4.3918,
+    "repeatMs": 0.1111,
+    "repeated": {
+      "connections": 0,
+      "pauses": 0
+    },
+    "optimizeMs": 2.2845,
+    "optimizeResult": [],
+    "remaining": {
+      "connections": 2,
+      "pauses": 3,
+      "history": 10
+    },
+    "keep": {
+      "equalLeaseStillBlocks": true,
+      "activeLeaseStillBlocks": true,
+      "futurePause": {
+        "code": "FLOOD_WAIT",
+        "retryAt": 1800000060000,
+        "scope": "key:future"
+      },
+      "permanentPause": {
+        "code": "AUTH_KEY_DUPLICATED",
+        "retryAt": null,
+        "scope": "key:permanent"
+      },
+      "unknownPause": {
+        "code": "FLOOD_WAIT_UNKNOWN",
+        "retryAt": null,
+        "scope": "global",
+        "resumeAfter": 1800000060000
+      },
+      "historyEvents": 1
+    },
+    "sizes": {
+      "beforeBytes": 303104,
+      "afterBytes": 303104,
+      "during": {
+        "database": 303104,
+        "wal": 0,
+        "shm": 0,
+        "journal": 0,
+        "total": 303104
+      }
+    }
+  },
+  "vacuum": {
+    "binding": true,
+    "accountsBefore": 200,
+    "accountsAfter": 10,
+    "beforeBytes": 1028096,
+    "afterBytes": 155648,
+    "savedBytes": 872448,
+    "vacuumMs": 22.7853,
+    "snapshotValid": true,
+    "snapshotBytes": 155648
+  },
+  "networkWait": {
+    "refreshState": "updated",
+    "accountsDuringWaitMs": 1.5047,
+    "languageWriteDuringWaitMs": 3.0628,
+    "secondConnectionWriteDuringWaitMs": 2.5364,
+    "secondConnectionTimeoutMs": 300
+  }
+}

@@ -1,25 +1,22 @@
-import { execFile, fork, spawn } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants, createWriteStream } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { parseEnv, promisify } from "node:util";
+import { parseEnv } from "node:util";
+import { vaultPaths } from "./vault-paths.js";
 
-const repository = "Hjgyhfyh/Plane";
-const branch = "main";
-const versionPattern = /^[a-f0-9]{40}$/;
-const installedVersionPattern = /^(?:[a-f0-9]{40}|local-[a-f0-9]{64})$/;
-const updateInterval = 120_000;
+/** @typedef {{ code?: string, message?: string }} NodeError */
+/** @typedef {import("node:child_process").ChildProcess} ChildProcess */
+
 const source = dirname(fileURLToPath(import.meta.url));
-const data = resolve(process.env.LOCALAPPDATA || join(process.env.USERPROFILE, "AppData", "Local"), "Plane");
+const data = resolve(process.env.LOCALAPPDATA || join(/** @type {string} */ (process.env.USERPROFILE), "AppData", "Local"), "Plane");
 const installation = join(data, "app");
 const versions = join(installation, "versions");
-const currentFile = join(installation, "current");
 const settings = join(data, ".env");
 const npm = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
 const system = join(process.env.SystemRoot || "C:\\Windows", "System32");
@@ -30,34 +27,35 @@ for (const name of ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "PLANE_TELEGRAM_PROX
   delete shellEnv[name];
 }
 
+/** @type {ChildProcess | undefined} */
 let server;
 let address = "";
+/** @type {number | undefined} */
 let port;
-let current;
 
-class GitHubError extends Error {}
-
-const exec = promisify(execFile);
-
+/** @param {string} path @returns {Promise<string>} */
 async function optionalText(path) {
   try {
     return await readFile(path, "utf8");
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (/** @type {NodeError} */ (error).code !== "ENOENT") throw error;
     return "";
   }
 }
 
+/** @returns {Promise<number>} */
 async function prepareSettings() {
   try {
     await copyFile(join(source, ".env"), settings, constants.COPYFILE_EXCL);
   } catch (error) {
-    if (error.code !== "ENOENT" && error.code !== "EEXIST") throw error;
-    if (error.code === "ENOENT") {
+    const failure = /** @type {NodeError} */ (error);
+    if (failure.code !== "ENOENT" && failure.code !== "EEXIST") throw error;
+    if (failure.code === "ENOENT") {
       try {
         await copyFile(join(source, ".env.example"), settings, constants.COPYFILE_EXCL);
       } catch (exampleError) {
-        if (exampleError.code !== "ENOENT" && exampleError.code !== "EEXIST") throw exampleError;
+        const exampleFailure = /** @type {NodeError} */ (exampleError);
+        if (exampleFailure.code !== "ENOENT" && exampleFailure.code !== "EEXIST") throw exampleError;
       }
     }
   }
@@ -68,47 +66,7 @@ async function prepareSettings() {
   return configured;
 }
 
-async function requestGitHub(url, { file, timeout }) {
-  const accept = file ? "application/zip" : "application/vnd.github+json";
-  try {
-    const response = await fetch(url, {
-      headers: { Accept: accept },
-      signal: AbortSignal.timeout(timeout * 1000),
-    });
-    if (!response.ok) throw new GitHubError(`${new URL(url).hostname} вернул HTTP ${response.status}.`);
-    if (file) await pipeline(response.body, createWriteStream(file));
-    else return await response.text();
-  } catch (error) {
-    if (error instanceof GitHubError) throw error;
-    try {
-      const { stdout } = await exec(join(system, "curl.exe"), [
-        "--disable", "--fail", "--silent", "--show-error", "--location",
-        "--proto", "=https", "--proto-redir", "=https",
-        "--connect-timeout", "8", "--max-time", String(timeout),
-        "--header", "Accept: " + accept,
-        ...(file ? ["--output", file] : []),
-        url,
-      ], { env: shellEnv, windowsHide: true });
-      return stdout;
-    } catch (fallback) {
-      const detail = error.cause?.code ?? fallback.code ?? error.name;
-      throw new GitHubError(`Не удалось подключиться к ${new URL(url).hostname} (${detail}).`);
-    }
-  }
-}
-
-async function getGithubVersion() {
-  const metadata = await requestGitHub(`https://api.github.com/repos/${repository}/commits/${branch}`, { timeout: 15 });
-  let sha;
-  try {
-    sha = JSON.parse(metadata).sha;
-  } catch {
-    throw new GitHubError("Не удалось прочитать ответ GitHub.");
-  }
-  if (!versionPattern.test(sha)) throw new GitHubError("GitHub вернул неизвестную версию.");
-  return sha;
-}
-
+/** @returns {Promise<{ version: string, files: Array<[string, Buffer]> }>} */
 async function readBundledSources() {
   const entries = await readdir(source, { withFileTypes: true });
   const names = entries.filter((entry) => entry.isFile() && (
@@ -118,48 +76,65 @@ async function readBundledSources() {
   if (!["server.js", "index.html", "package.json", "package-lock.json"].every((name) => names.includes(name))) {
     throw new Error("Для локального запуска распакуйте весь ZIP-архив Plane и запустите Start Plane.cmd из этой папки.");
   }
-  const files = await Promise.all(names.map(async (name) => [name, await readFile(join(source, name))]));
+  let publicNames = [];
+  try {
+    publicNames = (await readdir(join(source, "public"), { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /^[\w-]+\.(?:js|css|html)$/.test(entry.name))
+      .map((entry) => entry.name).sort();
+  } catch (error) {
+    if (/** @type {NodeError} */ (error).code !== "ENOENT") throw error;
+  }
+  let desktopNames = [];
+  try {
+    desktopNames = (await readdir(join(source, "desktop"), { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /^[\w-]+\.(?:jsx?|mjs|cjs|css|html|ps1)$/.test(entry.name))
+      .map((entry) => entry.name).sort();
+  } catch (error) {
+    if (/** @type {NodeError} */ (error).code !== "ENOENT") throw error;
+  }
+  const files = await Promise.all([
+    ...names.map(async (name) => /** @type {[string, Buffer]} */ ([name, await readFile(join(source, name))])),
+    ...publicNames.map(async (name) => /** @type {[string, Buffer]} */ ([`public/${name}`, await readFile(join(source, "public", name))])),
+    ...desktopNames.map(async (name) => /** @type {[string, Buffer]} */ ([`desktop/${name}`, await readFile(join(source, "desktop", name))])),
+  ]);
   const hash = createHash("sha256");
   for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);
   return { version: "local-" + hash.digest("hex"), files };
 }
 
+/** @param {string} command @param {string[]} args @param {string} cwd @returns {Promise<void>} */
 function run(command, args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env: shellEnv, stdio: "inherit", windowsHide: true });
     child.once("error", reject);
     child.once("close", (code) => {
-      if (code === 0) resolve();
+      if (code === 0) resolve(undefined);
       else reject(new Error(`Команда завершилась с кодом ${code}: ${args[0]}`));
     });
   });
 }
 
+/** @param {string} path @returns {Promise<void>} */
 async function removeInstallDirectory(path) {
   const target = resolve(path);
   if (dirname(target) !== versions) throw new Error("Неверная папка установки.");
   await rm(target, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function prepareVersion(version, bundle) {
+/** @param {{ version: string, files: Array<[string, Buffer]> }} bundle @returns {Promise<void>} */
+async function prepareVersion({ version, files }) {
   const target = join(versions, version);
   const abi = process.versions.modules;
   if (await optionalText(join(target, ".node-abi")) === abi) return;
 
-  const isBundled = version.startsWith("local-");
-  console.log(isBundled ? "Plane · сборка из скачанной папки" : `Plane · подготовка версии ${version.slice(0, 7)}`);
+  console.log("Plane · сборка из скачанной папки");
   const stage = await mkdtemp(join(versions, "staging-"));
   try {
-    if (isBundled) {
-      const snapshot = bundle ?? await readBundledSources();
-      if (snapshot.version !== version) throw new Error("Исходники локальной версии изменились.");
-      await Promise.all(snapshot.files.map(([name, bytes]) => writeFile(join(stage, name), bytes)));
-    } else {
-      const archive = join(stage, "source.zip");
-      await requestGitHub(`https://codeload.github.com/${repository}/zip/${version}`, { file: archive, timeout: 45 });
-      await run(join(system, "tar.exe"), ["-xf", archive, "--strip-components", "1"], stage);
-      await rm(archive);
-    }
+    await Promise.all(files.map(async ([name, bytes]) => {
+      const path = join(stage, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, bytes);
+    }));
     await run(process.execPath, [npm, "ci", "--include=dev", "--no-audit", "--no-fund"], stage);
     await run(process.execPath, [npm, "run", "build"], stage);
     await writeFile(join(stage, ".node-abi"), abi);
@@ -170,21 +145,23 @@ async function prepareVersion(version, bundle) {
   }
 }
 
+/** @param {number} preferred @returns {Promise<number>} */
 async function findPort(preferred) {
   const probe = createServer();
   try {
     probe.listen(preferred, "127.0.0.1");
     await once(probe, "listening");
   } catch (error) {
-    if (error.code !== "EADDRINUSE") throw error;
+    if (/** @type {NodeError} */ (error).code !== "EADDRINUSE") throw error;
     probe.listen(0, "127.0.0.1");
     await once(probe, "listening");
   }
-  const { port: available } = probe.address();
-  await new Promise((resolve) => probe.close(resolve));
+  const { port: available } = /** @type {import("node:net").AddressInfo} */ (probe.address());
+  await new Promise((resolve) => probe.close(() => resolve(undefined)));
   return available;
 }
 
+/** @returns {Promise<void>} */
 async function stopServer() {
   const child = server;
   server = undefined;
@@ -199,18 +176,21 @@ async function stopServer() {
   }
 }
 
+/** @param {string} version @returns {Promise<void>} */
 async function startServer(version) {
-  server = fork("server.js", ["--prod"], {
+  const child = fork("server.js", ["--prod"], {
     cwd: join(versions, version),
-    env: { ...process.env, PLANE_ENV_FILE: settings, PLANE_PORT: String(port), PLANE_VERSION: version },
+    env: { ...shellEnv, PLANE_DATA_DIR: data, PLANE_ENV_FILE: settings, PLANE_PORT: String(port), PLANE_VERSION: version },
     windowsHide: true,
   });
+  server = child;
+  /** @type {Error | undefined} */
   let spawnError;
-  server.once("error", (error) => { spawnError = error; });
+  child.once("error", (error) => { spawnError = error; });
   try {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (spawnError) throw spawnError;
-      if (server.exitCode !== null) break;
+      if (child.exitCode !== null) break;
       try {
         const response = await fetch(address + "/api/config", { signal: AbortSignal.timeout(500) });
         if (response.ok && (await response.json()).version === version) return;
@@ -219,40 +199,14 @@ async function startServer(version) {
       }
       await delay(250);
     }
-    throw new Error("Новая версия Plane не запустилась.");
+    throw new Error("Локальная служба Plane не запустилась.");
   } catch (error) {
     await stopServer();
     throw error;
   }
 }
 
-async function installUpdate(version, bundle) {
-  if (version === current && server?.exitCode === null) return;
-  const previous = current;
-  await prepareVersion(version, bundle);
-  await stopServer();
-  try {
-    await startServer(version);
-    const next = join(installation, "next");
-    await writeFile(next, version);
-    await rename(next, currentFile);
-    current = version;
-  } catch (error) {
-    await stopServer();
-    if (previous && previous !== version) {
-      console.log("Plane · возвращаю предыдущую версию");
-      await startServer(previous);
-    }
-    throw error;
-  }
-
-  for (const entry of await readdir(versions, { withFileTypes: true })) {
-    if (entry.isDirectory() && installedVersionPattern.test(entry.name) && entry.name !== version && entry.name !== previous) {
-      await removeInstallDirectory(join(versions, entry.name)).catch(() => {});
-    }
-  }
-}
-
+/** @param {string} url */
 function openBrowser(url) {
   const browser = spawn(join(system, "rundll32.exe"), ["url.dll,FileProtocolHandler", url], {
     stdio: "ignore",
@@ -262,13 +216,18 @@ function openBrowser(url) {
   browser.unref();
 }
 
+/** @returns {Promise<void>} */
 async function main() {
+  const { key, marker, recovery } = vaultPaths(data);
+  if ([key, marker, recovery].some((file) => existsSync(file))) {
+    throw new Error("Это хранилище защищено. Запустите установленное приложение Plane для Windows.");
+  }
   const lock = createServer((socket) => socket.end(address && server ? address : ""));
   lock.listen(pipePath);
   try {
     await once(lock, "listening");
   } catch (error) {
-    if (error.code !== "EADDRINUSE") throw error;
+    if (/** @type {NodeError} */ (error).code !== "EADDRINUSE") throw error;
     const connection = connect(pipePath).setEncoding("utf8");
     let url = "";
     for await (const chunk of connection) url += chunk;
@@ -289,41 +248,24 @@ async function main() {
   port = await findPort(preferred);
   address = `http://127.0.0.1:${port}`;
   if (port !== preferred) console.log(`Порт ${preferred} занят. Plane откроется на ${port}.`);
-  const saved = await optionalText(currentFile);
-  if (installedVersionPattern.test(saved)) {
-    try {
-      await prepareVersion(saved);
-      await startServer(saved);
-      current = saved;
-    } catch (error) {
-      console.log(`Не удалось запустить установленную версию. ${error.message}`);
-    }
-  }
-  if (!current) {
-    try {
-      await installUpdate(await getGithubVersion());
-    } catch (error) {
-      if (!(error instanceof GitHubError)) throw error;
-      console.log(`Plane · ${error.message} Запускаю скачанную копию.`);
-      const bundle = await readBundledSources();
-      await installUpdate(bundle.version, bundle);
-    }
-  }
+  const bundle = await readBundledSources();
+  await prepareVersion(bundle);
+  await startServer(bundle.version);
   openBrowser(address);
 
   while (true) {
+    if (server?.exitCode === null && server.signalCode === null) await once(server, "exit");
+    await delay(5_000);
     try {
-      if (!server?.pid || server.exitCode !== null || server.signalCode !== null) await startServer(current);
-      await installUpdate(await getGithubVersion());
+      await startServer(bundle.version);
     } catch (error) {
-      console.log(`Plane · проверка обновлений. ${error.message}`);
+      console.log(`Plane · ${/** @type {NodeError} */ (error).message}`);
     }
-    await delay(updateInterval);
   }
 }
 
 main().catch(async (error) => {
-  console.error(`Plane · ${error.message}`);
+  console.error(`Plane · ${/** @type {NodeError} */ (error).message}`);
   await stopServer();
   process.exit(1);
 });

@@ -1,0 +1,45 @@
+name: Windows x64
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.15.1
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run desktop:build
+      - name: Verify the installed application
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -LiteralPath release -Filter 'Plane-Setup-*-x64.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Plane installer is missing.' }
+          $install = Join-Path $env:RUNNER_TEMP 'plane-installed'
+          $env:PLANE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'plane-unconfigured'
+          $installer = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Plane installer returned $($installer.ExitCode)." }
+          $env:PLANE_TEST_EXECUTABLE = Join-Path $install 'Plane.exe'
+          npm run test:desktop
+          exit $LASTEXITCODE
+      - name: Verify DPAPI isolation across Windows profiles
+        shell: powershell
+        run: .\test\windows-profile-smoke.ps1
