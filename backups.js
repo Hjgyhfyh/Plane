@@ -31,6 +31,7 @@ function accountStore(db) {
   const allAccounts = db.prepare(`SELECT ${accountColumns} ${accountTables} ORDER BY l.added_at DESC, a.rowid DESC`);
   const getTags = db.prepare("SELECT tag FROM account_tags WHERE account_id = ? ORDER BY tag").pluck();
   const readSession = db.prepare("SELECT session, version FROM account_sessions WHERE account_id = ?");
+  const sessionVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
   const credentials = db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1");
   const saveCredentials = db.prepare(`INSERT INTO telegram_credentials (id, apiId, apiHash) VALUES (1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET apiId = excluded.apiId, apiHash = excluded.apiHash`);
@@ -45,9 +46,6 @@ function accountStore(db) {
   const setState = db.prepare(`INSERT INTO account_state (account_id, health, freshness) VALUES (?, ?, ?)
     ON CONFLICT(account_id) DO UPDATE SET health = excluded.health, freshness = excluded.freshness`);
   const setPremiumEnd = db.prepare("UPDATE account_local SET premium_ends_on = ?, premium_source = ? WHERE account_id = ?");
-  const setPremiumActive = db.prepare("UPDATE accounts SET profile = json_set(profile, '$.premium', json(?)) WHERE id = ?");
-  const setHealth = db.prepare(`UPDATE account_state SET health = ?
-    WHERE account_id IN (SELECT account_id FROM account_sessions WHERE account_id = ? AND session = ?)`);
   const readHealth = db.prepare("SELECT account_id AS id, health FROM account_state");
   const updateStoredProfile = db.prepare("UPDATE accounts SET profile = ?, updated = ? WHERE id = ?");
 
@@ -55,14 +53,12 @@ function accountStore(db) {
     ON CONFLICT(key) DO UPDATE SET owner = excluded.owner, expires = excluded.expires
     WHERE session_connections.expires < ?`);
   const renewConnection = db.prepare("UPDATE session_connections SET expires = ? WHERE key = ? AND owner = ? AND expires >= ?");
-  const ownsConnection = db.prepare("SELECT 1 FROM session_connections WHERE key = ? AND owner = ? AND expires >= ?");
   const releaseConnection = db.prepare("DELETE FROM session_connections WHERE key = ? AND owner = ?");
   const readPause = db.prepare("SELECT code, retry_at AS retryAt, scope FROM network_pauses WHERE scope = ?");
   const writePause = db.prepare(`INSERT INTO network_pauses (scope, code, retry_at) VALUES (?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET code = excluded.code, retry_at = excluded.retry_at
     WHERE network_pauses.retry_at IS NOT NULL AND
       (excluded.retry_at IS NULL OR network_pauses.retry_at <= excluded.retry_at)`);
-  const clearPause = db.prepare("DELETE FROM network_pauses WHERE scope = ? AND code = ?");
   const inactive = "id IN (SELECT account_id FROM account_state WHERE json_extract(health, '$.state') = 'inactive')";
   const removeInactive = db.prepare(`DELETE FROM accounts WHERE ${inactive} RETURNING id`).pluck();
   const removeOneInactive = db.prepare(`DELETE FROM accounts WHERE id = ? AND ${inactive} RETURNING id`).pluck();
@@ -116,19 +112,15 @@ function accountStore(db) {
     save,
     updateProfile,
     setPremiumEnd: (id, date) => setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0,
-    setPremiumActive: (id, active) => setPremiumActive.run(JSON.stringify(active), id),
     health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
-    setHealth: (id, session, health) => setHealth.run(JSON.stringify(health), id, session),
     acquireConnection: (key, owner, now) => acquireConnection.run(key, owner, now + 120_000, now).changes > 0,
     renewConnection: (key, owner, now) => renewConnection.run(now + 120_000, key, owner, now).changes > 0,
-    ownsConnection: (key, owner, now) => Boolean(ownsConnection.get(key, owner, now)),
     releaseConnection: (key, owner) => releaseConnection.run(key, owner),
     pause(scope, now = Date.now()) {
       const row = readPause.get(scope);
       return row && (row.retryAt === null || row.retryAt > now) ? row : null;
     },
     setPause: (scope, code, retryAt) => writePause.run(scope, code, retryAt),
-    clearPause: (scope, code) => clearPause.run(scope, code),
     removeInactive: (id) => id ? removeOneInactive.all(id) : removeInactive.all(),
     list: () => allAccounts.all().map(decode),
     profile(id) {
@@ -136,6 +128,7 @@ function accountStore(db) {
       return row ? decode(row) : null;
     },
     sessionEntry: (id) => readSession.get(id),
+    sessionVersion: (id) => sessionVersion.get(id),
     session: (id) => readSession.get(id)?.session,
     remove: (id) => remove.run(id),
   };

@@ -16,11 +16,28 @@ export async function readSettings(file) {
 }
 
 export async function startPlane({
-  directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory,
+  directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions,
 } = {}) {
   const settings = await readSettings(settingsFile);
   const backups = openBackups(directory);
   let vite;
+  const telegram = telegramRoutes({
+    backups,
+    clientFactory,
+    queueOptions,
+    proxyUrl: settings.PLANE_TELEGRAM_PROXY,
+    environmentCredentials: {
+      apiId: Number(settings.TELEGRAM_API_ID),
+      apiHash: settings.TELEGRAM_API_HASH || "",
+    },
+  });
+  let stopping;
+  function closeResources() {
+    return stopping ??= telegram.stop().finally(async () => {
+      backups.close();
+      await vite?.close();
+    });
+  }
 
   const app = express();
   app.disable("x-powered-by");
@@ -46,15 +63,7 @@ export async function startPlane({
       return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
     }
     next();
-  }, telegramRoutes({
-    backups,
-    clientFactory,
-    proxyUrl: settings.PLANE_TELEGRAM_PROXY,
-    environmentCredentials: {
-      apiId: Number(settings.TELEGRAM_API_ID),
-      apiHash: settings.TELEGRAM_API_HASH || "",
-    },
-  }));
+  }, telegram);
 
   try {
     if (assets) {
@@ -68,14 +77,15 @@ export async function startPlane({
       const listener = app.listen(port ?? Number(process.env.PLANE_PORT || settings.PLANE_PORT || 5173),
         "127.0.0.1", (error) => error ? reject(error) : resolve(listener));
     });
-    server.once("close", () => {
-      backups.close();
-      void vite?.close();
-    });
+    server.once("close", () => { void closeResources().catch(() => {}); });
+    server.shutdown = async () => {
+      const closing = closeResources();
+      await new Promise((resolve) => server.close(resolve));
+      await closing;
+    };
     return server;
   } catch (error) {
-    backups.close();
-    await vite?.close();
+    await closeResources();
     throw error;
   }
 }

@@ -9,7 +9,7 @@ export async function post(path, body) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(result.error || "Не удалось связаться с Plane.");
-    error.status = response.status;
+    Object.assign(error, { status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope });
     throw error;
   }
   return result;
@@ -19,26 +19,31 @@ async function accountRequest(path = "", options) {
   const response = await fetch("/api/accounts" + path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || "Не удалось связаться с локальным хранилищем Plane.");
+    throw Object.assign(new Error(body.error || "Не удалось связаться с локальным хранилищем Plane."),
+      { status: response.status, code: body.code, retryAt: body.retryAt, scope: body.scope });
   }
   return response;
 }
 
-export async function listProfiles() {
-  return (await accountRequest()).json();
+export async function listProfiles(signal) {
+  return (await accountRequest("", { signal })).json();
 }
 
-export async function listSessionHealth(signal) {
-  return (await accountRequest("/health", { signal })).json();
+export async function refreshStatus(id, signal) {
+  return (await accountRequest(`/refresh/${id}`, { signal })).json();
+}
+
+export function startRefresh(options) {
+  return post("accounts/refresh", options);
+}
+
+export async function cancelRefresh(id) {
+  return (await accountRequest(`/refresh/${id}`, { method: "DELETE" })).json();
 }
 
 export async function deleteInactive(id) {
   const path = id ? `/${id}/inactive` : "/inactive";
   return (await accountRequest(path, { method: "DELETE" })).json();
-}
-
-export async function accountPremium(id, signal) {
-  return (await accountRequest(`/${id}/premium`, { signal })).json();
 }
 
 export async function deleteProfile(id) {

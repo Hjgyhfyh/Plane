@@ -6,5 +6,5 @@ const server = await startPlane({
 });
 console.log(`http://127.0.0.1:${server.address().port}`);
 if (process.connected) {
-  process.once("disconnect", () => server.close());
+  process.once("disconnect", () => { void server.shutdown(); });
 }

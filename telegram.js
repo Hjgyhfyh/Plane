@@ -1,16 +1,18 @@
-import { createHash, randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
 import { Router, json } from "express";
 import multer from "multer";
-import { ChatPhoto, MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
+import { MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
 import { Long } from "@mtcute/core";
-import { readStringSession } from "@mtcute/core/utils.js";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
-import { isCalendarDate, premiumDetails } from "./premium.js";
-import { inactiveSession, sessionNeedsCheck } from "./session-health.js";
+import { isCalendarDate } from "./premium.js";
+import { inactiveSession } from "./session-health.js";
 import { RequestError } from "./request-error.js";
 import { desktopSessions, readSession } from "./session-import.js";
+import { createRefreshJobs } from "./refresh-jobs.js";
+import { getProfile, profileFields, sessionStatus } from "./telegram-profile.js";
+import { createTelegramQueue, interrupted, pauseFailure, staleSession } from "./telegram-queue.js";
+import { sessionKey, withOwnedSession } from "./telegram-session.js";
 
 function telegramError(error) {
   if (error instanceof RequestError || error instanceof BackupInputError) return error;
@@ -45,58 +47,32 @@ function telegramError(error) {
   return new RequestError(502, "Не удалось получить ответ от Telegram. Повторите попытку.");
 }
 
-function validCredentials({ apiId, apiHash }) {
+function validCredentials({ apiId, apiHash } = {}) {
   return Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash);
 }
 
-async function getProfile(client) {
-  const profileClient = client.withParams({
-    timeout: 15_000,
-    abortSignal: AbortSignal.timeout(15_000),
-    floodSleepThreshold: 0,
+function requestSignal(res) {
+  const controller = new AbortController();
+  if (res.destroyed) controller.abort(interrupted());
+  res.once("close", () => {
+    if (!res.writableFinished) controller.abort(interrupted());
   });
-  const me = await profileClient.getMe();
-  if (me.isBot) throw new RequestError(400, "Выберите сессию личного аккаунта Telegram.");
-  const [password, stars] = await Promise.allSettled([
-    profileClient.call({ _: "account.getPassword" }),
-    profileClient.call({ _: "payments.getStarsStatus", peer: { _: "inputPeerSelf" } }),
-  ]);
-  const balance = stars.status === "fulfilled" ? stars.value.balance : null;
-  let photo = "";
-  if (me.raw.photo?._ === "userProfilePhoto") {
-    const location = new ChatPhoto({ _: "inputPeerSelf" }, me.raw.photo).small;
-    const bytes = await client.downloadAsBuffer(location, {
-      abortSignal: AbortSignal.timeout(15_000),
-    });
-    if (!bytes.length) throw new RequestError(502, "Не удалось загрузить фото профиля. Повторите попытку.");
-    photo = "data:image/jpeg;base64," + Buffer.from(bytes).toString("base64");
-  }
-  return {
-    id: String(me.id),
-    name: [me.firstName, me.lastName].filter(Boolean).join(" "),
-    username: me.usernames?.find((item) => item.active)?.username || "",
-    photo,
-    premium: me.isPremium,
-    sessionHealth: { state: "active", checkedAt: Date.now() },
-    phone: me.phoneNumber ? "+" + me.phoneNumber : null,
-    twoFactor: password.status === "fulfilled" ? Boolean(password.value.hasPassword) : null,
-    stars: balance?._ === "starsAmount" ? {
-      amount: balance.amount.toString(),
-      nanos: balance.nanos,
-    } : null,
-  };
+  return controller.signal;
 }
+
+const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
 
 export function telegramRoutes({
   backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
+  queueOptions,
 }) {
   const api = Router();
+  const queue = createTelegramQueue({ ...queueOptions, backups });
   let credentials = backups.credentials() ?? environmentCredentials;
   const flows = new Map();
-  const premiumChecks = new Map();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
-  let checkingSessions = false;
+  let closing = false;
   const makeClient = () => clientFactory({
     ...credentials,
     ...(proxyUrl ? { transport: proxyTransportFromUrl(new URL(proxyUrl)) } : {}),
@@ -105,77 +81,56 @@ export function telegramRoutes({
     logLevel: 0,
     initConnectionOptions: { deviceModel: "Plane" },
   });
-  const request = (client) => client.withParams({
-    timeout: 20_000,
-    abortSignal: AbortSignal.timeout(20_000),
-    floodSleepThreshold: 0,
-  });
-  const destroy = (client) => client.destroy().catch(() => {});
 
-  async function withSession(session, operation, skipBusy = false) {
-    const data = typeof session === "string" ? readStringSession(session) : session;
-    const key = createHash("sha256").update(data.authKey).digest("hex");
-    const owner = randomUUID();
-    const deadline = Date.now() + 3000;
-    while (!backups.acquireConnection(key, owner, Date.now())) {
-      if (skipBusy) return null;
-      if (Date.now() >= deadline) throw new RequestError(409, "Сессия занята другим запросом Plane. Повторите попытку.");
-      await delay(150);
-    }
-
-    let client;
-    try {
-      client = makeClient();
-      await client.importSession(session);
-      return await operation(client);
-    } finally {
-      if (client) await destroy(client);
-      backups.releaseConnection(key, owner);
-    }
+  function owned(session, key, context, work) {
+    return withOwnedSession({ backups, makeClient, session, key, context }, work);
   }
 
-  async function checkSession(id) {
-    const stored = backups.session(id);
-    if (!stored) return;
-    let health;
-    try {
-      const users = await withSession(stored, (client) =>
-        request(client).call({ _: "users.getUsers", id: [{ _: "inputUserSelf" }] }), true);
-      if (!users) return;
-      const self = users.find((item) => item._ === "user" && String(item.id) === id);
-      if (self?.deleted) {
-        health = inactiveSession({ text: "USER_DEACTIVATED" });
-      } else if (self) {
-        health = { state: "active" };
-      } else {
-        health = { state: "unknown", reason: "Telegram не подтвердил профиль для этой сессии." };
+  async function refresh({ id, version, fields }, signal) {
+    const stored = backups.sessionEntry(id);
+    if (!stored || stored.version !== version) throw staleSession();
+    const key = sessionKey(stored.session);
+    return queue.run({ key: JSON.stringify(["refresh", id, version, fields]), target: key, accountId: id, signal }, async (ctx) => {
+      if (backups.sessionVersion(id) !== version) throw staleSession();
+      const previous = backups.profile(id);
+      let update;
+      try {
+        update = await owned(stored.session, key, ctx, async (client, context) => {
+          const value = await getProfile(client, context, { expectedId: id, previous, fields, readableError: telegramError });
+          context.assertCurrent();
+          const saved = backups.updateProfile(id, version, value.profile, value.health, value.freshness);
+          if (!saved) throw staleSession();
+          return value;
+        });
+      } catch (error) {
+        ctx.signal.throwIfAborted();
+        const failure = telegramError(error);
+        const health = sessionStatus(previous?.sessionHealth, ctx.now(), false, failure);
+        if (!backups.updateProfile(id, version, {}, health, {})) throw staleSession();
+        return {
+          state: "failed", code: health.code, reason: health.reason, retryAt: health.retryAt,
+          scope: health.scope, lastSuccessAt: health.lastSuccessAt, transient: Boolean(failure.transient),
+        };
       }
-    } catch (error) {
-      health = inactiveSession(error) || { state: "unknown", reason: telegramError(error).message };
-    }
-    backups.setHealth(id, stored, { ...health, checkedAt: Date.now() });
+      const { health, failures } = update;
+      return {
+        state: failures.length ? "partial" : "updated", code: health.code ?? "OK", reason: health.reason,
+        retryAt: health.retryAt ?? null, scope: health.scope ?? null, lastSuccessAt: health.lastSuccessAt,
+        transient: failures.some(({ failure }) => failure.transient),
+        fields: failures.map(({ field }) => field),
+      };
+    });
   }
 
-  async function checkSessions(rows) {
-    if (checkingSessions || !validCredentials(credentials)) return;
-    const due = rows.filter(({ health }) => sessionNeedsCheck(health));
-    if (!due.length) return;
-    checkingSessions = true;
-    try {
-      for (let offset = 0; offset < due.length; offset += 2) {
-        await Promise.allSettled(due.slice(offset, offset + 2).map(({ id }) => checkSession(id)));
-        if (offset + 2 < due.length) await delay(350, undefined, { ref: false });
-      }
-    } finally {
-      checkingSessions = false;
-    }
-  }
+  const batch = createRefreshJobs({ backups, queue, refresh });
 
+  api.use((_, res, next) => closing ? res.status(423).json({ error: "Хранилище Plane закрывается." }) : next());
   api.get("/config", (_, res) => res.json({
     configured: validCredentials(credentials),
     version: process.env.PLANE_VERSION || null,
+    pause: queue.pause(),
   }));
-  api.post("/config", json({ limit: "4kb" }), (req, res) => {
+  api.post("/config", json({ limit: "4kb" }), async (req, res) => {
     const id = typeof req.body?.apiId === "string" ? req.body.apiId.trim() : "";
     const hash = typeof req.body?.apiHash === "string" ? req.body.apiHash.trim().toLowerCase() : "";
     const next = { apiId: /^\d+$/.test(id) ? Number(id) : NaN, apiHash: hash };
@@ -184,41 +139,64 @@ export function telegramRoutes({
     }
     backups.saveCredentials(next.apiId, next.apiHash);
     credentials = next;
+    await Promise.all([batch.stop(), queue.cancelAll(), ...Array.from(flows.keys(), (id) => closeFlow(id))]);
     res.json({ configured: true });
   });
   api.get("/accounts", (_, res) => res.json(backups.list()));
-  api.get("/accounts/health", (_, res) => {
-    const rows = backups.health();
-    void checkSessions(rows);
-    res.json(rows);
-  });
+  api.get("/accounts/health", (_, res) => res.json(backups.health()));
+
   api.delete("/accounts/inactive", (_, res) => {
     const removed = backups.removeInactive();
-    removed.forEach((id) => premiumChecks.delete(id));
+    removed.forEach((id) => queue.cancelAccount(id));
     res.json({ removed });
   });
   api.delete("/accounts/:id/inactive", (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
     const removed = backups.removeInactive(req.params.id);
     if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
-    premiumChecks.delete(req.params.id);
+    queue.cancelAccount(req.params.id);
     res.json({ removed });
   });
   api.delete("/accounts/:id", (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    queue.cancelAccount(req.params.id);
     backups.remove(req.params.id);
-    premiumChecks.delete(req.params.id);
     res.sendStatus(204);
   });
   api.post("/accounts/:id/backup/:format", async (req, res) => {
     const { id, format } = req.params;
-    if (!/^\d+$/.test(id) || !["session", "tdata"].includes(format)) {
+    if (!accountId(id) || !["session", "tdata"].includes(format)) {
       throw new RequestError(404, "Формат резервной копии не найден.");
     }
-    const session = backups.session(id);
-    if (!session) throw new RequestError(404, "Локальная сессия не найдена.");
+    const entry = backups.sessionEntry(id);
+    if (!entry) throw new RequestError(404, "Локальная сессия не найдена.");
     const desktop = format === "tdata";
-    const bytes = desktop ? await desktopBackup(session) : telethonBackup(session);
+    const bytes = desktop ? await desktopBackup(entry.session) : telethonBackup(entry.session);
+    if (closing || backups.sessionVersion(id) !== entry.version) throw staleSession();
     res.attachment(`plane-${id}.${desktop ? "tdata.zip" : "session"}`).send(bytes);
   });
+
+  api.get("/accounts/:id/premium", (req, res) => {
+    const profile = accountId(req.params.id) && backups.profile(req.params.id);
+    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    res.json(profile.premiumDetails ?? { active: Boolean(profile.premium), months: null, status: null, date: null });
+  });
+  api.post("/accounts/:id/premium-end", json({ limit: "4kb" }), (req, res) => {
+    const { date } = req.body ?? {};
+    if (date !== null && !isCalendarDate(date)) throw new RequestError(400, "Укажите дату окончания Premium.");
+    if (!accountId(req.params.id) || !backups.setPremiumEnd(req.params.id, date)) {
+      throw new RequestError(404, "Аккаунт не найден.");
+    }
+    res.json({ date });
+  });
+
+  api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {
+    if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
+    res.status(202).json(batch.start(req.body ?? {}));
+  });
+  api.get("/accounts/refresh/:job", (req, res) => res.json(batch.get(req.params.job)));
+  api.delete("/accounts/refresh/:job", (req, res) => res.json(batch.cancel(req.params.job)));
+
   api.use((_, res, next) => {
     if (!validCredentials(credentials)) {
       return res.status(503).json({ error: "Добавьте API ID и API Hash в настройках Plane." });
@@ -226,57 +204,43 @@ export function telegramRoutes({
     next();
   }, json({ limit: "4kb" }));
 
-  api.get("/accounts/:id/premium", async (req, res) => {
-    const id = req.params.id;
-    const session = /^\d+$/.test(id) && backups.session(id);
-    if (!session) throw new RequestError(404, "Локальная сессия не найдена.");
-
-    let check = premiumChecks.get(id);
-    if (!check || Date.now() >= check.expires) {
-      const read = () => withSession(session, async (client) => {
-          const api = request(client);
-          const promo = await api.call({ _: "help.getPremiumPromo" });
-          const user = promo.users.find((item) => item._ === "user" && String(item.id) === id);
-          return premiumDetails(promo, user ? Boolean(user.premium) : Boolean((await api.getMe()).isPremium));
-      });
-      check = { expires: Date.now() + 5 * 60_000, result: read() };
-      premiumChecks.set(id, check);
-    }
-    try {
-      const details = await check.result;
-      if (premiumChecks.get(id) === check) backups.setPremiumActive(id, details.active);
-      res.json(details);
-    } catch (error) {
-      if (premiumChecks.get(id) === check) premiumChecks.delete(id);
-      throw error;
-    }
-  });
-
-  api.post("/accounts/:id/premium-end", (req, res) => {
-    const { date } = req.body ?? {};
-    if (date !== null && !isCalendarDate(date)) throw new RequestError(400, "Укажите дату окончания Premium.");
-    if (!/^\d+$/.test(req.params.id) || !backups.setPremiumEnd(req.params.id, date)) {
-      throw new RequestError(404, "Аккаунт не найден.");
-    }
-    res.json({ date });
-  });
-
-  api.get("/accounts/:id/login-messages", async (req, res) => {
-    if (!/^\d+$/.test(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
-    const session = backups.session(req.params.id);
-    if (!session) throw new RequestError(404, "Локальная сессия не найдена.");
-    const messages = await withSession(session, (client) => request(client).getHistory(
-      { _: "inputPeerUser", userId: Long.fromNumber(777000), accessHash: Long.ZERO },
-      { limit: 10 },
-    ));
+  api.post("/accounts/:id/login-messages", async (req, res) => {
+    const { id } = req.params;
+    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    const stored = backups.sessionEntry(id);
+    if (!stored) throw new RequestError(404, "Локальная сессия не найдена.");
+    const key = sessionKey(stored.session);
+    const messages = await queue.run({
+      key: JSON.stringify(["codes", id, stored.version]), target: key, accountId: id, signal: requestSignal(res),
+    }, async (ctx) => {
+      if (backups.sessionVersion(id) !== stored.version) throw staleSession();
+      try {
+        return await owned(stored.session, key, ctx, async (client, context) => {
+          const rows = await context.read((options) => client.withParams(options).getHistory(
+            { _: "inputPeerUser", userId: Long.fromNumber(777000), accessHash: Long.ZERO }, { limit: 10 },
+          ));
+          context.assertCurrent();
+          return rows;
+        });
+      } catch (error) {
+        const inactive = inactiveSession(error);
+        if (inactive && !ctx.signal.aborted) {
+          const profile = backups.profile(id);
+          const failure = telegramError(error);
+          backups.updateProfile(id, stored.version, {}, sessionStatus(profile?.sessionHealth, ctx.now(), false, failure), {});
+        }
+        throw error;
+      }
+    });
+    if (backups.sessionVersion(id) !== stored.version) throw staleSession();
     res.json(messages.filter((message) => message.text).map((message) => ({
-        id: message.id,
-        text: message.text,
-        date: message.date.toISOString(),
-        code: (message.raw.entities || [])
-          .filter((entity) => entity._ === "messageEntityBold")
-          .map((entity) => message.text.slice(entity.offset, entity.offset + entity.length))
-          .find((value) => /^\d{5,6}$/.test(value)) || null,
+      id: message.id,
+      text: message.text,
+      date: message.date.toISOString(),
+      code: (message.raw.entities || [])
+        .filter((entity) => entity._ === "messageEntityBold")
+        .map((entity) => message.text.slice(entity.offset, entity.offset + entity.length))
+        .find((value) => /^\d{5,6}$/.test(value)) || null,
     })));
   });
 
@@ -284,37 +248,67 @@ export function telegramRoutes({
     limits: { files, fileSize, fields, fieldSize: 1024 },
     storage: multer.memoryStorage(),
   });
-  const importProfile = (session) => withSession(session, async (client) => {
-      const profile = await getProfile(client);
-      const stored = backups.save(profile, await client.exportSession());
-      premiumChecks.delete(profile.id);
-      return stored;
-  });
+
+  function importProfile(session, signal) {
+    const key = sessionKey(session);
+    return queue.run({ key: "import:" + key, target: key, signal }, (ctx) => {
+      return owned(session, key, ctx, async (client, context) => {
+        const value = await getProfile(client, context, { fields: Object.keys(profileFields), readableError: telegramError });
+        const exported = await client.exportSession();
+        context.assertCurrent();
+        if (value.health.state === "inactive") throw value.failures.at(-1).failure;
+        const profile = backups.save({ ...value.profile, sessionHealth: value.health }, exported, value.freshness);
+        return { profile, failures: value.failures };
+      });
+    });
+  }
+
   function limitImports(_, res, next) {
+    const pause = queue.pause();
+    if (pause) throw pauseFailure(pause);
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
     activeImports++;
-    res.once("finish", () => activeImports--);
-    res.once("close", () => {
-      if (!res.writableFinished) activeImports--;
-    });
+    res.once("close", () => activeImports--);
     next();
   }
+
+  async function finishImport(res, jobs, issues = []) {
+    const signal = requestSignal(res);
+    const profiles = new Map();
+    let skipped = issues.length;
+    let lastFailure;
+    for (const [index, read] of jobs.entries()) {
+      if (signal.aborted || closing) return;
+      try {
+        const { profile, failures } = await importProfile(await read(), signal);
+        profiles.set(profile.id, profile);
+        issues.push(...failures.map(({ failure }) => failure.message));
+        lastFailure = failures.find(({ failure }) => failure.scope === "global")?.failure;
+      } catch (error) {
+        const failure = telegramError(error);
+        skipped++;
+        issues.push(failure.message);
+        lastFailure = failure;
+      }
+      if (lastFailure?.scope === "global") {
+        skipped += jobs.length - index - 1;
+        break;
+      }
+    }
+    if (!profiles.size) throw lastFailure ?? new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
+    res.json({
+      profiles: [...profiles.values()], skipped, issues: [...new Set(issues)].slice(0, 3),
+      ...(lastFailure?.scope === "global" && { code: lastFailure.code, retryAt: lastFailure.retryAt, scope: lastFailure.scope }),
+    });
+  }
+
   api.post("/import/session", limitImports, upload(1, 16 * 1024 * 1024, 0).single("session"), async (req, res) => {
-    res.json({ profiles: [await importProfile(readSession(req.file))] });
+    await finishImport(res, [() => readSession(req.file)]);
   });
   api.post("/import/tdata", limitImports, upload(32, 128 * 1024, 1).array("files", 32), async (req, res) => {
-    const passcode = req.body?.passcode || "";
-    if (typeof passcode !== "string") throw new RequestError(400, "Проверьте локальный код-пароль.");
-    const jobs = await desktopSessions(req.files || [], passcode);
-    const results = await Promise.allSettled(jobs.map(async (read) => importProfile(await read())));
-    const profiles = new Map(results.flatMap((result) =>
-      result.status === "fulfilled" ? [[result.value.id, result.value]] : [],
-    ));
-    if (!profiles.size) throw results[0].reason;
-    res.json({
-      profiles: [...profiles.values()],
-      skipped: results.filter((result) => result.status === "rejected").length,
-    });
+    const passcode = req.body?.passcode ?? "";
+    if (typeof passcode !== "string" || passcode.length > 256) throw new RequestError(400, "Проверьте локальный код-пароль.");
+    await finishImport(res, await desktopSessions(req.files || [], passcode));
   });
 
   api.post("/import/backups", limitImports, uploadBackups, async (req, res) => {
@@ -325,9 +319,8 @@ export function telegramRoutes({
     const { sources, issues } = await collectBackupSources(req.files || []);
     const jobs = [];
     for (const source of sources) {
-      if (source.type === "session") {
-        jobs.push(async () => readSession(source.file));
-      } else {
+      if (source.type === "session") jobs.push(() => readSession(source.file));
+      else {
         try {
           jobs.push(...await desktopSessions(source.files, passcode));
         } catch (error) {
@@ -335,47 +328,49 @@ export function telegramRoutes({
         }
       }
     }
-    if (jobs.length > 100) {
-      throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
-    }
-
-    const profiles = new Map();
-    for (let offset = 0; offset < jobs.length && !res.destroyed; offset += 3) {
-      const results = await Promise.allSettled(jobs.slice(offset, offset + 3).map(async (read) => importProfile(await read())));
-      for (const result of results) {
-        if (result.status === "fulfilled") profiles.set(result.value.id, result.value);
-        else issues.push(telegramError(result.reason).message);
-      }
-    }
-    if (!profiles.size) throw new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
-    res.json({ profiles: [...profiles.values()], skipped: issues.length, issues: [...new Set(issues)].slice(0, 3) });
+    if (jobs.length > 100) throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
+    await finishImport(res, jobs, issues);
   });
 
-  async function closeFlow(id) {
+  function closeFlow(id, cancel = true) {
     const flow = flows.get(id);
     if (!flow) return;
     flows.delete(id);
+    if (cancel) flow.controller.abort(interrupted());
     clearTimeout(flow.timer);
-    try {
-      if (flow.authorized) {
-        await flow.client.withParams({ timeout: 3_000, abortSignal: AbortSignal.timeout(3_000) }).logOut();
+    return disposeFlow(flow);
+  }
+
+  function disposeFlow(flow) {
+    return flow.closed ??= Promise.resolve().then(() => flow.client?.destroy()).catch(() => {});
+  }
+
+  async function phoneStep(res, id, flow, work) {
+    const signal = AbortSignal.any([requestSignal(res), flow.controller.signal]);
+    return queue.run({ key: "phone:" + id, target: "phone:" + id, signal }, async (ctx) => {
+      const abort = () => { void disposeFlow(flow); };
+      ctx.signal.addEventListener("abort", abort, { once: true });
+      try {
+        ctx.signal.throwIfAborted();
+        flow.client ??= makeClient();
+        return await work(ctx, (fn) => ctx.call((options) => fn(flow.client.withParams(options))));
+      } finally {
+        ctx.signal.removeEventListener("abort", abort);
+        if (ctx.signal.aborted || flow.controller.signal.aborted) await disposeFlow(flow);
       }
-    } catch {
-      // The profile is usable even if Telegram did not confirm logout.
-    } finally {
-      await destroy(flow.client);
-    }
+    });
   }
-  async function finishPhone(res, id, flow) {
-    flow.authorized = true;
-    const profile = await getProfile(flow.client);
+
+  async function finishPhone(id, flow, ctx) {
+    const value = await getProfile(flow.client, ctx, { fields: Object.keys(profileFields), readableError: telegramError });
     const session = await flow.client.exportSession();
-    flow.authorized = false;
-    await closeFlow(id);
-    const stored = backups.save(profile, session);
-    premiumChecks.delete(stored.id);
-    res.json({ profiles: [stored] });
+    ctx.signal.throwIfAborted();
+    if (value.health.state === "inactive") throw value.failures.at(-1).failure;
+    const profile = backups.save({ ...value.profile, sessionHealth: value.health }, session, value.freshness);
+    await closeFlow(id, false);
+    return { profiles: [profile] };
   }
+
   api.post("/phone/start", async (req, res) => {
     const phone = req.body?.phone;
     if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) {
@@ -385,25 +380,24 @@ export function telegramRoutes({
       throw new RequestError(429, "Для этого входа уже запрошен код. Дождитесь завершения попытки.");
     }
     const id = randomUUID();
-    const client = makeClient();
-    const flow = { client, phone, stage: "code", attempts: 0, busy: true };
+    const flow = { phone, controller: new AbortController(), stage: "code", attempts: 0, busy: true };
     flows.set(id, flow);
     let keep = false;
     try {
-      const code = await request(client).sendCode({ phone });
-      if (!("phoneCodeHash" in code)) return await finishPhone(res, id, flow);
-      if (code.type === "email_required" || code.type === "firebase") {
-        throw new RequestError(422, "Завершите настройку входа в официальном приложении Telegram и повторите попытку.");
-      }
-      flow.hash = code.phoneCodeHash;
-      flow.delivery = code.type;
-      flow.timer = setTimeout(() => {
-        if (flow.busy) flow.expired = true;
-        else void closeFlow(id);
-      }, lifetime);
-      flow.timer.unref();
-      keep = true;
-      res.json({ id, stage: flow.stage, delivery: code.type });
+      const result = await phoneStep(res, id, flow, async (ctx, call) => {
+        const code = await call((client) => client.sendCode({ phone }));
+        if (!("phoneCodeHash" in code)) return finishPhone(id, flow, ctx);
+        if (code.type === "email_required" || code.type === "firebase") {
+          throw new RequestError(422, "Завершите настройку входа в официальном приложении Telegram и повторите попытку.");
+        }
+        flow.hash = code.phoneCodeHash;
+        flow.delivery = code.type;
+        flow.timer = setTimeout(() => { void closeFlow(id); }, lifetime);
+        flow.timer.unref();
+        keep = true;
+        return { id, stage: flow.stage, delivery: code.type };
+      });
+      res.json(result);
     } finally {
       flow.busy = false;
       if (!keep) await closeFlow(id);
@@ -412,52 +406,52 @@ export function telegramRoutes({
   api.post("/phone/verify", async (req, res) => {
     const { id, value } = req.body || {};
     const flow = flows.get(id);
-    if (!flow || flow.expired) throw new RequestError(410, "Срок действия кода истёк. Запросите новый.");
+    if (!flow) throw new RequestError(410, "Срок действия кода истёк. Запросите новый.");
     if (flow.busy) throw new RequestError(409, "Дождитесь завершения проверки.");
     if (typeof value !== "string" || !value.trim() || value.length > (flow.stage === "password" ? 256 : 80)) {
       throw new RequestError(400, flow.stage === "password" ? "Введите пароль Telegram." : "Введите код Telegram.");
     }
     flow.busy = true;
-    flow.attempts++;
-    let keep = true;
-    try {
-      const client = request(flow.client);
+    const outcome = await phoneStep(res, id, flow, async (ctx, call) => {
+      flow.attempts++;
       if (flow.stage === "password") {
-        await client.checkPassword(value);
+        await call((client) => client.checkPassword(value));
       } else if (flow.delivery === "email") {
-        const auth = await client.call({
+        const auth = await call((client) => client.call({
           _: "auth.signIn",
           phoneNumber: flow.phone,
           phoneCodeHash: flow.hash,
           emailVerification: { _: "emailVerificationCode", code: value.trim() },
-        });
+        }));
         await flow.client.notifyLoggedIn(auth);
       } else {
-        await client.signIn({ phone: flow.phone, phoneCodeHash: flow.hash, phoneCode: value.trim() });
+        await call((client) => client.signIn({ phone: flow.phone, phoneCodeHash: flow.hash, phoneCode: value.trim() }));
       }
-      keep = false;
-      await finishPhone(res, id, flow);
-    } catch (error) {
+      try {
+        return await finishPhone(id, flow, ctx);
+      } catch (error) {
+        await closeFlow(id, false);
+        throw error;
+      }
+    }).catch(async (error) => {
       if (/SESSION_PASSWORD_NEEDED/.test(error?.text || error?.message || "") && flow.stage === "code") {
         flow.stage = "password";
         flow.attempts = 0;
-        return res.json({ id, stage: flow.stage });
+        return { id, stage: flow.stage };
       }
       const failure = telegramError(error);
-      if (!keep) throw new RequestError(410, failure.message + " Для повторного входа запросите новый код.");
-      if (failure.status === 410 || flow.attempts >= 5) {
-        keep = false;
-        if (flow.attempts >= 5) throw new RequestError(410, "Слишком много попыток. Запросите новый код.");
+      if (failure.status === 410 || flow.attempts >= 5 || flow.closed) {
+        await closeFlow(id);
+        if (flow.attempts >= 5 && failure.status === 400) {
+          throw new RequestError(410, "Слишком много попыток. Запросите новый код.");
+        }
       }
       throw failure;
-    } finally {
-      flow.busy = false;
-      if (!keep || flow.expired) await closeFlow(id);
-    }
+    }).finally(() => { flow.busy = false; });
+    res.json(outcome);
   });
   api.post("/phone/cancel", async (req, res) => {
-    const id = req.body?.id;
-    if (!flows.get(id)?.busy) await closeFlow(id);
+    await closeFlow(req.body?.id);
     res.sendStatus(204);
   });
 
@@ -467,9 +461,17 @@ export function telegramRoutes({
     if (error instanceof multer.MulterError) {
       failure = new RequestError(400, "Не удалось принять файлы. Проверьте формат и размер.");
     } else if (error.type?.startsWith("entity.")) {
-      failure = new RequestError(400, "Проверьте данные для входа.");
+      failure = new RequestError(400, "Проверьте данные для запроса.");
     }
-    res.status(failure.status).json({ error: failure.message });
+    if (res.destroyed) return;
+    res.status(failure.status).json({
+      error: failure.message,
+      ...(failure.code && { code: failure.code, retryAt: failure.retryAt ?? null, scope: failure.scope ?? null }),
+    });
   });
+  api.stop = async () => {
+    closing = true;
+    await Promise.all([batch.stop(), queue.stop(), ...Array.from(flows.keys(), (id) => closeFlow(id))]);
+  };
   return api;
 }

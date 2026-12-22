@@ -206,6 +206,63 @@ nav .account-item {
 }
 .account-list-row {
   position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+.refresh-account-select {
+  accent-color: #bfb9e5;
+  width: 14px;
+  height: 14px;
+  margin: 0 2px 4px 0;
+}
+.account-refresh {
+  margin-bottom: 9px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.refresh-actions,
+.refresh-fields,
+.account-refresh-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.account-refresh button,
+.account-refresh-profile button {
+  border: 1px solid var(--glass-edge);
+  border-radius: 8px;
+  padding: 5px 7px;
+  background: var(--glass-clear);
+  font-size: 12px;
+}
+.account-refresh details {
+  margin-top: 5px;
+}
+.account-refresh summary {
+  cursor: pointer;
+}
+.account-refresh p {
+  margin: 4px 0;
+}
+.refresh-fields label {
+  display: flex;
+  align-items: center;
+}
+.refresh-results {
+  max-height: 5rem;
+  overflow: auto;
+  margin: 4px 0;
+  padding-left: 15px;
+}
+.account-refresh-profile {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.account-refresh-profile small {
+  color: var(--text-secondary);
 }
 .account-list-row[data-inactive="true"] .account-item {
   padding-right: 42px;

@@ -1,0 +1,178 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { tl } from "@mtcute/core";
+import { RequestError } from "./request-error.js";
+
+export class TelegramFailure extends RequestError {
+  constructor(status, code, message, { retryAt = null, scope = null, transient = false } = {}) {
+    super(status, message);
+    this.code = code;
+    this.retryAt = retryAt;
+    this.scope = scope;
+    this.transient = transient;
+  }
+}
+
+export const interrupted = () => new TelegramFailure(409, "CANCELLED", "Операция отменена.");
+export const staleSession = () => new TelegramFailure(409, "SESSION_CHANGED", "Сессия изменена или удалена.");
+
+export function pauseFailure(pause) {
+  const { code, retryAt, scope } = pause;
+  if (code === "AUTH_KEY_DUPLICATED") {
+    return new TelegramFailure(401, code, "Telegram аннулировал дублированную сессию. Войдите заново.", {
+      scope: "session",
+    });
+  }
+  return new TelegramFailure(429, code, retryAt === null
+    ? "Telegram ограничил запросы и не указал срок ожидания."
+    : "Telegram приостановил запросы. Дождитесь окончания паузы.", { retryAt, scope });
+}
+
+export function floodWait(error, now) {
+  const text = error?.text || error?.message || "";
+  const typed = tl.RpcError.is(error, "FLOOD_WAIT_%d") || tl.RpcError.is(error, "FLOOD_PREMIUM_WAIT_%d");
+  const match = /\b(FLOOD_(?:PREMIUM_)?WAIT)(?:_(\d+))?\b/.exec(text);
+  if (!typed && !match && error?.code !== 420) return null;
+  const code = match?.[1] || "FLOOD_WAIT";
+  const seconds = typed ? error.seconds : Number(match?.[2]);
+  const deadline = now + Math.max(1, seconds) * 1000;
+  const known = Number.isSafeInteger(seconds) && seconds >= 0 && deadline <= 8.64e15;
+  return { code: known ? code : "FLOOD_WAIT_UNKNOWN", retryAt: known ? deadline : null, scope: "global" };
+}
+
+export function temporaryFailure(error) {
+  const text = error?.text || error?.message || "";
+  return error?.name === "TimeoutError" || error?.name === "MtTimeoutError" ||
+    (Number.isInteger(error?.code) && error.code >= 500 && error.code < 600) ||
+    /TIMEOUT|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/i.test(error?.code || text);
+}
+
+export function createTelegramQueue({
+  backups, now = Date.now, interval = 3_500, jitter = () => Math.floor(Math.random() * 1_000),
+  wait = (ms, signal) => delay(ms, undefined, { signal }),
+}) {
+  const jobs = new Map();
+  let tail = Promise.resolve();
+  let previous;
+  let stopped = false;
+  const pause = () => backups.pause("global", now());
+
+  function guard(key) {
+    const active = pause() ?? (key && backups.pause(key, now()));
+    if (active) throw pauseFailure(active);
+  }
+
+  async function attempt(signal, action, retries, lease) {
+    for (let index = 0; ; index++) {
+      signal.throwIfAborted();
+      guard(lease?.key);
+      lease?.renew();
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      try {
+        const result = await action({
+          abortSignal: requestSignal, timeout: 15_000, floodSleepThreshold: 0, maxRetryCount: 0,
+        });
+        requestSignal.throwIfAborted();
+        lease?.renew();
+        return result;
+      } catch (error) {
+        const flood = floodWait(error, now());
+        if (flood) {
+          backups.setPause(flood.scope, flood.code, flood.retryAt);
+          throw pauseFailure(pause() ?? flood);
+        }
+        if (lease?.key && /\bAUTH_KEY_DUPLICATED\b/.test(error?.text || error?.message || "")) {
+          backups.setPause(lease.key, "AUTH_KEY_DUPLICATED", null);
+          throw pauseFailure({ code: "AUTH_KEY_DUPLICATED", scope: lease.key, retryAt: null });
+        }
+        signal.throwIfAborted();
+        const failure = requestSignal.aborted ? requestSignal.reason : error;
+        if (!temporaryFailure(failure)) throw failure;
+        if (index >= retries) {
+          throw new TelegramFailure(502, "NETWORK_UNAVAILABLE", "Не удалось получить ответ от Telegram.", { transient: true });
+        }
+        await wait([5_000, 15_000][index] + jitter(), signal);
+      }
+    }
+  }
+
+  function run({ key, target, accountId, signal }, work) {
+    if (stopped || signal?.aborted) return Promise.reject(signal?.reason ?? interrupted());
+    const active = pause();
+    if (active) return Promise.reject(pauseFailure(active));
+    let job = jobs.get(key);
+    if (!job || job.controller.signal.aborted) {
+      if (jobs.size >= 256) return Promise.reject(new TelegramFailure(409, "QUEUE_FULL", "Дождитесь завершения запросов."));
+      const controller = new AbortController();
+      job = { controller, accountId, subscribers: 0 };
+      const entry = job;
+      jobs.set(key, entry);
+      const jobSignal = controller.signal;
+      job.result = tail.then(async () => {
+        jobSignal.throwIfAborted();
+        guard();
+        if (previous && previous.target !== target) {
+          const remaining = Math.min(interval, interval - (now() - previous.timestamp));
+          if (remaining > 0) await wait(remaining, jobSignal);
+        }
+        jobSignal.throwIfAborted();
+        guard();
+        try {
+          return await work({
+            signal: jobSignal,
+            now,
+            guard,
+            read: (action, lease) => attempt(jobSignal, action, 2, lease),
+            call: (action, lease) => attempt(jobSignal, action, 0, lease),
+          });
+        } finally {
+          previous = { target, timestamp: now() };
+        }
+      }).finally(() => {
+        if (jobs.get(key) === entry) jobs.delete(key);
+      });
+      tail = job.result.then(() => {}, () => {});
+    }
+    job.subscribers++;
+    return new Promise((resolve, reject) => {
+      function unsubscribe() {
+        signal?.removeEventListener("abort", abort);
+        job.subscribers--;
+      }
+      function abort() {
+        unsubscribe();
+        if (!job.subscribers) job.controller.abort(signal.reason);
+        reject(signal.reason);
+      }
+      signal?.addEventListener("abort", abort, { once: true });
+      job.result.then(
+        (value) => {
+          if (signal?.aborted) return;
+          unsubscribe();
+          resolve(value);
+        },
+        (error) => {
+          if (signal?.aborted) return;
+          unsubscribe();
+          reject(error);
+        },
+      );
+    });
+  }
+
+  return {
+    now, interval, pause, run,
+    cancelAccount(id) {
+      for (const job of jobs.values()) {
+        if (job.accountId === id) job.controller.abort(staleSession());
+      }
+    },
+    cancelAll() {
+      for (const job of jobs.values()) job.controller.abort(interrupted());
+      return tail;
+    },
+    stop() {
+      stopped = true;
+      return this.cancelAll();
+    },
+  };
+}

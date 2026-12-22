@@ -23,10 +23,7 @@ function http(port, path, { method = "GET", headers = {}, body } = {}) {
 
 test("local API enforces desktop token, Host, Origin and input limits", async (t) => {
   let server;
-  t.after(() => server && new Promise((resolve) => {
-    server.close(resolve);
-    server.closeAllConnections();
-  }));
+  t.after(() => server?.shutdown());
   const directory = await temporaryDirectory(t);
   const desktopToken = "synthetic-desktop-token";
   server = await startPlane({

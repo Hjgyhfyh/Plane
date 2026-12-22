@@ -26,7 +26,7 @@ async function checkVersion(version) {
 
 loadConfig()
   .then((config) => {
-    root.render(<Accounts configured={config.configured} />);
+    root.render(<Accounts configured={config.configured} pause={config.pause} />);
     if (config.version) setTimeout(() => checkVersion(config.version), 5_000);
   })
   .catch(() =>

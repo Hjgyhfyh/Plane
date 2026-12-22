@@ -7,7 +7,7 @@ const data = planeDataDirectory(true);
 let server;
 
 process.once("disconnect", () => {
-  if (server) server.close(() => process.exit(0));
+  if (server) void server.shutdown().finally(() => process.exit(0));
   else process.exit(0);
 });
 

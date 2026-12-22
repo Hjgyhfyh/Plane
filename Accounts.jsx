@@ -24,6 +24,7 @@ import {
 import "@fontsource-variable/manrope";
 import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
+import { AccountRefresh, useAccountRefresh } from "./AccountRefresh.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
@@ -31,7 +32,7 @@ import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
 import { WindowControls } from "./WindowControls.jsx";
-import { deleteInactive, deleteProfile, downloadBackup, listProfiles, listSessionHealth } from "./profiles.js";
+import { deleteInactive, deleteProfile, downloadBackup, listProfiles } from "./profiles.js";
 
 function Username({ user }) {
   return (
@@ -76,7 +77,7 @@ function Avatar({ user }) {
     </span>
   );
 }
-export function Accounts({ configured: initialConfigured }) {
+export function Accounts({ configured: initialConfigured, pause }) {
   const desktop = Boolean(window.planeDesktop);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
@@ -84,7 +85,8 @@ export function Accounts({ configured: initialConfigured }) {
   const [busy, setBusy] = useState(false);
   const [backup, setBackup] = useState(null);
   const [query, search] = useState("");
-  const [tab, setTab] = useState("profile");
+  const [codesFor, setCodesFor] = useState(null);
+  const [marked, setMarked] = useState(new Set());
   const [sort, setSort] = useState("recent");
   const [premiumOnly, setPremiumOnly] = useState(false);
   const [initialFiles, setInitialFiles] = useState(null);
@@ -93,6 +95,7 @@ export function Accounts({ configured: initialConfigured }) {
   const [importedRows, setImportedRows] = useState(null);
   const dragDepth = useRef(0);
   const animationTimer = useRef();
+  const catalogueVersion = useRef(0);
   const term = query.trim().toLowerCase();
   const visible = list.filter((u) => (!premiumOnly || u.premium) &&
     [u.name, u.username && "@" + u.username, u.id].some((x) => (x || "").toLowerCase().includes(term)),
@@ -123,36 +126,28 @@ export function Accounts({ configured: initialConfigured }) {
   const [selected, select] = useState(null);
   const user = visible.find((u) => u.id === selected) || visible[0];
   const id = user?.id;
+  const tab = codesFor === id ? "codes" : "profile";
+  const lastSuccess = user?.sessionHealth?.lastSuccessAt ??
+    (user?.sessionHealth?.state === "active" ? user.sessionHealth.checkedAt : null);
+  useEffect(() => {
+    if (codesFor !== null && codesFor !== id) setCodesFor(null);
+  }, [codesFor, id]);
+  const checkedIds = list.filter((row) => marked.has(row.id)).map((row) => row.id);
+  const reload = useCallback(async () => {
+    const version = ++catalogueVersion.current;
+    try {
+      const rows = await listProfiles();
+      if (version === catalogueVersion.current) set(rows);
+    } catch {
+      // Keep locally displayed profiles available when the service connection drops.
+    }
+  }, []);
+  const refresh = useAccountRefresh(reload, pause);
   const inactiveCount = list.filter(isInactive).length;
   const changeProfile = useCallback((accountId, field, value) => {
+    catalogueVersion.current++;
     set((rows) => rows.map((row) => row.id === accountId && row[field] !== value ? { ...row, [field]: value } : row));
   }, []);
-  useEffect(() => {
-    if (!configured || loading) return;
-    const controller = new AbortController();
-    let timerId;
-    async function check() {
-      try {
-        const health = new Map((await listSessionHealth(controller.signal)).map((row) => [row.id, row.health]));
-        if (!controller.signal.aborted) {
-          set((rows) => rows.map((row) => {
-            const next = health.get(row.id);
-            return next && next.checkedAt > (row.sessionHealth?.checkedAt ?? 0)
-              ? { ...row, sessionHealth: next } : row;
-          }));
-        }
-      } catch {
-        // A temporary connection failure leaves the last verified status in place.
-      } finally {
-        if (!controller.signal.aborted) timerId = setTimeout(check, 5000);
-      }
-    }
-    void check();
-    return () => {
-      controller.abort();
-      clearTimeout(timerId);
-    };
-  }, [configured, loading]);
   const [mode, show] = useState(""),
     dialog = useRef(),
     [note, say] = useState(""),
@@ -192,10 +187,11 @@ export function Accounts({ configured: initialConfigured }) {
     dialog.current.showModal();
   }
   function added({ profiles, skipped }, keepOpen = false) {
+    catalogueVersion.current++;
     const ids = new Set(profiles.map((profile) => profile.id));
     set((rows) => [...profiles, ...rows.filter((row) => !ids.has(row.id))]);
     select(profiles[0].id);
-    setTab("profile");
+    setCodesFor(null);
     if (!profiles[0].premium) setPremiumOnly(false);
     search("");
     setImportedRows(ids);
@@ -232,9 +228,12 @@ export function Accounts({ configured: initialConfigured }) {
     }
   }
   function removeRows(removed) {
+    catalogueVersion.current++;
     const ids = new Set(removed);
     set((rows) => rows.filter((row) => !ids.has(row.id)));
     select((current) => ids.has(current) ? null : current);
+    setCodesFor(null);
+    setMarked((current) => new Set([...current].filter((value) => !ids.has(value))));
   }
   async function remove(quickId) {
     setBusy(true);
@@ -372,15 +371,22 @@ export function Accounts({ configured: initialConfigured }) {
                     nav.current.scrollTop = 0;
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
+              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
                 {!visible.length && <p>Ничего не найдено</p>}
                 {visible.map((u, index) => (
                   <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
+                    <input type="checkbox" className="refresh-account-select" checked={marked.has(u.id)}
+                      aria-label={`Выбрать для проверки ${u.name || u.id}`} onChange={(event) => {
+                        const checked = event.target.checked;
+                        setMarked((current) => checked ? new Set([...current, u.id])
+                          : new Set([...current].filter((item) => item !== u.id)));
+                      }} />
                     <button
                       className={`account-item${importedRows?.has(u.id) ? " account-just-added" : ""}`}
                       style={importedRows?.has(u.id) ? { "--arrival-delay": `${Math.min(index, 7) * 45}ms` } : undefined}
                       aria-pressed={id === u.id}
-                      onClick={() => select(u.id)}
+                      onClick={() => { if (id !== u.id) setCodesFor(null); select(u.id); }}
                     >
                       <Avatar user={u} />
                       <span className="label">
@@ -422,11 +428,17 @@ export function Accounts({ configured: initialConfigured }) {
                 <Copy />
               </button>
               <div className="account-tabs segmented" role="group" aria-label="Раздел аккаунта">
-                <button type="button" aria-pressed={tab === "profile"} onClick={() => setTab("profile")}>Профиль</button>
-                <button type="button" aria-pressed={tab === "codes"} onClick={() => setTab("codes")}>Коды входа</button>
+                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>Профиль</button>
+                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>Коды входа</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
+                  <div className="account-refresh-profile">
+                    <button type="button" disabled={refresh.busy} onClick={() => refresh.start({ ids: [id] })}>Обновить сейчас</button>
+                    {lastSuccess != null && <small>
+                      Проверен {new Date(lastSuccess).toLocaleString("ru-RU")}
+                    </small>}
+                  </div>
                   {user.sessionHealth?.reason && (
                     <div className="account-health" data-inactive={isInactive(user)}>
                       <CircleAlert aria-hidden="true" />
@@ -458,7 +470,7 @@ export function Accounts({ configured: initialConfigured }) {
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
                       <dd>{formatStars(user.stars)}</dd>
                     </div>
-                    {!isInactive(user) && <PremiumDetails user={user} enabled={tab === "profile"} onProfileChange={changeProfile} />}
+                    {!isInactive(user) && <PremiumDetails user={user} onProfileChange={changeProfile} />}
                   </dl>
                   <div className="account-backups" role="group" aria-label="Резервные копии">
                     <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
@@ -472,7 +484,7 @@ export function Accounts({ configured: initialConfigured }) {
                 <div className="account-panel account-panel-codes" inert={tab !== "codes"}>
                   {isInactive(user)
                     ? <div className="login-messages"><p>{user.sessionHealth.reason}</p></div>
-                    : <LoginMessages accountId={id} enabled={tab === "codes"} />}
+                    : tab === "codes" && <LoginMessages accountId={id} />}
                 </div>
               </div>
             </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}

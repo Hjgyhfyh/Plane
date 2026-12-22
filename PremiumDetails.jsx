@@ -1,32 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { CalendarDays, Check, Sparkles, X } from "lucide-react";
-import { accountPremium, post } from "./profiles.js";
+import { post } from "./profiles.js";
 import { daysUntil } from "./catalog-values.js";
 
 const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
 const monthsLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "month", unitDisplay: "long" });
 const daysLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
 
-export function PremiumDetails({ user, enabled, onProfileChange }) {
-  const [details, setDetails] = useState(null);
-  const [loading, setLoading] = useState(false);
+export function PremiumDetails({ user, onProfileChange }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!enabled) return;
-    const request = new AbortController();
-    setLoading(true);
-    accountPremium(user.id, request.signal).then((value) => {
-      if (request.signal.aborted) return;
-      setDetails(value);
-      onProfileChange(user.id, "premium", value.active);
-    }).catch(() => {}).finally(() => {
-      if (!request.signal.aborted) setLoading(false);
-    });
-    return () => request.abort();
-  }, [enabled, user.id, onProfileChange]);
 
   async function save(date) {
     if (saving) return;
@@ -43,12 +27,13 @@ export function PremiumDetails({ user, enabled, onProfileChange }) {
     }
   }
 
-  const active = details?.active ?? user.premium;
+  const details = user.premiumDetails;
+  const active = user.premium;
   const knownDate = details?.date;
   const manual = user.premiumEndsOn;
   const date = knownDate ? new Date(knownDate.timestamp) : manual ? new Date(manual + "T00:00:00") : null;
   const days = date ? daysUntil(date) : null;
-  const datePrefix = knownDate?.kind === "renewal" ? "Продление" : "До";
+  const datePrefix = knownDate ? knownDate.kind === "renewal" ? "Продление" : "Окончание" : "Указано вручную";
 
   return (
     <div className="premium-row">
@@ -66,7 +51,7 @@ export function PremiumDetails({ user, enabled, onProfileChange }) {
           )}
           {details?.months && <p>Период подписки · {monthsLabel.format(details.months)}</p>}
           {details?.status && !knownDate && <p>{details.status}</p>}
-          {!date && !details?.months && !details?.status && <p>{loading ? "Проверяем срок…" : "Срок недоступен"}</p>}
+          {!date && !details?.months && !details?.status && <p>Срок недоступен</p>}
           {!knownDate && (
             editing ? (
               <form className="premium-date-form" onSubmit={(event) => {
