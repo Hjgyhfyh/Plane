@@ -216,8 +216,10 @@ export function validateRestoredSnapshot(db, manifest) {
   const folders = db.prepare("SELECT id, name, created_at FROM folders").all();
   const folderIds = new Set();
   for (const { id, name, created_at: createdAt } of folders) {
+    const cleanName = typeof name === "string" ? name.trim().normalize("NFC") : "";
     if (typeof id !== "string" || !id || id.length > 64 || folderIds.has(id) ||
-        typeof name !== "string" || !name.trim() || name.length > 60 || !Number.isSafeInteger(createdAt)) {
+        cleanName !== name || /[\u0000-\u001f\u007f]/.test(cleanName) ||
+        Array.from(cleanName).length > 60 || !Number.isSafeInteger(createdAt)) {
       throw new Error("Папки в резервной копии повреждены.");
     }
     folderIds.add(id);

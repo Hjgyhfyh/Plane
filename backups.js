@@ -57,7 +57,7 @@ function accountStore(db) {
   const accountTables = `FROM accounts a JOIN account_local l ON l.account_id = a.id
     JOIN account_state st ON st.account_id = a.id
     LEFT JOIN account_folders f ON f.account_id = a.id
-    JOIN account_sessions s ON s.account_id = a.id`;
+    LEFT JOIN account_sessions s ON s.account_id = a.id`;
   const getAccount = db.prepare(`SELECT ${accountColumns} ${accountTables} WHERE a.id = ?`);
   const allAccounts = db.prepare(`SELECT ${accountColumns} ${accountTables} ORDER BY l.added_at DESC, a.rowid DESC`);
   const getTags = db.prepare("SELECT tag FROM account_tags WHERE account_id = ? ORDER BY tag").pluck();
@@ -181,10 +181,12 @@ function accountStore(db) {
   const clearUnknownPause = db.prepare(`UPDATE network_pauses SET resume_after = NULL
     WHERE scope = 'global' AND resume_after <= ? AND (retry_at IS NULL OR retry_at <= ?)`);
   const readRemovalTarget = db.prepare(`SELECT s.version AS version, json_extract(st.health, '$.state') AS state
-    FROM accounts a JOIN account_sessions s ON s.account_id = a.id
+    FROM accounts a LEFT JOIN account_sessions s ON s.account_id = a.id
     LEFT JOIN account_state st ON st.account_id = a.id WHERE a.id = ?`);
   const readVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
   const remove = db.prepare("DELETE FROM accounts WHERE id = ?");
+  const removeWithoutSession = db.prepare(`DELETE FROM accounts WHERE id = ? AND NOT EXISTS
+    (SELECT 1 FROM account_sessions WHERE account_id = accounts.id)`);
   const removeVersioned = db.prepare(`DELETE FROM accounts WHERE id = ? AND
     (SELECT version FROM account_sessions WHERE account_id = accounts.id) = ?`);
 
@@ -214,9 +216,11 @@ function accountStore(db) {
     tags: getTags.all(row.id),
     premiumEndsOn: row.premium_ends_on,
     premiumEndsOnSource: row.premium_source,
-    sessionHealth: row.health ? JSON.parse(row.health) : null,
+    sessionHealth: row.session_version == null
+      ? { state: "unknown", checkedAt: null, code: "SESSION_CHANGED_OR_MISSING" }
+      : row.health ? JSON.parse(row.health) : null,
     freshness: JSON.parse(row.freshness),
-    sessionVersion: row.session_version,
+    sessionVersion: row.session_version ?? null,
   });
   const localProfileFields = new Set([
     "notes", "folderId", "favorite", "tags", "addedAt", "premiumEndsOn", "premiumEndsOnSource", "sessionHealth", "freshness",
@@ -394,9 +398,10 @@ function accountStore(db) {
     const removed = [];
     const skipped = [];
     for (const { id, version } of entries) {
+      const expected = version ?? null;
       if (requireInactive) {
         const current = readRemovalTarget.get(id);
-        if (!current || current.version !== version) {
+        if (!current || (current.version ?? null) !== expected) {
           skipped.push({ id, reason: "changed" });
           continue;
         }
@@ -404,7 +409,7 @@ function accountStore(db) {
           skipped.push({ id, reason: "active" });
           continue;
         }
-      } else if (readVersion.get(id) !== version) {
+      } else if ((readVersion.get(id) ?? null) !== expected) {
         skipped.push({ id, reason: "changed" });
         continue;
       }
@@ -480,7 +485,8 @@ function accountStore(db) {
     sessionVersion: (id) => sessionVersion.get(id),
     session: (id) => readSession.get(id)?.session,
     remove(id, version) {
-      const result = version === undefined ? remove.run(id) : removeVersioned.run(id, version);
+      const result = version === undefined ? remove.run(id)
+        : version === null ? removeWithoutSession.run(id) : removeVersioned.run(id, version);
       if (result.changes) rememberRemoval([id]);
       return result;
     },

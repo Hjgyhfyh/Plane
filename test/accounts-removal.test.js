@@ -75,6 +75,37 @@ const active = (id, name) => ({
   profile: { id, name, sessionHealth: { state: "active", checkedAt: 1 } },
 });
 
+test("a restored profile without a Telegram session stays visible and can be edited and deleted locally", async (t) => {
+  let server;
+  t.after(() => server?.shutdown());
+  const directory = await temporaryDirectory(t);
+  let store = openBackups(directory);
+  store.save({ id: "101", name: "Profile only", notes: "ignored" }, writeStringSession(fixtureSession(1)));
+  store.close();
+  const db = new Database(join(directory, "accounts.sqlite"));
+  try {
+    db.prepare("DELETE FROM account_sessions WHERE account_id = ?").run("101");
+  } finally {
+    db.close();
+  }
+  store = openBackups(directory);
+  server = await startPlane({
+    directory, assets: directory, port: 0, protectedStore: store,
+    clientFactory: () => assert.fail("A profile without a session must not open Telegram"),
+  });
+  const api = (path, options) => request(server, path, options);
+  const listed = await api("accounts");
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.length, 1);
+  assert.equal(listed.body[0].sessionVersion, null);
+  assert.equal(listed.body[0].sessionHealth.code, "SESSION_CHANGED_OR_MISSING");
+  assert.equal((await api("accounts/101/notes", { method: "POST", data: { notes: "Restored memo" } })).status, 200);
+  assert.equal((await api("accounts/101/local", { method: "PATCH", data: { favorite: true } })).status, 200);
+  const deleted = await api("accounts/101", { method: "DELETE", data: { version: null } });
+  assert.equal(deleted.status, 204);
+  assert.deepEqual((await api("accounts")).body, []);
+});
+
 test("bulk inactive deletion removes only the confirmed composition and versions atomically", async (t) => {
   const env = await setup(t, [
     inactive("101", "Resumed meanwhile"),

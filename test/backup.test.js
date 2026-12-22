@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import Database from "better-sqlite3";
 import { writeStringSession } from "@mtcute/core/utils.js";
-import { openBackups, telethonBackup } from "../backups.js";
+import { bindBackups, openBackups, telethonBackup } from "../backups.js";
 import {
   backupFileName, backupIncludesText, ensureExtension, exportOptionsProblem, isSyncedPath, passwordProblem,
   sessionExportName,
@@ -123,6 +123,107 @@ test("Plane backup snapshot separates local labels, sessions, credentials and pr
     assert.equal(db.prepare("SELECT value FROM app_settings WHERE name = 'telegram-proxy'").pluck().get(), proxyCanary);
   } finally {
     db.close();
+  }
+});
+
+test("restoring the default profile-only backup keeps profiles and local labels visible without sessions", async (t) => {
+  const { directory, backups } = await fixtureStore(t);
+  const exported = backups.exportSnapshot();
+  assert.deepEqual(exported.options, { sessions: false, credentials: false, proxy: false });
+  const backupPath = join(directory, "profiles-only.planebackup");
+  await writeContainer(backupPath, exported.snapshot, { options: exported.options, counts: exported.counts });
+  const dataDirectory = await temporaryDirectory(t);
+  const staged = await stageRestore({ directory: dataDirectory, backupPath, password });
+  try {
+    const db = new Database(staged.snapshotPath);
+    const restored = bindBackups(db);
+    try {
+      assert.equal(tableCount(db, "accounts"), 1);
+      assert.equal(tableCount(db, "account_sessions"), 0);
+      const profile = restored.profile("101");
+      assert.ok(profile);
+      assert.equal(profile.name, profileCanary);
+      assert.equal(profile.notes, "Synthetic memo");
+      assert.equal(profile.favorite, true);
+      assert.deepEqual(profile.tags, ["synthetic-tag"]);
+      assert.equal(profile.folderId, restored.listFolders()[0].id);
+      assert.equal(profile.sessionVersion, null);
+      assert.deepEqual(profile.sessionHealth,
+        { state: "unknown", checkedAt: null, code: "SESSION_CHANGED_OR_MISSING" });
+      assert.deepEqual(restored.list().map(({ id }) => id), ["101"]);
+      assert.equal(restored.sessionEntry("101"), undefined);
+      assert.equal(restored.sessionVersion("101"), undefined);
+      assert.equal(restored.setNotes("101", "Restored memo").notes, "Restored memo");
+      assert.equal(restored.setFavorite("101", false).favorite, false);
+      assert.deepEqual(restored.setTags("101", ["restored-tag"]).tags, ["restored-tag"]);
+      assert.equal(restored.remove("101", "stale-version").changes, 0);
+      assert.equal(restored.remove("101", null).changes, 1);
+      assert.equal(restored.profile("101"), null);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    discardStage(staged.stagingDirectory);
+  }
+});
+
+test("group archives exported without sessions restore selected profiles and labels", async (t) => {
+  const { directory, backups } = await fixtureStore(t);
+  const guard = createPermitGuard();
+  const target = join(directory, "group-profiles.planebackup");
+  const permit = guard.issue({ action: "export-backup", path: target });
+  const result = await executeExportBackup({
+    backups, permit, password,
+    options: { sessions: false, credentials: false, proxy: false, accounts: ["101"] },
+  });
+  assert.equal(result.group, true);
+  assert.equal(result.accounts, 1);
+  assert.equal(result.sessions, 0);
+  const dataDirectory = await temporaryDirectory(t);
+  const staged = await stageRestore({ directory: dataDirectory, backupPath: target, password });
+  try {
+    const db = new Database(staged.snapshotPath);
+    const restored = bindBackups(db);
+    try {
+      assert.equal(tableCount(db, "account_sessions"), 0);
+      const profile = restored.profile("101");
+      assert.ok(profile);
+      assert.equal(profile.name, profileCanary);
+      assert.equal(profile.notes, "Synthetic memo");
+      assert.equal(profile.favorite, true);
+      assert.deepEqual(profile.tags, ["synthetic-tag"]);
+      assert.equal(profile.folderId, restored.listFolders()[0].id);
+      assert.deepEqual(restored.list().map(({ id }) => id), ["101"]);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    discardStage(staged.stagingDirectory);
+  }
+});
+
+test("backup validation accepts valid folder names counted by Unicode code points", async (t) => {
+  const { directory, backups } = await fixtureStore(t);
+  const folderName = "😀".repeat(40);
+  assert.equal(folderName.length, 80);
+  const folder = backups.createFolder(folderName);
+  backups.moveAccount("101", folder.id);
+  const exported = backups.exportSnapshot({ includeSessions: true });
+  const backupPath = join(directory, "unicode-folders.planebackup");
+  await writeContainer(backupPath, exported.snapshot, { options: exported.options, counts: exported.counts });
+  const dataDirectory = await temporaryDirectory(t);
+  const staged = await stageRestore({ directory: dataDirectory, backupPath, password });
+  try {
+    const db = new Database(staged.snapshotPath);
+    const restored = bindBackups(db);
+    try {
+      assert.equal(restored.listFolders().find(({ id }) => id === folder.id)?.name, folderName);
+      assert.equal(restored.profile("101").folderId, folder.id);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    discardStage(staged.stagingDirectory);
   }
 });
 

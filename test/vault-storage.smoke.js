@@ -463,6 +463,53 @@ test("restores an encrypted backup into protected storage and keeps the current 
   assert.equal(preservedContents.some((bytes) => bytes.equals(current)), true);
 });
 
+test("restores a profile-only encrypted backup without sessions and keeps profiles and labels accessible", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const backupDirectory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  const backupPassword = "Synthetic backup password";
+  let store = openProtectedBackups(options);
+  let exported;
+  try {
+    store.save({ id: "101", name: "Synthetic profile-only" }, writeStringSession(fixtureSession(1)));
+    const folder = store.createFolder("Synthetic local folder");
+    store.setNotes("101", "Synthetic private memo");
+    store.setFavorite("101", true);
+    store.setTags("101", ["synthetic-tag"]);
+    store.moveAccount("101", folder.id);
+    exported = store.exportSnapshot();
+  } finally {
+    store.close();
+  }
+  assert.deepEqual(exported.options, { sessions: false, credentials: false, proxy: false });
+  const manifest = buildBackupManifest({
+    schemaVersion: exported.schemaVersion, options: exported.options, counts: exported.counts, snapshot: exported.snapshot,
+  });
+  const backupPath = join(backupDirectory, "profiles-only.planebackup");
+  await writeEncryptedBackupFile({ path: backupPath, manifest, snapshot: exported.snapshot, password: backupPassword });
+  await restoreProtectedBackups({ ...options, backupPath, password: backupPassword });
+  store = openProtectedBackups(options);
+  try {
+    const profile = store.profile("101");
+    assert.ok(profile);
+    assert.deepEqual(store.list().map(({ id }) => id), ["101"]);
+    assert.equal(profile.name, "Synthetic profile-only");
+    assert.equal(profile.notes, "Synthetic private memo");
+    assert.equal(profile.favorite, true);
+    assert.deepEqual(profile.tags, ["synthetic-tag"]);
+    assert.equal(profile.folderId, store.listFolders()[0].id);
+    assert.equal(profile.sessionVersion, null);
+    assert.deepEqual(profile.sessionHealth,
+      { state: "unknown", checkedAt: null, code: "SESSION_CHANGED_OR_MISSING" });
+    assert.equal(store.session("101"), undefined);
+    assert.equal(store.sessionVersion("101"), undefined);
+  } finally {
+    store.close();
+  }
+});
+
 test("restoration keeps current Telegram pauses over the backup snapshot", async (t) => {
   const directory = await temporaryDirectory(t);
   const backupDirectory = await temporaryDirectory(t);

@@ -63,7 +63,7 @@ export interface AccountProfile {
   premiumEndsOnSource?: "manual" | null;
   sessionHealth?: SessionHealth | null;
   freshness?: Freshness;
-  sessionVersion?: string;
+  sessionVersion?: string | null;
 }
 
 /** Сохранённая сессия и её версия для защиты от поздних ответов. */
@@ -230,8 +230,8 @@ export interface BackupStore {
   setUnknownPause(resumeAfter: number): unknown;
   initializeUnknownPause(resumeAfter: number): unknown;
   clearUnknownPause(now: number): { changes: number };
-  removeInactive(entries: Array<{ id: AccountId; version: string }>): RemovalResult;
-  removeConfirmed(entries: Array<{ id: AccountId; version: string }>): RemovalResult;
+  removeInactive(entries: Array<{ id: AccountId; version: string | null }>): RemovalResult;
+  removeConfirmed(entries: Array<{ id: AccountId; version: string | null }>): RemovalResult;
   list(): AccountProfile[];
   listFolders(): Folder[];
   createFolder(name: unknown): Folder;
@@ -243,7 +243,7 @@ export interface BackupStore {
   sessionEntry(id: AccountId): SessionEntry | undefined;
   sessionVersion(id: AccountId): string | undefined;
   session(id: AccountId): string | undefined;
-  remove(id: AccountId, version?: string): { changes: number };
+  remove(id: AccountId, version?: string | null): { changes: number };
 }
 
 /** Запись обновления Plane из GitHub Releases. */

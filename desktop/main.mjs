@@ -518,6 +518,10 @@ async function restoreBackup(password) {
         recoveryError = fallbackFailure;
         origin = null;
         token = null;
+        if (vaultKey) {
+          vaultKey.fill(0);
+          vaultKey = null;
+        }
         await stopService();
         if (window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
       }

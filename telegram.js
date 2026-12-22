@@ -191,7 +191,8 @@ function confirmedAccounts(value) {
   return value.map((entry) => {
     const id = entry?.id;
     const version = entry?.version;
-    if (!accountId(id) || typeof version !== "string" || !version || version.length > 100 || seen.has(id)) {
+    if (!accountId(id) || !(version === null || typeof version === "string" && version.length > 0 && version.length <= 100) ||
+        seen.has(id)) {
       throw new RequestError(400, "ACCOUNT_CONFIRMATION_INVALID");
     }
     seen.add(id);
@@ -200,6 +201,7 @@ function confirmedAccounts(value) {
 }
 
 function confirmedVersion(value) {
+  if (value === null) return null;
   if (typeof value !== "string" || !value || value.length > 100) {
     throw new RequestError(400, "ACCOUNT_VERSION_INVALID");
   }
