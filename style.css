@@ -2308,3 +2308,83 @@ nav button:focus-visible {
 .backup-center .form-error {
   margin: 0;
 }
+
+.account-refresh progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin: 6px 0 2px;
+  accent-color: var(--accent-strong);
+}
+.group-export {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+.group-export-summary {
+  width: 100%;
+}
+.group-export-summary .glass {
+  width: 100%;
+  min-height: 64px;
+  border: 1px solid var(--glass-edge);
+  box-shadow: none !important;
+  background: var(--glass-clear);
+  transition: none !important;
+}
+.group-export-summary .glass > div:last-child {
+  width: 100%;
+  color: inherit !important;
+  font: inherit !important;
+  text-shadow: none !important;
+}
+.group-export-summary-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.group-export-summary-body svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.5;
+}
+.group-export-summary-body strong {
+  display: block;
+  color: #f6f2ff;
+  font-size: 14px;
+  font-weight: 500;
+}
+.group-export-summary-body p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.group-export .account-help {
+  width: 100%;
+  margin: 0;
+}
+.group-export .backup-success,
+.group-export .form-error {
+  margin: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .group-export-summary * {
+    transition: none !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .group-export-summary .glass__warp {
+    backdrop-filter: none !important;
+    filter: none !important;
+    background: var(--glass-control);
+  }
+  .group-export-summary .glass {
+    background: var(--glass-control);
+  }
+}

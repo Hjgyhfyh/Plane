@@ -44,6 +44,8 @@ async function fixtureStore(t) {
     backups.save({
       id: "101", name: profileCanary, premium: false, sessionHealth: { state: "active", checkedAt: 123 },
     }, sessionCanary);
+    const folder = backups.createFolder("Synthetic folder");
+    backups.moveAccount("101", folder.id);
     backups.setPause("global", "FLOOD_WAIT", 90_000);
   } finally {
     backups.close();
@@ -104,6 +106,8 @@ test("Plane backup snapshot separates local labels, sessions, credentials and pr
     assert.deepEqual(db.prepare("SELECT scope, code, retry_at FROM network_pauses").all(),
       [{ scope: "global", code: "FLOOD_WAIT", retry_at: 90_000 }]);
     assert.equal(db.prepare("SELECT count(*) FROM account_login_history").pluck().get(), 1);
+    assert.deepEqual(db.prepare("SELECT name FROM folders").pluck().all(), ["Synthetic folder"]);
+    assert.deepEqual(db.prepare("SELECT account_id FROM account_folders").pluck().all(), ["101"]);
   } finally {
     db.close();
   }
@@ -386,6 +390,8 @@ test("restore migrates older schema backups without losing profiles, labels, ses
       assert.equal(restored.prepare("SELECT apiHash FROM telegram_credentials").pluck().get(), apiHashCanary);
       assert.equal(restored.prepare("SELECT value FROM app_settings WHERE name = 'telegram-proxy'").pluck().get(), proxyCanary);
       assert.equal(restored.prepare("SELECT retry_at FROM network_pauses WHERE scope = 'global'").pluck().get(), 90_000);
+      assert.deepEqual(restored.prepare("SELECT name FROM folders").pluck().all(), ["Synthetic folder"]);
+      assert.deepEqual(restored.prepare("SELECT account_id FROM account_folders").pluck().all(), ["101"]);
     } finally {
       restored.close();
     }
@@ -427,6 +433,7 @@ test("restore migrates older schema backups without losing profiles, labels, ses
       assert.equal(restored.prepare("SELECT session FROM account_sessions WHERE account_id = '202'").pluck().get(),
         "legacy-session-canary");
       assert.equal(restored.prepare("SELECT apiHash FROM telegram_credentials").pluck().get(), "b".repeat(32));
+      assert.equal(restored.prepare("SELECT count(*) FROM folders").pluck().get(), 0);
     } finally {
       restored.close();
     }

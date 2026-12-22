@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeBackupAccounts } from "../backup-options.js";
 
 const syncedNames = [
   "onedrive", "dropbox", "google drive", "googledrive", "icloud drive", "iclouddrive",
@@ -51,6 +52,13 @@ export function exportOptionsProblem(options, password) {
   for (const name of ["sessions", "credentials", "proxy"]) {
     if (typeof options[name] !== "boolean") return "Проверьте состав резервной копии.";
   }
+  if (options.accounts !== undefined) {
+    try {
+      normalizeBackupAccounts(options.accounts);
+    } catch (error) {
+      return error.message;
+    }
+  }
   return null;
 }
 
@@ -62,11 +70,42 @@ export function backupIncludesText(options) {
   return parts.join(", ");
 }
 
+export function backupConfirmation(options) {
+  const grouped = Array.isArray(options.accounts);
+  const count = grouped ? options.accounts.length : null;
+  return {
+    title: "Резервная копия Plane",
+    message: grouped
+      ? `Создать зашифрованную резервную копию выбранных профилей (${count})?`
+      : "Создать зашифрованную резервную копию Plane?",
+    detail: grouped
+      ? `Будут сохранены ${backupIncludesText(options)} только для выбранных профилей (${count}). `
+        + "Это копия выбранных профилей, а не всей базы Plane. Копия шифруется паролем: без пароля восстановить её невозможно."
+      : `Будут сохранены ${backupIncludesText(options)}. Копия шифруется паролем: без пароля восстановить её невозможно.`,
+  };
+}
+
+export function sessionsConfirmation(options) {
+  const grouped = Array.isArray(options.accounts);
+  const count = grouped ? options.accounts.length : null;
+  return {
+    title: "Сессии в резервной копии",
+    message: grouped
+      ? `Включить действующие сессии выбранных аккаунтов (${count}) в резервную копию?`
+      : "Включить действующие сессии Telegram в резервную копию?",
+    detail: grouped
+      ? `Любой, у кого будет файл копии и пароль, сможет войти в выбранные аккаунты (${count}). `
+        + "Включайте сессии только при необходимости и храните копию отдельно."
+      : "Любой, у кого будет файл копии и пароль, сможет войти в выбранные аккаунты. "
+        + "Включайте сессии только при необходимости и храните копию отдельно.",
+  };
+}
+
 /**
- * @param {{action: string, path: string, accountId?: string, format?: string, now?: number, ttlMs?: number}} options
+ * @param {{action: string, path: string, accountId?: string, format?: string, accounts?: string[], now?: number, ttlMs?: number}} options
  */
 export function createExportPermit({
-  action, path, accountId, format, now = Date.now(), ttlMs = 120_000,
+  action, path, accountId, format, accounts, now = Date.now(), ttlMs = 120_000,
 }) {
   return {
     id: randomUUID(),
@@ -74,6 +113,7 @@ export function createExportPermit({
     path,
     ...(accountId !== undefined ? { accountId } : {}),
     ...(format !== undefined ? { format } : {}),
+    ...(accounts !== undefined ? { accounts } : {}),
     expiresAt: now + ttlMs,
   };
 }

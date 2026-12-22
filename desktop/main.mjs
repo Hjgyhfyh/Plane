@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
+import { normalizeBackupOptions } from "../backup-options.js";
 import {
-  backupFileName, backupIncludesText, createExportPermit, ensureExtension, exportOptionsProblem, isSyncedPath,
-  passwordProblem, sessionExportName,
+  backupConfirmation, backupFileName, createExportPermit, ensureExtension, exportOptionsProblem, isSyncedPath,
+  passwordProblem, sessionExportName, sessionsConfirmation,
 } from "./backup-dialogs.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
@@ -286,22 +287,18 @@ async function exportBackup(options) {
   const problem = exportOptionsProblem(options, options?.password);
   if (problem) return { error: problem };
   if (!service?.connected) return { error: "Служба Plane не запущена." };
-  const normalized = { sessions: options.sessions, credentials: options.credentials, proxy: options.proxy };
+  const normalized = normalizeBackupOptions(options);
   const confirmation = await dialog.showMessageBox(window, {
-    type: "question", title: "Резервная копия Plane",
-    message: "Создать зашифрованную резервную копию Plane?",
-    detail: `Будут сохранены ${backupIncludesText(normalized)}. Копия шифруется паролем: без пароля восстановить её невозможно.`,
+    type: "question", ...backupConfirmation(normalized),
     buttons: ["Отмена", "Создать копию"], cancelId: 0, defaultId: 0,
   });
   if (confirmation.response !== 1) return { canceled: true };
   if (normalized.sessions) {
-    const sessionsConfirmation = await dialog.showMessageBox(window, {
-      type: "warning", title: "Сессии в резервной копии",
-      message: "Включить действующие сессии Telegram в резервную копию?",
-      detail: "Любой, у кого будет файл копии и пароль, сможет войти в выбранные аккаунты. Включайте сессии только при необходимости и храните копию отдельно.",
+    const sessionsReply = await dialog.showMessageBox(window, {
+      type: "warning", ...sessionsConfirmation(normalized),
       buttons: ["Отмена", "Включить сессии"], cancelId: 0, defaultId: 0,
     });
-    if (sessionsConfirmation.response !== 1) return { canceled: true };
+    if (sessionsReply.response !== 1) return { canceled: true };
   }
   const saved = await dialog.showSaveDialog(window, {
     title: "Резервная копия Plane",
@@ -311,7 +308,10 @@ async function exportBackup(options) {
   if (saved.canceled || !saved.filePath) return { canceled: true };
   const filePath = ensureExtension(saved.filePath, ".planebackup");
   if (!await confirmSyncedPath(filePath)) return { canceled: true };
-  const permit = createExportPermit({ action: "export-backup", path: filePath });
+  const permit = createExportPermit({
+    action: "export-backup", path: filePath,
+    ...(normalized.accounts ? { accounts: normalized.accounts } : {}),
+  });
   try {
     return await sendServiceCommand({
       type: "export-backup", permit, options: normalized, password: options.password,

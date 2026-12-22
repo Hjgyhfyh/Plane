@@ -34,6 +34,7 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
+import { GroupExport } from "./GroupExport.jsx";
 import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
@@ -218,6 +219,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [localJob, setLocalJob] = useState(null);
   const [localResult, setLocalResult] = useState("");
   const [bulkTagInput, setBulkTagInput] = useState("");
+  const [groupSelection, setGroupSelection] = useState(null);
   const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
@@ -361,6 +363,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     }
     show(m);
     dialog.current.showModal();
+  }
+  function openGroupExport() {
+    const chosen = new Set(checkedIds);
+    setGroupSelection(list.filter((row) => chosen.has(row.id)).map(({ id: accountId, name }) => ({
+      id: accountId, name: name || accountId,
+    })));
+    modal("export-selected");
   }
   function added({ profiles, skipped }, keepOpen = false) {
     guard.invalidate();
@@ -1048,7 +1057,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 {localResult && <p className="local-result" role="status">{localResult}</p>}
               </div>
               {pauseNotice}
-              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
+              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)}
+                onGroupExport={desktop ? openGroupExport : null} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
                 {!visible.length && (
                   <p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки"
@@ -1270,6 +1280,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setRemoveTarget(null);
           setInactiveTargets(null);
           setSelectedTargets(null);
+          setGroupSelection(null);
         }}
       >
         <button
@@ -1437,6 +1448,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           <>
             <h2 id="account-dialog-title">Резервные копии Plane</h2>
             <PlaneBackup onBusy={setBusy} />
+          </>
+        )}
+        {mode === "export-selected" && (
+          <>
+            <h2 id="account-dialog-title">Архив выбранных профилей</h2>
+            <GroupExport profiles={groupSelection ?? []} onBusy={setBusy} />
           </>
         )}
         <div role="status">{note}</div>

@@ -71,6 +71,7 @@ function requestSignal(res) {
 }
 
 const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
+export const maxPremiumCheckAccounts = 200;
 const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
 const loginSnapshotLifetime = 90_000;
 
@@ -95,6 +96,21 @@ function confirmedVersion(value) {
     throw new RequestError(400, "Подтвердите выбранный аккаунт.");
   }
   return value;
+}
+
+function premiumCheckIds(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RequestError(400, "Выберите аккаунты для проверки Premium.");
+  }
+  const { ids } = body;
+  if (!Array.isArray(ids) || !ids.length || ids.some((id) => !accountId(id))) {
+    throw new RequestError(400, "Выберите аккаунты для проверки Premium.");
+  }
+  const unique = [...new Set(ids)];
+  if (unique.length > maxPremiumCheckAccounts) {
+    throw new RequestError(400, `За один раз можно проверить Premium не более чем у ${maxPremiumCheckAccounts} аккаунтов.`);
+  }
+  return unique;
 }
 
 export function telegramRoutes({
@@ -373,6 +389,13 @@ export function telegramRoutes({
   });
   api.get("/accounts/refresh/:job", (req, res) => res.json(batch.get(req.params.job)));
   api.delete("/accounts/refresh/:job", (req, res) => res.json(batch.cancel(req.params.job)));
+  api.post("/accounts/premium/check", json({ limit: "16kb" }), (req, res) => {
+    if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
+    const ids = premiumCheckIds(req.body);
+    res.status(202).json(batch.start({ ids, fields: ["premium"], stale: false }));
+  });
+  api.get("/accounts/premium/check/:job", (req, res) => res.json(batch.get(req.params.job)));
+  api.delete("/accounts/premium/check/:job", (req, res) => res.json(batch.cancel(req.params.job)));
 
   api.use((_, res, next) => {
     if (!validCredentials(credentials)) {

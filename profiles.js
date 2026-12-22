@@ -41,6 +41,18 @@ export async function cancelRefresh(id) {
   return (await accountRequest(`/refresh/${id}`, { method: "DELETE" })).json();
 }
 
+export function startPremiumCheck(options) {
+  return post("accounts/premium/check", options);
+}
+
+export async function premiumCheckStatus(id, signal) {
+  return (await accountRequest(`/premium/check/${id}`, { signal })).json();
+}
+
+export async function cancelPremiumCheck(id) {
+  return (await accountRequest(`/premium/check/${id}`, { method: "DELETE" })).json();
+}
+
 export async function deleteInactiveAccount(id, version) {
   return (await accountRequest(`/${id}/inactive`, {
     method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version }),
