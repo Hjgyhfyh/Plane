@@ -61,7 +61,7 @@ export function ReleaseUpdates({ locale, controls, onOpen }) {
             <dt>{t("release.lastCheck")}</dt><dd>{result?.lastCheckedAt ? date.format(result.lastCheckedAt) : t("release.never")}</dd>
           </dl>
           <div className="release-actions">
-            <button type="button" className="primary" disabled={checking} onClick={check}>
+            <button type="button" className="primary" disabled={checking} aria-busy={checking} onClick={check}>
               {checking ? t("release.checking") : t("release.check")}
             </button>
             <button type="button" onClick={openReleases}>{t("release.open")}<ArrowUpRight aria-hidden="true" /></button>

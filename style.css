@@ -12,6 +12,24 @@
   --text-secondary: #cbc9da;
   --text-muted: #a9a7bc;
   --accent-strong: #dfd6ff;
+  --button-focus: #c9c1ff;
+  --button-disabled-text: #b9b6c9;
+  --button-disabled-bg: #1a1b2b;
+  --button-primary-text: #251b39;
+  --button-primary-bg: linear-gradient(170deg, #f8f2ff, #d9caff);
+  --button-primary-bg-hover: linear-gradient(170deg, #fff, #e1d3ff);
+  --button-primary-bg-active: linear-gradient(170deg, #ece2ff, #cbb9f5);
+  --button-primary-bg-disabled: linear-gradient(170deg, #d6cfe4, #b6adcc);
+  --button-primary-border: #ffffff62;
+  --button-primary-border-disabled: #ffffff38;
+  --button-primary-shadow: inset 0 1px #fff, 0 6px 20px #11101e58;
+  --button-primary-shadow-disabled: inset 0 1px #ffffff8c, 0 2px 8px #11101e38;
+  --button-danger-text: #fff0f3;
+  --button-danger-text-disabled: #ffe1e7;
+  --button-danger-bg: linear-gradient(155deg, #90394e, #742842);
+  --button-danger-bg-disabled: linear-gradient(155deg, #6b3040, #512231);
+  --button-danger-border: #ff9aaf58;
+  --button-danger-border-disabled: #ff9aaf38;
 }
 body {
   margin: 0;
@@ -148,13 +166,13 @@ a {
   padding: 12px;
   transition: background 0.18s;
 }
-button:hover {
+button:hover:where(:not(:disabled)) {
   background: var(--glass-clear);
 }
 button:focus-visible,
 a:focus-visible,
 select:focus-visible {
-  outline: 2px solid #c9c1ff;
+  outline: 2px solid var(--button-focus);
   outline-offset: -2px;
 }
 button svg,
@@ -632,7 +650,7 @@ nav .account-item {
   font-size: 13px;
   transition: color 160ms ease;
 }
-.segmented button:hover {
+.segmented button:hover:where(:not(:disabled)) {
   background: transparent;
   color: white;
 }
@@ -640,6 +658,13 @@ nav .account-item {
   border-color: transparent;
   background: transparent;
   color: white;
+  box-shadow: none;
+}
+.segmented button:disabled,
+.segmented button:disabled[aria-pressed="true"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--button-disabled-text);
   box-shadow: none;
 }
 .account-panels {
@@ -806,7 +831,7 @@ img {
   box-shadow: var(--glass-light);
   font-size: 14px;
 }
-.add:hover {
+.add:hover:where(:not(:disabled)) {
   border-color: var(--glass-edge-hover);
 }
 section {
@@ -860,17 +885,31 @@ b {
   width: 16px;
   margin-left: 4px;
 }
+/* Primary button state system: one rule set for rest, hover, active, focus and disabled/busy. */
 .primary {
   border-radius: 28px;
-  background: linear-gradient(170deg, #f8f2ff, #d9caff);
-  border-color: #ffffff62;
-  color: #251b39;
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-border);
+  color: var(--button-primary-text);
   min-height: 48px;
   width: min(240px, 100%);
-  box-shadow: inset 0 1px #fff, 0 6px 20px #11101e58;
+  box-shadow: var(--button-primary-shadow);
 }
-.primary:hover:not(:disabled) {
-  background: linear-gradient(170deg, #fff, #e1d3ff);
+.primary:where(:not(:disabled)):hover {
+  background: var(--button-primary-bg-hover);
+}
+.primary:where(:not(:disabled)):active {
+  background: var(--button-primary-bg-active);
+}
+.primary:focus-visible {
+  outline: 2px solid var(--button-focus);
+  outline-offset: 2px;
+}
+.primary:disabled {
+  background: var(--button-primary-bg-disabled);
+  border-color: var(--button-primary-border-disabled);
+  color: var(--button-primary-text);
+  box-shadow: var(--button-primary-shadow-disabled);
 }
 dialog {
   background: var(--glass-regular);
@@ -922,10 +961,22 @@ dialog {
   box-shadow: var(--glass-light);
   font-size: 13px;
 }
+.dialog-actions button:disabled {
+  border-color: var(--glass-edge);
+  background: var(--button-disabled-bg);
+  color: var(--button-disabled-text);
+  box-shadow: var(--glass-light);
+}
 .dialog-actions .danger-action {
-  border-color: #ff9aaf58;
-  background: linear-gradient(155deg, #90394e, #742842);
-  color: #fff0f3;
+  border-color: var(--button-danger-border);
+  background: var(--button-danger-bg);
+  color: var(--button-danger-text);
+}
+.dialog-actions .danger-action:disabled {
+  border-color: var(--button-danger-border-disabled);
+  background: var(--button-danger-bg-disabled);
+  color: var(--button-danger-text-disabled);
+  box-shadow: none;
 }
 .dialog-actions button:hover:not(:disabled) {
   border-color: var(--glass-edge-hover);
@@ -1199,8 +1250,15 @@ dialog > .account-help {
 }
 button:disabled {
   cursor: default;
-  opacity: 0.6;
+  opacity: 1;
   transform: none;
+  border-color: var(--glass-edge);
+  background: var(--button-disabled-bg);
+  color: var(--button-disabled-text);
+  box-shadow: none;
+}
+.quick-remove:disabled {
+  opacity: 0;
 }
 @media (max-width: 420px) {
   dialog {
@@ -1336,7 +1394,7 @@ button {
     background-color 0.18s,
     border-color 0.18s;
 }
-button:active {
+button:active:where(:not(:disabled)) {
   transform: scale(0.97);
 }
 nav button:focus-visible {
