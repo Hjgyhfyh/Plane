@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import express from "express";
 import { openBackups } from "./backups.js";
+import { createDiagnostics } from "./diagnostics.js";
 import { planeDataDirectory } from "./plane-paths.js";
 import { telegramRoutes } from "./telegram.js";
 
@@ -17,12 +18,17 @@ export async function readSettings(file) {
 
 export async function startPlane({
   directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions, protectedStore,
+  version,
 } = {}) {
   const settings = await readSettings(settingsFile);
   const backups = protectedStore ?? openBackups(directory);
+  const diagnostics = createDiagnostics({
+    directory, version: version ?? (process.env.PLANE_VERSION || undefined),
+  });
   let vite;
   const telegram = telegramRoutes({
     backups,
+    diagnostics,
     clientFactory,
     queueOptions,
     allowCodeReveal: Boolean(desktopToken),
@@ -52,7 +58,7 @@ export async function startPlane({
       next();
     });
   }
-  app.use("/api", (req, res, next) => {
+  function localApi(req, res, next) {
     res.set("Cache-Control", "no-store");
     const host = req.get("host");
     const localPort = req.socket.localPort;
@@ -64,7 +70,32 @@ export async function startPlane({
       return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
     }
     next();
-  }, telegram);
+  }
+  const diagnosticsApi = express.Router();
+  diagnosticsApi.get("/", (_, res) => res.json(diagnostics.read({ limit: 200 })));
+  diagnosticsApi.get("/archive", async (_, res) => {
+    try {
+      const archive = await diagnostics.archive();
+      res.set({
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="plane-diagnostics-${archive.operationId.slice(0, 8)}.zip"`,
+        "Content-Length": String(archive.buffer.length),
+      });
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "OK",
+        operationId: archive.operationId, count: archive.entryCount,
+      });
+      res.send(archive.buffer);
+    } catch {
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "ERROR", count: 0,
+      });
+      res.status(500).json({ error: "Не удалось подготовить архив диагностики." });
+    }
+  });
+  app.use("/api", localApi);
+  app.use("/api/diagnostics", diagnosticsApi);
+  app.use("/api", telegram);
 
   try {
     if (assets) {
@@ -83,9 +114,12 @@ export async function startPlane({
       const closing = closeResources();
       await new Promise((resolve) => server.close(resolve));
       await closing;
+      diagnostics.record({ module: "service", event: "SERVICE_STOP", result: "OK", count: 1 });
     };
+    diagnostics.record({ module: "service", event: "SERVICE_START", result: "OK", count: 1 });
     return server;
   } catch (error) {
+    diagnostics.record({ module: "service", event: "SERVICE_START", result: "ERROR", count: 1 });
     await closeResources();
     throw error;
   }

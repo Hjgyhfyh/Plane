@@ -101,7 +101,7 @@ async function requestReleases(fetcher, url, signal, allowMissing = false) {
   }
 }
 
-export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetch, now = Date.now }) {
+export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetch, now = Date.now, diagnostics }) {
   let lastCheckedAt = null;
   let releases = [];
   let loading;
@@ -128,23 +128,39 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
 
   async function check() {
     const prior = await status();
+    const started = Date.now();
+    const emit = (result, count = 0) => {
+      try {
+        diagnostics?.record?.({
+          module: "updates", event: "UPDATE_CHECK", result, count,
+          durationMs: Math.min(86_400_000, Math.max(0, Date.now() - started)),
+        });
+      } catch {
+        // Diagnostics must never affect manual update checks.
+      }
+    };
+    const failed = (error) => {
+      const results = { timeout: "TIMEOUT", limited: "LIMITED", unavailable: "UNAVAILABLE", invalid: "INVALID" };
+      emit(results[error] ?? "ERROR", 0);
+      return { ...prior, error };
+    };
     const signal = AbortSignal.timeout(8_000);
     const recent = await requestReleases(fetcher, `${releasesApi}?per_page=${historyLimit}`, signal);
-    if (recent.error) return { ...prior, error: recent.error };
-    if (!Array.isArray(recent.data) || !recent.data.every(isRelease)) return { ...prior, error: "invalid" };
-    if (!stableHistory(recent.data)) return { ...prior, error: "invalid" };
+    if (recent.error) return failed(recent.error);
+    if (!Array.isArray(recent.data) || !recent.data.every(isRelease)) return failed("invalid");
+    if (!stableHistory(recent.data)) return failed("invalid");
     const records = recent.data.slice(0, historyLimit);
     if (records.length === historyLimit) {
       // A full page can hide the latest stable release behind pre-releases.
       const latest = await requestReleases(fetcher, `${releasesApi}/latest`, signal, true);
-      if (latest.error) return { ...prior, error: latest.error };
+      if (latest.error) return failed(latest.error);
       if (!latest.missing) {
-        if (!isRelease(latest.data) || latest.data.draft || latest.data.prerelease) return { ...prior, error: "invalid" };
+        if (!isRelease(latest.data) || latest.data.draft || latest.data.prerelease) return failed("invalid");
         records.unshift(latest.data);
       }
     }
     const history = stableHistory(records);
-    if (!history) return { ...prior, error: "invalid" };
+    if (!history) return failed("invalid");
     releases = history;
     lastCheckedAt = now();
     try {
@@ -154,7 +170,9 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
     } catch {
       // A failure writing the cache does not invalidate this check.
     }
-    return status();
+    const state = await status();
+    emit("OK", history.length);
+    return state;
   }
 
   return {
