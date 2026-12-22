@@ -3,6 +3,12 @@ import { tl } from "@mtcute/core";
 import { RequestError } from "./request-error.js";
 
 export class TelegramFailure extends RequestError {
+  /**
+   * @param {number} status
+   * @param {string} code
+   * @param {string} message
+   * @param {{retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}} [options]
+   */
   constructor(status, code, message, { retryAt = null, scope = null, transient = false, resumeAfter } = {}) {
     super(status, message);
     this.code = code;
@@ -50,6 +56,16 @@ export function temporaryFailure(error) {
     /TIMEOUT|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/i.test(error?.code || text);
 }
 
+/**
+ * @param {{
+ *   backups: any,
+ *   now?: () => number,
+ *   interval?: number,
+ *   jitter?: () => number,
+ *   wait?: (ms: number, signal?: AbortSignal) => Promise<void>,
+ *   onPause?: () => Promise<void> | void,
+ * }} options
+ */
 export function createTelegramQueue({
   backups, now = Date.now, interval = 3_500, jitter = () => Math.floor(Math.random() * 1_000),
   wait = (ms, signal) => delay(ms, undefined, { signal }),
@@ -105,6 +121,10 @@ export function createTelegramQueue({
     }
   }
 
+  /**
+   * @param {{key: string, target: string, accountId?: string, signal?: AbortSignal}} job
+   * @param {(context: any) => Promise<any>} work
+   */
   function run({ key, target, accountId, signal }, work) {
     if (stopped || signal?.aborted) return Promise.reject(signal?.reason ?? interrupted());
     const active = pause();

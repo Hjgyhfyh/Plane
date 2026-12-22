@@ -134,8 +134,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
-  const dragDepth = useRef(0);
-  const animationTimer = useRef();
+  const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
   const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
@@ -143,8 +142,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
     ...(filters.tag ? [filters.tag] : []),
   ])).sort((first, second) => first.localeCompare(second, "ru"));
-  const nav = useRef();
-  const filtersPanel = useRef();
+  const nav = useRef(null);
+  const filtersPanel = useRef(null);
   const fitFiltersPanel = useCallback(() => {
     const panel = filtersPanel.current;
     if (!panel?.open) return;
@@ -204,9 +203,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setTagInput("");
   }, [id]);
   const [mode, show] = useState(""),
-    dialog = useRef(),
+    dialog = useRef(null),
     [note, say] = useState(""),
-    timer = useRef();
+    timer = useRef(null);
   function toast(msg) {
     say(msg);
     clearTimeout(timer.current);
@@ -659,7 +658,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                       }} />
                     <button
                       className={`account-item${importedRows?.has(u.id) ? " account-just-added" : ""}`}
-                      style={importedRows?.has(u.id) ? { "--arrival-delay": `${Math.min(index, 7) * 45}ms` } : undefined}
+                      style={importedRows?.has(u.id)
+                        ? /** @type {any} */ ({ "--arrival-delay": `${Math.min(index, 7) * 45}ms` })
+                        : undefined}
                       aria-pressed={id === u.id}
                       onClick={() => { if (id !== u.id) setCodesFor(null); select(u.id); }}
                     >
@@ -813,7 +814,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setDialogDragging(mode === "add" && !busy);
         }}
         onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDialogDragging(false);
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+            setDialogDragging(false);
+          }
         }}
         onDrop={(event) => dropFiles(event, true)}
         onCancel={(event) => {

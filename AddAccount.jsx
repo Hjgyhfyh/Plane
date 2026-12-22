@@ -25,7 +25,7 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
   const [error, setError] = useState("");
   const flowId = useRef(null);
   const submitting = useRef(false);
-  const verification = useRef();
+  const verification = useRef(null);
 
   function resetFlow() {
     const id = flowId.current;

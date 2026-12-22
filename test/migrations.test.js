@@ -135,10 +135,10 @@ test("rolls back a broken migration and succeeds after the interruption is repai
 });
 
 test("refuses unknown and future schemas without overwriting the files", async (t) => {
-  for (const [sql, message] of [
+  for (const [sql, message] of /** @type {[string, RegExp][]} */ ([
     ["CREATE TABLE unrelated (marker TEXT)", /Неизвестная схема/],
     [`PRAGMA user_version = ${schemaVersion + 1}; CREATE TABLE unrelated (marker TEXT)`, /несовместима/],
-  ]) {
+  ])) {
     const directory = await temporaryDirectory(t);
     const path = join(directory, "accounts.sqlite");
     const db = new Database(path);

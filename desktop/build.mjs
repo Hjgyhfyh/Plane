@@ -18,6 +18,7 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 const electron = createRequire(import.meta.url)("electron");
 const env = { ...process.env };
 
+/** @returns {Promise<void>} */
 function run(node, script, args, cwd, overrides = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(node, [script, ...args], { cwd, env: { ...env, ...overrides }, stdio: "inherit", windowsHide: true });

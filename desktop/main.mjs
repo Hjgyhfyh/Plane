@@ -73,7 +73,8 @@ function startService(desktopToken, key, recover) {
       if (origin && !quitting) void lockVault().catch(() => {});
     });
     let sent = false;
-    child.on("message", (result) => {
+    child.on("message", (raw) => {
+      const result = /** @type {any} */ (raw);
       if (result?.ready === true && !sent) {
         sent = true;
         const keyBytes = [...key];

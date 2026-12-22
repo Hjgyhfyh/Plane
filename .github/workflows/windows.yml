@@ -26,6 +26,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
       - run: npm run desktop:build
       - name: Verify the installed application
         shell: pwsh

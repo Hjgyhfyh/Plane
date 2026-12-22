@@ -4,11 +4,13 @@
     "module": "nodenext",
     "allowJs": true,
     "checkJs": true,
-    "strict": true,
+    "strict": false,
     "skipLibCheck": true,
     "noEmit": true,
     "maxNodeModuleJsDepth": 0,
-    "types": ["node"]
+    "types": ["node"],
+    "jsx": "preserve"
   },
-  "include": ["catalog-values.js", "filters.js", "plane-paths.js", "premium.js"]
+  "include": ["*.js", "*.jsx", "desktop/*.mjs", "desktop/*.cjs", "desktop/*.js", "test/*.js", "launcher.mjs", "types/*.d.ts"],
+  "exclude": ["node_modules", "desktop/node_modules", "release", "dist", "test/dpapi-app"]
 }

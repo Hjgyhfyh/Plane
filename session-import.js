@@ -42,7 +42,7 @@ async function openTdata(files, passcode) {
       path: "/tdata",
       passcode,
       ignoreVersion: true,
-      fs: {
+      fs: /** @type {any} */ ({
         async stat(path) {
           const bytes = lookup(path);
           return bytes && { size: bytes.length, lastModified: 0 };
@@ -50,7 +50,7 @@ async function openTdata(files, passcode) {
         async readFile(path) {
           return lookup(path);
         },
-      },
+      }),
     });
   } catch (error) {
     if (/invalid password/.test(error?.message)) {

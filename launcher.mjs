@@ -72,6 +72,7 @@ async function readBundledSources() {
   return { version: "local-" + hash.digest("hex"), files };
 }
 
+/** @returns {Promise<void>} */
 function run(command, args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env: shellEnv, stdio: "inherit", windowsHide: true });
@@ -118,7 +119,7 @@ async function findPort(preferred) {
     probe.listen(0, "127.0.0.1");
     await once(probe, "listening");
   }
-  const { port: available } = probe.address();
+  const { port: available } = /** @type {import("node:net").AddressInfo} */ (probe.address());
   await new Promise((resolve) => probe.close(resolve));
   return available;
 }

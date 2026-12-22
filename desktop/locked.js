@@ -1,11 +1,11 @@
 const desktop = window.planeDesktop;
-const form = document.getElementById("unlock");
-const title = document.getElementById("title");
-const password = document.getElementById("password");
-const confirm = document.getElementById("confirm");
-const submit = document.getElementById("submit");
-const recover = document.getElementById("recover");
-const error = document.getElementById("error");
+const form = /** @type {HTMLFormElement} */ (document.getElementById("unlock"));
+const title = /** @type {HTMLElement} */ (document.getElementById("title"));
+const password = /** @type {HTMLInputElement} */ (document.getElementById("password"));
+const confirm = /** @type {HTMLInputElement} */ (document.getElementById("confirm"));
+const submit = /** @type {HTMLButtonElement} */ (document.getElementById("submit"));
+const recover = /** @type {HTMLButtonElement} */ (document.getElementById("recover"));
+const error = /** @type {HTMLElement} */ (document.getElementById("error"));
 let creating;
 
 async function showState() {

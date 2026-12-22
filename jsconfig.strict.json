@@ -1,0 +1,7 @@
+{
+  "extends": "./jsconfig.json",
+  "compilerOptions": {
+    "strict": true
+  },
+  "include": ["catalog-values.js", "plane-paths.js", "premium.js", "types/*.d.ts"]
+}

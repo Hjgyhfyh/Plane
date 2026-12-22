@@ -12,7 +12,7 @@
     "test": "node --test test/*.test.js",
     "test:desktop": "node --test test/*.smoke.js",
     "lint": "eslint .",
-    "typecheck": "tsc -p jsconfig.json"
+    "typecheck": "tsc -p jsconfig.json && tsc -p jsconfig.strict.json"
   },
   "keywords": [],
   "author": "",
@@ -32,6 +32,8 @@
   "devDependencies": {
     "@fontsource-variable/manrope": "^5.3.2",
     "@types/node": "26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "country-flag-icons": "^1.6.20",
     "eslint": "10.17.0",
     "globals": "17.15.1",

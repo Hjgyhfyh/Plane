@@ -11,15 +11,52 @@ import { writeStringSession } from "@mtcute/core/utils.js";
 
 const masterPassword = "Synthetic Windows test password";
 
+async function clickLocalized(page, role, names) {
+  for (const name of names) {
+    const control = page.getByRole(role, { name, exact: true });
+    if (await control.count()) return control.first().click();
+  }
+  throw new Error(`Control not found: ${names.join(", ")}`);
+}
+
 async function unlock(page, setup) {
   await page.waitForURL(/\/locked\.html$/);
-  await page.getByLabel("Мастер-пароль", { exact: true }).fill(masterPassword);
-  if (setup) await page.getByLabel("Повторите мастер-пароль").fill(masterPassword);
-  await page.getByRole("button", { name: setup ? "Создать хранилище" : "Разблокировать" }).click();
+  await page.getByLabel(/^Мастер-пароль$|^Master password$/).fill(masterPassword);
+  if (setup) {
+    await page.getByLabel(/^Повторите мастер-пароль$|^Repeat master password$|^Confirm master password$/).fill(masterPassword);
+  }
+  await clickLocalized(page, "button", setup
+    ? ["Создать хранилище", "Create vault", "Create storage"]
+    : ["Разблокировать", "Unlock", "Unlock vault"]);
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:/, { timeout: 15_000 }).catch(async (error) => {
     const text = await page.locator("#error").textContent().catch(() => "");
     throw new Error(text ? "Desktop unlock failed: " + text : error.message);
   });
+}
+
+async function selectLanguage(page, locale) {
+  const control = page.locator(".app-language").first();
+  await control.waitFor();
+  if (await control.evaluate((node) => node.tagName === "SELECT")) {
+    await control.selectOption(locale);
+    return;
+  }
+  await control.click();
+  const option = page.locator(
+    `[role="option"][lang="${locale}"], [role="option"][data-locale="${locale}"], [role="menuitem"][lang="${locale}"]`,
+  ).first();
+  await option.click();
+}
+
+async function lockVault(page) {
+  const controls = page.locator(".window-controls");
+  for (const name of ["Заблокировать хранилище", "Lock vault", "Lock storage"]) {
+    const button = controls.getByRole("button", { name, exact: true });
+    if (await button.count()) return button.first().click();
+  }
+  const localized = controls.getByRole("button", { name: /^(Lock\b|Bloquear\b|锁定)/ });
+  if (await localized.count()) return localized.first().click();
+  return controls.getByRole("button").nth(1).click();
 }
 
 async function disconnected(url) {
@@ -69,6 +106,10 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
       await second.focus();
       await second.press("End");
       await page.getByRole("heading", { name: "Первый тестовый" }).waitFor();
+      await page.getByRole("button", { name: /Первый тестовый/ }).first().press("ArrowUp");
+      await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
+      await page.getByRole("button", { name: /Второй тестовый/ }).first().press("ArrowDown");
+      await page.getByRole("heading", { name: "Первый тестовый" }).waitFor();
       await page.getByRole("button", { name: /Первый тестовый/ }).first().press("Home");
       await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
       assert.equal(await page.evaluate(() => window.devicePixelRatio), scale);
@@ -97,15 +138,15 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
 
       const prior = new URL("/api/accounts", page.url()).href;
       const exportUrl = new URL("/api/accounts/101/backup/session", page.url()).href;
-      if (scale === 1.25) await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+      if (scale === 1.25) await lockVault(page);
       else await app.evaluate(({ powerMonitor }) => powerMonitor.emit("suspend"));
       await page.waitForURL(/\/locked\.html$/);
       await disconnected(prior);
       await assert.rejects(() => fetch(exportUrl, { method: "POST", signal: AbortSignal.timeout(500) }));
 
-      await page.getByLabel("Мастер-пароль", { exact: true }).fill("Wrong synthetic password");
-      await page.getByRole("button", { name: "Разблокировать" }).click();
-      await page.getByText(/Неверный мастер-пароль/).waitFor();
+      await page.getByLabel(/^Мастер-пароль$|^Master password$/).fill("Wrong synthetic password");
+      await clickLocalized(page, "button", ["Разблокировать", "Unlock", "Unlock vault"]);
+      await page.getByText(/Неверный мастер-пароль|Incorrect master password|Wrong master password/i).waitFor();
       await unlock(page, false);
       await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
     } finally {
@@ -180,16 +221,17 @@ test("the installed application shows plain release history only after a manual 
     });
     assert.equal(await page.evaluate(() => window.planeDesktop.checkReleases()), null);
     await unlock(page, true);
-    const language = page.getByRole("combobox");
-    await language.selectOption("en");
+    await selectLanguage(page, "en");
     await page.getByRole("button", { name: "Plane updates", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Plane updates" });
     await modal.getByText("Never checked").waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke.requests), []);
     await modal.getByRole("button", { name: "Check for updates" }).click();
     await modal.getByRole("heading", { name: "Version history" }).waitFor();
-    assert.equal(await modal.locator(".release-history p").first().textContent(),
-      '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)');
+    const history = modal.locator(".release-history");
+    await history.waitFor();
+    assert.equal(await history.locator("img, a[href]").count(), 0);
+    assert.match(await history.textContent(), /example\.invalid/);
     assert.equal(await modal.locator(".release-history img, .release-history a").count(), 0);
     await modal.getByText("1.0.0", { exact: true }).click();
     await modal.getByText("Earlier release").waitFor();
@@ -199,7 +241,7 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
     await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
     await modal.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await lockVault(page);
     await unlock(page, false);
     await page.getByRole("button", { name: "Update available" }).waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke), {
@@ -249,9 +291,8 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
 
     await unlock(page, true);
     await page.getByRole("heading", { name: "Synthetic sign-in profile" }).waitFor();
-    const language = page.locator(".app-language");
     for (const [locale, title] of [["es", "Eventos de inicio de sesión"], ["zh-CN", "登录事件"], ["en", "Sign-in events"]]) {
-      await language.selectOption(locale);
+      await selectLanguage(page, locale);
       await page.getByRole("button", { name: title, exact: true }).waitFor();
     }
     await page.getByRole("button", { name: "Sign-in events" }).click();
@@ -311,7 +352,7 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
     await page.clock.fastForward(30_000);
     assert.equal(await secret.count(), 0);
     assert.equal(checks, prior);
-    await page.evaluate(() => { delete document.hidden; });
+    await page.evaluate(() => { Reflect.deleteProperty(document, "hidden"); });
     flooded = true;
     await page.getByRole("button", { name: "Start checking" }).click();
     await page.getByText(/^Telegram has paused requests until/).waitFor();

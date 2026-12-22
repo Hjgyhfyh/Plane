@@ -19,8 +19,12 @@ import {
 } from "./telegram-queue.js";
 import { sessionKey, withOwnedSession } from "./telegram-session.js";
 
+/**
+ * @param {any} error
+ * @returns {RequestError & {code?: string, retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}}
+ */
 function telegramError(error) {
-  if (error instanceof RequestError || error instanceof BackupInputError) return error;
+  if (error instanceof RequestError || error instanceof BackupInputError) return /** @type {any} */ (error);
   const code = error?.text || error?.message || "";
   const inactive = inactiveSession(error);
   if (inactive) return new RequestError(401, `${inactive.reason} (${inactive.code})`);
@@ -52,6 +56,7 @@ function telegramError(error) {
   return new RequestError(502, "Не удалось получить ответ от Telegram. Повторите попытку.");
 }
 
+/** @param {{apiId?: any, apiHash?: any}} [credentials] */
 function validCredentials({ apiId, apiHash } = {}) {
   return Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash);
 }
@@ -90,7 +95,7 @@ export function telegramRoutes({
   let closing = false;
   const makeClient = () => clientFactory({
     ...credentials,
-    ...(proxyUrl ? { transport: proxyTransportFromUrl(new URL(proxyUrl)) } : {}),
+    ...(proxyUrl ? { transport: proxyTransportFromUrl(proxyUrl) } : {}),
     storage: new MemoryStorage(),
     disableUpdates: true,
     logLevel: 0,
