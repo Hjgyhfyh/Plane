@@ -7,6 +7,7 @@ import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
+import { exportPlainSnapshot } from "./backup-database.js";
 import { isCalendarDate } from "./premium.js";
 import { vaultPaths } from "./vault-paths.js";
 
@@ -209,6 +210,7 @@ function accountStore(db) {
 
   return {
     close: () => db.close(),
+    exportSnapshot: (options) => exportPlainSnapshot(db, options),
     credentials: () => credentials.get(),
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
     setting: (name) => readSetting.get(name),
