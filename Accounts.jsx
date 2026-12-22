@@ -28,6 +28,7 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
+import { GroupExport } from "./GroupExport.jsx";
 import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
@@ -98,6 +99,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
+  const [groupSelection, setGroupSelection] = useState(null);
   const dragDepth = useRef(0);
   const animationTimer = useRef();
   const catalogueVersion = useRef(0);
@@ -193,6 +195,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setInitialFiles(files);
     show(m);
     dialog.current.showModal();
+  }
+  function openGroupExport() {
+    const chosen = new Set(checkedIds);
+    setGroupSelection(list.filter((row) => chosen.has(row.id)).map(({ id: accountId, name }) => ({
+      id: accountId, name: name || accountId,
+    })));
+    modal("export-selected");
   }
   function added({ profiles, skipped }, keepOpen = false) {
     catalogueVersion.current++;
@@ -409,7 +418,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
               {pauseNotice}
-              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
+              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)}
+                onGroupExport={desktop ? openGroupExport : null} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
                 {!visible.length && <p>Ничего не найдено</p>}
                 {visible.map((u, index) => (
@@ -561,6 +571,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setBusy(false);
           setDialogDragging(false);
           setInitialFiles(null);
+          setGroupSelection(null);
         }}
       >
         <button
@@ -598,6 +609,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           <>
             <h2 id="account-dialog-title">Резервные копии Plane</h2>
             <PlaneBackup onBusy={setBusy} />
+          </>
+        )}
+        {mode === "export-selected" && (
+          <>
+            <h2 id="account-dialog-title">Архив выбранных профилей</h2>
+            <GroupExport profiles={groupSelection ?? []} onBusy={setBusy} />
           </>
         )}
         <div role="status">{note}</div>

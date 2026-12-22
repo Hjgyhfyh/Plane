@@ -1,6 +1,7 @@
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import Database from "better-sqlite3";
 import { backupContainer } from "./backup-container.js";
+import { normalizeBackupAccounts } from "./backup-options.js";
 import { migrateAccounts, schemaVersion } from "./migrations.js";
 
 const proxySetting = (name) => /proxy/i.test(name);
@@ -13,6 +14,14 @@ function normalizeOptions(options = {}) {
   };
 }
 
+function accountScope(selected, column) {
+  if (!selected) return { where: "", params: [] };
+  return {
+    where: `WHERE ${column} IN (${selected.map(() => "?").join(", ")})`,
+    params: selected,
+  };
+}
+
 function assertSourceSchema(db) {
   const version = db.pragma("user_version", { simple: true });
   if (version !== schemaVersion) {
@@ -21,10 +30,10 @@ function assertSourceSchema(db) {
   return version;
 }
 
-function copyRows(source, target, table, columns, where = "") {
+function copyRows(source, target, table, columns, where = "", params = []) {
   const select = source.prepare(`SELECT ${columns.join(", ")} FROM ${table}${where ? " " + where : ""}`);
   const insert = target.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
-  const rows = select.raw().all();
+  const rows = select.raw().all(...params);
   for (const row of rows) insert.run(...row);
   return rows.length;
 }
@@ -36,6 +45,9 @@ export function hasPlainSnapshotHeader(buffer) {
 
 export function exportPlainSnapshot(db, rawOptions = {}) {
   const options = normalizeOptions(rawOptions);
+  const selected = rawOptions.accounts !== undefined ? normalizeBackupAccounts(rawOptions.accounts) : null;
+  const accountScopeWhere = accountScope(selected, "account_id");
+  const idScope = accountScope(selected, "id");
   const version = assertSourceSchema(db);
   const plain = new Database(":memory:");
   try {
@@ -44,14 +56,21 @@ export function exportPlainSnapshot(db, rawOptions = {}) {
     migrateAccounts(plain);
     const counts = {};
     plain.transaction(() => {
-      copyRows(db, plain, "accounts", ["id", "profile", "updated"]);
-      copyRows(db, plain, "account_local", ["account_id", "added_at", "favorite", "notes", "premium_ends_on", "premium_source"]);
+      copyRows(db, plain, "accounts", ["id", "profile", "updated"], idScope.where, idScope.params);
+      copyRows(db, plain, "account_local", ["account_id", "added_at", "favorite", "notes", "premium_ends_on", "premium_source"],
+        accountScopeWhere.where, accountScopeWhere.params);
       counts.sessions = options.sessions
-        ? copyRows(db, plain, "account_sessions", ["account_id", "session", "version"])
+        ? copyRows(db, plain, "account_sessions", ["account_id", "session", "version"],
+          accountScopeWhere.where, accountScopeWhere.params)
         : 0;
-      counts.tags = copyRows(db, plain, "tags", ["name"]);
-      copyRows(db, plain, "account_tags", ["account_id", "tag"]);
-      copyRows(db, plain, "account_state", ["account_id", "health", "freshness"]);
+      counts.tags = selected
+        ? copyRows(db, plain, "tags", ["name"],
+          `WHERE name IN (SELECT tag FROM account_tags WHERE account_id IN (${selected.map(() => "?").join(", ")}))`,
+          selected)
+        : copyRows(db, plain, "tags", ["name"]);
+      copyRows(db, plain, "account_tags", ["account_id", "tag"], accountScopeWhere.where, accountScopeWhere.params);
+      copyRows(db, plain, "account_state", ["account_id", "health", "freshness"],
+        accountScopeWhere.where, accountScopeWhere.params);
       const settings = db.prepare("SELECT name, value FROM app_settings").all();
       const insertSetting = plain.prepare("INSERT INTO app_settings (name, value) VALUES (?, ?)");
       for (const { name, value } of settings) {
@@ -65,8 +84,10 @@ export function exportPlainSnapshot(db, rawOptions = {}) {
             .run(credentials.id, credentials.apiId, credentials.apiHash);
         }
       }
-      copyRows(db, plain, "account_login_history_settings", ["account_id"]);
-      copyRows(db, plain, "account_login_history", ["account_id", "type", "received_at"]);
+      copyRows(db, plain, "account_login_history_settings", ["account_id"],
+        accountScopeWhere.where, accountScopeWhere.params);
+      copyRows(db, plain, "account_login_history", ["account_id", "type", "received_at"],
+        accountScopeWhere.where, accountScopeWhere.params);
       copyRows(db, plain, "network_pauses", ["scope", "code", "retry_at", "resume_after"]);
     })();
     counts.accounts = plain.prepare("SELECT count(*) FROM accounts").pluck().get();

@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   backupContainer, buildBackupManifest, validateBackupPassword, writeAtomicVerified, writeEncryptedBackupFile,
 } from "./backup-container.js";
+import { normalizeBackupAccounts, normalizeBackupOptions } from "./backup-options.js";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { RequestError } from "./request-error.js";
 
@@ -18,12 +19,13 @@ export function createPermitGuard({ ttlMs = 120_000, now = () => Date.now() } = 
     }
   }
   return {
-    issue({ action, path, accountId, format, expiresAt }) {
+    issue({ action, path, accountId, format, accounts, expiresAt }) {
       if (!["export-session", "export-tdata", "export-backup"].includes(action)) {
         throw new Error("Неизвестное действие экспорта.");
       }
       return {
         id: randomUUID(), action, path, accountId, format,
+        ...(accounts !== undefined ? { accounts: normalizeBackupAccounts(accounts) } : {}),
         expiresAt: Math.min(expiresAt ?? now() + ttlMs, now() + ttlMs),
       };
     },
@@ -92,14 +94,28 @@ export async function executeExportBackup({
 } = {}) {
   if (permit.action !== "export-backup") throw new RequestError(403, "Разрешение выдано для другой операции.");
   validateBackupPassword(password, { forCreation: true });
-  const normalized = {
-    sessions: options?.sessions === true,
-    credentials: options?.credentials === true,
-    proxy: options?.proxy === true,
-  };
-  if (options && (typeof options !== "object" || Array.isArray(options) ||
-      ["sessions", "credentials", "proxy"].some((name) => options[name] !== undefined && typeof options[name] !== "boolean"))) {
-    throw new RequestError(400, "Проверьте состав резервной копии.");
+  let normalized;
+  try {
+    normalized = normalizeBackupOptions(options);
+  } catch (error) {
+    throw new RequestError(400, error.message);
+  }
+  if (permit.accounts !== undefined) {
+    let permitted;
+    try {
+      permitted = normalizeBackupAccounts(permit.accounts);
+    } catch {
+      throw new RequestError(403, "Разрешение выдано для другого состава резервной копии.");
+    }
+    if (!normalized.accounts || permitted.join(",") !== normalized.accounts.join(",")) {
+      throw new RequestError(403, "Разрешение выдано для другого состава резервной копии.");
+    }
+  }
+  if (normalized.accounts) {
+    const missing = normalized.accounts.filter((id) => !backups.profile(id));
+    if (missing.length) {
+      throw new RequestError(409, "Некоторые выбранные аккаунты уже удалены. Обновите выбор и повторите экспорт.");
+    }
   }
   const exported = backups.exportSnapshot(normalized);
   if (!Buffer.isBuffer(exported?.snapshot) || exported.snapshot.length > backupContainer.maxSnapshotBytes) {
@@ -121,5 +137,6 @@ export async function executeExportBackup({
     accounts: manifest.counts.accounts,
     sessions: manifest.options.sessions ? manifest.counts.sessions : 0,
     includes: { ...manifest.options },
+    group: Boolean(normalized.accounts),
   };
 }
