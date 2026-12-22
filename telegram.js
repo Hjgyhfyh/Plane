@@ -3,8 +3,8 @@ import { Router, json } from "express";
 import multer from "multer";
 import { MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
 import { Long } from "@mtcute/core";
-import { desktopBackup, telethonBackup } from "./backups.js";
-import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
+import { BackupInputError, collectBackupSources, createImportBudget, uploadBackups } from "./backup-import.js";
+import { maxImportDurationMs, sqliteIsolationTimeoutMs } from "./import-formats.js";
 import { validLanguage } from "./language.js";
 import { canRevealLoginCode, loginServiceId, messageId, recognizeLoginEvent } from "./login-events.js";
 import { isCalendarDate } from "./premium.js";
@@ -218,17 +218,10 @@ export function telegramRoutes({
     loginSnapshots.delete(req.params.id);
     res.sendStatus(204);
   });
-  api.post("/accounts/:id/backup/:format", async (req, res) => {
-    const { id, format } = req.params;
-    if (!accountId(id) || !["session", "tdata"].includes(format)) {
-      throw new RequestError(404, "Формат резервной копии не найден.");
-    }
-    const entry = backups.sessionEntry(id);
-    if (!entry) throw new RequestError(404, "Локальная сессия не найдена.");
-    const desktop = format === "tdata";
-    const bytes = desktop ? await desktopBackup(entry.session) : telethonBackup(entry.session);
-    if (closing || backups.sessionVersion(id) !== entry.version) throw staleSession();
-    res.attachment(`plane-${id}.${desktop ? "tdata.zip" : "session"}`).send(bytes);
+  api.all("/accounts/:id/backup/:format", (_, res) => {
+    res.status(410).json({
+      error: "Экспорт сессии доступен только в приложении Plane для Windows через системный диалог сохранения.",
+    });
   });
 
   api.get("/accounts/:id/premium", (req, res) => {
@@ -365,10 +358,11 @@ export function telegramRoutes({
       owned(session, key, ctx, (client, context) => saveEnteredProfile(client, context, write)));
   }
 
-  function limitImports(_, res, next) {
+  function limitImports(req, res, next) {
     const pause = queue.pause();
     if (pause) throw pauseFailure(pause);
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
+    req.importStartedAt ??= Date.now();
     const write = backups.beginAccountWrite();
     res.locals.accountWrite = write;
     activeImports++;
@@ -379,7 +373,7 @@ export function telegramRoutes({
     next();
   }
 
-  async function finishImport(res, jobs, issues = []) {
+  async function finishImport(res, jobs, issues = [], budget) {
     const signal = requestSignal(res);
     const write = res.locals.accountWrite;
     const profiles = new Map();
@@ -391,6 +385,7 @@ export function telegramRoutes({
       if (signal.aborted || closing) return;
       let failures;
       try {
+        budget?.checkTime?.();
         const result = await importProfile(await read(), signal, write);
         profiles.set(result.profile.id, result);
         failures = result.failures.map(({ failure }) => failure);
@@ -398,9 +393,10 @@ export function telegramRoutes({
         lastFailure = telegramError(error);
         skipped++;
         failures = [lastFailure];
+        if (lastFailure instanceof BackupInputError) stop = lastFailure;
       }
       issues.push(...failures.map((failure) => failure.message));
-      stop = failures.find((failure) => failure.scope === "global");
+      if (!stop) stop = failures.find((failure) => failure.scope === "global");
       if (!stop && failures.some((failure) => failure.transient) && ++networkFailures >= maxBatchNetworkFailures) {
         stop = new TelegramFailure(502, "GROUP_UNAVAILABLE", "Импорт остановлен после трёх ошибок подключения.");
         issues.push(stop.message);
@@ -424,13 +420,21 @@ export function telegramRoutes({
     });
   }
 
+  function importBudget(req) {
+    const started = Number.isFinite(req.importStartedAt) ? req.importStartedAt : Date.now();
+    return createImportBudget({ deadline: started + maxImportDurationMs });
+  }
+
   api.post("/import/session", limitImports, upload(1, 16 * 1024 * 1024, 0).single("session"), async (req, res) => {
-    await finishImport(res, [() => readSession(req.file)]);
+    const budget = importBudget(req);
+    const timeoutMs = Math.max(1, Math.min(sqliteIsolationTimeoutMs, budget.remainingMs()));
+    await finishImport(res, [() => readSession(req.file, { timeoutMs })], [], budget);
   });
   api.post("/import/tdata", limitImports, upload(32, 128 * 1024, 1).array("files", 32), async (req, res) => {
     const passcode = req.body?.passcode ?? "";
     if (typeof passcode !== "string" || passcode.length > 256) throw new RequestError(400, "Проверьте локальный код-пароль.");
-    await finishImport(res, await desktopSessions(req.files || [], passcode));
+    const budget = importBudget(req);
+    await finishImport(res, await desktopSessions(req.files || [], passcode, { budget }), [], budget);
   });
 
   api.post("/import/backups", limitImports, uploadBackups, async (req, res) => {
@@ -438,20 +442,25 @@ export function telegramRoutes({
     if (typeof passcode !== "string" || passcode.length > 256) {
       throw new RequestError(400, "Проверьте локальный код-пароль tdata.");
     }
-    const { sources, issues } = await collectBackupSources(req.files || []);
+    const budget = importBudget(req);
+    const { sources, issues } = await collectBackupSources(req.files || [], { budget });
     const jobs = [];
     for (const source of sources) {
-      if (source.type === "session") jobs.push(() => readSession(source.file));
-      else {
+      if (source.type === "session") {
+        jobs.push(() => {
+          const timeoutMs = Math.max(1, Math.min(sqliteIsolationTimeoutMs, budget.remainingMs()));
+          return readSession(source.file, { timeoutMs });
+        });
+      } else {
         try {
-          jobs.push(...await desktopSessions(source.files, passcode));
+          jobs.push(...await desktopSessions(source.files, passcode, { budget }));
         } catch (error) {
           issues.push(telegramError(error).message);
         }
       }
     }
     if (jobs.length > 100) throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
-    await finishImport(res, jobs, issues);
+    await finishImport(res, jobs, issues, budget);
   });
 
   function closeFlow(id, cancel = true) {
