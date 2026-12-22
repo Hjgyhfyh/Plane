@@ -1,5 +1,6 @@
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import semver from "semver";
+import { isCalendarDate } from "../premium.js";
 
 const historyLimit = 20;
 const replyLimit = 2 * 1024 * 1024;
@@ -11,25 +12,13 @@ function timestamp(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
 }
 
-const isoDatePattern = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2})))?$/;
+const publishedAtPattern = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
 function parsePublishedAt(value) {
   if (typeof value !== "string") return NaN;
-  const match = isoDatePattern.exec(value);
-  if (!match) return NaN;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4] ?? 0);
-  const minute = Number(match[5] ?? 0);
-  const second = Number(match[6] ?? 0);
-  if (month < 1 || month > 12) return NaN;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day < 1 || day > days || hour > 23 || minute > 59 || second > 59) return NaN;
-  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return NaN;
-  const parsed = Date.parse(value);
-  return timestamp(parsed) ? parsed : NaN;
+  const match = publishedAtPattern.exec(value);
+  if (!match || !isCalendarDate(match[1])) return NaN;
+  return Date.parse(value);
 }
 
 function stableVersion(tag) {
@@ -57,10 +46,10 @@ function stableHistory(items) {
   const records = [];
   for (const item of items) {
     if (item.draft || item.prerelease) continue;
-    const version = stableVersion(item.tag_name);
-    if (!version) continue;
     const publishedAt = parsePublishedAt(item.published_at);
     if (!timestamp(publishedAt)) return null;
+    const version = stableVersion(item.tag_name);
+    if (!version) continue;
     records.push({ version, publishedAt, notes: item.body });
   }
   return normalizeHistory(records);

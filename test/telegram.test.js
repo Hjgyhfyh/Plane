@@ -80,6 +80,18 @@ function legacyHistoryDatabase(directory) {
   } finally { db.close(); }
 }
 
+async function requestApi(server, desktopToken, path, { method = "GET", data, signal } = {}) {
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const json = data !== undefined && !(data instanceof FormData);
+  const response = await fetch(origin + "/api/" + path, {
+    method, signal,
+    headers: { Origin: origin, ...(desktopToken && { "X-Plane-Desktop": desktopToken }),
+      ...(json && { "Content-Type": "application/json" }) },
+    body: json ? JSON.stringify(data) : data,
+  });
+  return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
+}
+
 async function eventually(check) {
   for (let attempt = 0; attempt < 150; attempt++) {
     const result = await check();
@@ -158,17 +170,7 @@ async function setup(t, count, clientFactory, { desktopToken } = {}) {
     });
   }
   await launch();
-  async function api(path, { method = "GET", data, signal } = {}) {
-    const origin = "http://127.0.0.1:" + server.address().port;
-    const json = data !== undefined && !(data instanceof FormData);
-    const response = await fetch(origin + "/api/" + path, {
-      method, signal,
-      headers: { Origin: origin, ...(desktopToken && { "X-Plane-Desktop": desktopToken }),
-        ...(json && { "Content-Type": "application/json" }) },
-      body: json ? JSON.stringify(data) : data,
-    });
-    return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
-  }
+  const api = (path, options) => requestApi(server, desktopToken, path, options);
   async function refresh(data = {}) {
     const response = await api("accounts/refresh", { method: "POST", data });
     assert.equal(response.status, 202);
@@ -197,7 +199,7 @@ function serviceMessage(id, text, fields = {}) {
 
 test("only the selected recent event reveals a value, and history stores only times and event types", async (t) => {
   const calls = [];
-  const code = serviceMessage(17, "Login code: 12345. Synthetic message.");
+  const code = serviceMessage(17, "Login code: 7305942. Synthetic message.");
   const notice = serviceMessage(16, "New login. Synthetic location.", { date: 950 });
   let detail = code;
   const plane = await setup(t, 2, fakeTelegram(calls, (method, _, id, input) => {
@@ -232,7 +234,7 @@ test("only the selected recent event reveals a value, and history stores only ti
   assert.equal((await reveal(101, 16)).status, 404);
   assert.equal((await reveal(101, "17")).status, 400);
   assert.deepEqual(calls, ["open", "getHistory", "close"]);
-  assert.deepEqual((await reveal(101, 17)).body, { code: "12345" });
+  assert.deepEqual((await reveal(101, 17)).body, { code: "7305942" });
   detail = serviceMessage(17, "Login code: 67890", { fromId: { _: "peerUser", userId: 12 } });
   assert.equal((await reveal(101, 17)).body.code, "LOGIN_EVENT_UNAVAILABLE");
   assert.equal((await setHistory(101, "true")).status, 400);
@@ -246,7 +248,7 @@ test("only the selected recent event reveals a value, and history stores only ti
     { type: "login_code", receivedAt: 958_000 }, { type: "new_login", receivedAt: 950_000 },
   ] });
   assert.deepEqual((await history(102)).body, { enabled: false, events: [] });
-  assert.doesNotMatch(databaseContents(plane.directory), /12345|Synthetic message/);
+  assert.doesNotMatch(databaseContents(plane.directory), /7305942|Synthetic message/);
   plane.advance(loginHistoryWindow);
   assert.deepEqual((await history(101)).body, { enabled: true, events: [] });
   assert.deepEqual((await setHistory(101, false)).body, { enabled: false, events: [] });
@@ -336,27 +338,18 @@ test("deleting accounts explicitly or through inactive cleanup removes their his
 });
 
 test("migrates schema 3 global history to schema 4 without assigning old events or adding secret fields", async (t) => {
+  let server;
+  t.after(() => server?.shutdown());
   const directory = await temporaryDirectory(t);
   const beforeColumns = legacyHistoryDatabase(directory);
   assert.equal(schemaVersion, 4);
-  let server;
-  t.after(() => server?.shutdown());
   const calls = [];
+  const desktopToken = "synthetic-desktop-token";
   server = await startPlane({
-    directory, assets: directory, port: 0, desktopToken: "synthetic-desktop-token",
+    directory, assets: directory, port: 0, desktopToken,
     clientFactory: fakeTelegram(calls), queueOptions: { now: () => 1_000_000 },
   });
-  const api = async (path, { method = "GET", data } = {}) => {
-    const origin = "http://127.0.0.1:" + server.address().port;
-    const response = await fetch(origin + "/api/" + path, {
-      method, headers: {
-        Origin: origin, "X-Plane-Desktop": "synthetic-desktop-token",
-        ...(data !== undefined && { "Content-Type": "application/json" }),
-      },
-      body: data === undefined ? undefined : JSON.stringify(data),
-    });
-    return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
-  };
+  const api = (path, options) => requestApi(server, desktopToken, path, options);
   for (const id of ["101", "102"]) {
     assert.deepEqual((await api(`accounts/${id}/login-history`)).body, { enabled: true, events: [] });
   }

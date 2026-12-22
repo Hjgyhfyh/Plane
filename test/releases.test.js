@@ -103,14 +103,16 @@ test("the newest stable release remains available when pre-releases fill the rec
 });
 
 test("rejects stable releases with a missing or invalid publication date and preserves the last success and disk cache", async (t) => {
-  for (const [label, publishedAt] of [
+  for (const [label, publishedAt, tag = "v1.3.0"] of [
     ["null", null], ["missing", undefined], ["empty", ""], ["unparseable", "not-a-date"],
     ["invalid month", "2026-13-01T10:00:00Z"], ["numeric", 12345],
+    ["calendar rollover", "2026-02-31T10:00:00Z"], ["missing time", "2026-01-03"],
+    ["invalid metadata on a non-semantic tag", null, "continuous"],
   ]) {
     const cacheFile = join(await temporaryDirectory(t), "releases.json");
     const responses = [
       () => Response.json([release("v1.2.0")]),
-      () => Response.json([release("v1.3.0", { published_at: publishedAt })]),
+      () => Response.json([release(tag, { published_at: publishedAt })]),
     ];
     let time = 100;
     const checker = createReleaseChecker({
@@ -165,7 +167,7 @@ test("keeps pre-releases and drafts with missing dates out of the stable history
     () => Response.json([
       release("v3.0.0-beta.1", { prerelease: true, published_at: null }),
       release("v3.1.0", { draft: true, published_at: "not-a-date" }),
-      release("v2.0.0"),
+      release("v2.0.0", { published_at: "2026-01-02T15:30:00.000+05:30" }),
       release("v1.2.0"),
     ]),
   ];

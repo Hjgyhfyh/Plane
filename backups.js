@@ -50,7 +50,6 @@ function accountStore(db) {
     ON CONFLICT(name) DO NOTHING`);
   const writeSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
-  const deleteSetting = db.prepare("DELETE FROM app_settings WHERE name = ?");
   const enabledHistoryAccounts = db.prepare("SELECT account_id FROM account_login_history_settings").pluck();
   const historyEnabled = db.prepare("SELECT 1 FROM account_login_history_settings WHERE account_id = ?").pluck();
   const enableHistory = db.prepare(`INSERT INTO account_login_history_settings (account_id) VALUES (?)
