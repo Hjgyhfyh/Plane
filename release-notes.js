@@ -338,6 +338,7 @@ function parseInline(text, depth, state) {
  * @param {number} start
  * @param {{ indent: number, char: string, length: number, info: string }} fence
  * @param {ParseState} state
+ * @returns {{ block: CodeBlock, next: number }}
  */
 function parseFence(lines, start, fence, state) {
   const content = [];

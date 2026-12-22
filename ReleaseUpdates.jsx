@@ -29,7 +29,7 @@ function renderListItemBlocks(blocks) {
  */
 function renderBlock(block, index) {
   if (block.type === "heading") {
-    const Heading = `h${Math.min((block.level ?? 1) + 3, 6)}`;
+    const Heading = /** @type {keyof import("react").JSX.IntrinsicElements} */ (`h${Math.min((block.level ?? 1) + 3, 6)}`);
     return <Heading key={index}>{renderInline(block.children ?? [])}</Heading>;
   }
   if (block.type === "paragraph") return <p key={index}>{renderInline(block.children ?? [])}</p>;

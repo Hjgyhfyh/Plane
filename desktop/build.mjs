@@ -59,7 +59,7 @@ try {
     "backup-import.js", "import-formats.js", "language.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
     "login-events.js", "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
     "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
-    "theme-settings.js", "theme-values.js",
+    "theme-settings.js", "theme-values.js", "public/theme-init.js",
     "desktop/locked.html", "desktop/locked.css", "desktop/window-controls.css", "desktop/locked.js", "desktop/locked-theme.js",
     "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
     "desktop/windows-hello.mjs", "desktop/windows-hello.ps1",

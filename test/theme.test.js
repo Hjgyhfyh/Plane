@@ -12,6 +12,11 @@ import {
 } from "../theme-settings.js";
 import { temporaryDirectory } from "./fixtures.js";
 
+/**
+ * @param {number} port
+ * @param {string} path
+ * @param {{ method?: string, headers?: Record<string, string>, body?: string }} [options]
+ */
 function http(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const requestHeaders = body === undefined ? headers : { ...headers, "Content-Length": Buffer.byteLength(body) };

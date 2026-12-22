@@ -34,11 +34,14 @@ test("the locked desktop header reuses the main window controls within strict CS
   const links = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(links, ["window-controls.css", "locked.css"]);
   const scripts = [...html.matchAll(/<script\b([^>]*)>/g)];
-  assert.equal(scripts.length, 1);
-  assert.match(scripts[0][1], /\bsrc="locked\.js"/);
-  assert.match(scripts[0][1], /\bdefer\b/);
+  assert.equal(scripts.length, 2);
+  assert.match(scripts[0][1], /\bsrc="locked-theme\.js"/);
+  assert.doesNotMatch(scripts[0][1], /\bdefer\b/);
+  assert.ok(html.indexOf("locked-theme.js") < html.indexOf("locked.css"));
+  assert.match(scripts[1][1], /\bsrc="locked\.js"/);
+  assert.match(scripts[1][1], /\bdefer\b/);
 
-  for (const asset of [...links, "locked.js"]) {
+  for (const asset of [...links, "locked-theme.js", "locked.js"]) {
     assert.ok(build.includes(`"desktop/${asset}"`), `desktop/build.mjs must package desktop/${asset}`);
   }
   assert.ok(mainJsx.includes('import "./desktop/window-controls.css";'), "the main window must load the shared control stylesheet");
@@ -97,7 +100,8 @@ test("the locked desktop header reuses the main window controls within strict CS
   assert.match(sharedCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.window-controls button\s*\{\s*transition:\s*none;/);
   assert.match(sharedCss, /@media \(prefers-reduced-transparency: reduce\)\s*\{[\s\S]*?\.window-controls\s*\{[^}]*background:\s*var\(--glass-clear, #25263a\);/);
 
-  assert.equal((script.match(/addEventListener\("click"/g) || []).length, 2);
+  assert.equal((script.match(/addEventListener\("click"/g) || []).length, 3);
   assert.ok(script.includes('document.getElementById("minimize").addEventListener("click", desktop.minimize);'));
   assert.ok(script.includes('document.getElementById("close").addEventListener("click", desktop.close);'));
+  assert.ok(script.includes('helloSubmit.addEventListener("click"'));
 });

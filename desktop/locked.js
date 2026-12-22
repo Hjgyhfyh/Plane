@@ -1,22 +1,22 @@
 const desktop = window.planeDesktop;
-const form = document.getElementById("unlock");
-const title = document.getElementById("title");
-const intro = document.getElementById("intro");
-const password = document.getElementById("password");
-const passwordLabel = document.getElementById("password-label");
-const confirm = document.getElementById("confirm");
-const confirmLabel = document.getElementById("confirm-label");
-const confirmField = document.getElementById("confirm-field");
-const submit = document.getElementById("submit");
-const recover = document.getElementById("recover");
-const error = document.getElementById("error");
-const setup = document.getElementById("setup");
-const legacy = document.getElementById("legacy");
-const hello = document.getElementById("hello");
-const helloTitle = document.getElementById("hello-title");
-const helloText = document.getElementById("hello-text");
-const helloSubmit = document.getElementById("hello-submit");
-const helloNote = document.getElementById("hello-note");
+const form = /** @type {HTMLFormElement} */ (document.getElementById("unlock"));
+const title = /** @type {HTMLElement} */ (document.getElementById("title"));
+const intro = /** @type {HTMLElement} */ (document.getElementById("intro"));
+const password = /** @type {HTMLInputElement} */ (document.getElementById("password"));
+const passwordLabel = /** @type {HTMLElement} */ (document.getElementById("password-label"));
+const confirm = /** @type {HTMLInputElement} */ (document.getElementById("confirm"));
+const confirmLabel = /** @type {HTMLElement} */ (document.getElementById("confirm-label"));
+const confirmField = /** @type {HTMLElement} */ (document.getElementById("confirm-field"));
+const submit = /** @type {HTMLButtonElement} */ (document.getElementById("submit"));
+const recover = /** @type {HTMLButtonElement} */ (document.getElementById("recover"));
+const error = /** @type {HTMLElement} */ (document.getElementById("error"));
+const setup = /** @type {HTMLElement} */ (document.getElementById("setup"));
+const legacy = /** @type {HTMLElement} */ (document.getElementById("legacy"));
+const hello = /** @type {HTMLElement} */ (document.getElementById("hello"));
+const helloTitle = /** @type {HTMLElement} */ (document.getElementById("hello-title"));
+const helloText = /** @type {HTMLElement} */ (document.getElementById("hello-text"));
+const helloSubmit = /** @type {HTMLButtonElement} */ (document.getElementById("hello-submit"));
+const helloNote = /** @type {HTMLElement} */ (document.getElementById("hello-note"));
 
 const BASE_LOCK = {
   documentTitle: "Хранилище Plane",
@@ -152,16 +152,18 @@ function applyStrings() {
   if (document.documentElement) document.documentElement.lang = bundle.locale || "ru";
   if (typeof document.querySelectorAll !== "function") return;
   for (const node of document.querySelectorAll("[data-i18n]")) {
-    const key = node.dataset && node.dataset.i18n;
-    const value = lock[key];
-    if (typeof value === "string") node.textContent = value;
+    const element = /** @type {HTMLElement} */ (node);
+    const key = element.dataset && element.dataset.i18n;
+    const value = key === undefined ? undefined : lock[key];
+    if (typeof value === "string") element.textContent = value;
   }
   for (const node of document.querySelectorAll("[data-i18n-aria]")) {
-    const key = node.dataset && node.dataset.i18nAria;
-    const value = lock[key];
-    if (typeof value === "string" && typeof node.setAttribute === "function") {
-      node.setAttribute("aria-label", value);
-      node.setAttribute("title", value);
+    const element = /** @type {HTMLElement} */ (node);
+    const key = element.dataset && element.dataset.i18nAria;
+    const value = key === undefined ? undefined : lock[key];
+    if (typeof value === "string" && typeof element.setAttribute === "function") {
+      element.setAttribute("aria-label", value);
+      element.setAttribute("title", value);
     }
   }
 }

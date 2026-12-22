@@ -135,6 +135,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
+  const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
   const visible = filterAccounts(list, { query, premiumOnly, filters, sort });

@@ -80,6 +80,7 @@ test("never creates a replacement key while a vault marker or recovery snapshot 
 });
 
 test("rejects damaged or incompatible key envelopes with a clear error", async (t) => {
+  /** @type {Array<[string, RegExp]>} */
   const envelopes = [
     ["{not json", /Повреждён заголовок ключа Plane/],
     ["null", /Повреждён заголовок ключа Plane/],
@@ -151,7 +152,11 @@ function inspectableWindowsProfile() {
   };
 }
 
+/**
+ * @param {{ available?: boolean, code?: string, confirmed?: boolean, onProtect?: () => void | Promise<void> }} [options]
+ */
 function fakeHelloProvider({ available = true, code, confirmed = true, onProtect } = {}) {
+  /** @type {Map<string, { secret: Buffer, wrapped: string }>} */
   const keys = new Map();
   const calls = { availability: 0, protect: 0, recover: 0, delete: 0, prompts: 0 };
   const provider = {
@@ -171,9 +176,10 @@ function fakeHelloProvider({ available = true, code, confirmed = true, onProtect
       if (onProtect) await onProtect();
       return { keyName, wrapped };
     },
+    /** @param {{ keyName?: string, wrapped?: string }} [secret] */
     async recoverSecret({ keyName, wrapped } = {}) {
       calls.recover++;
-      const entry = keys.get(keyName);
+      const entry = keys.get(keyName ?? "");
       if (!entry || entry.wrapped !== wrapped) {
         throw Object.assign(new Error("synthetic missing key"), { code: "KEY_NOT_FOUND" });
       }

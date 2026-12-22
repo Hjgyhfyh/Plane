@@ -126,6 +126,12 @@ function helloOnlyFreshError() {
   return new Error("Хранилище без мастер-пароля доступно только для нового хранилища. Старые базы, перенос и восстановление открываются по мастер-паролю.");
 }
 
+/**
+ * @param {string} path
+ * @param {string} value
+ * @param {{ encryptStringAsync(value: string): Promise<Buffer | string>, decryptStringAsync(value: Buffer | string): Promise<{ result: string, shouldReEncrypt?: boolean }> }} safeStorage
+ * @param {{ replace?: boolean, mode?: string, beforePublish?: () => void }} [options]
+ */
 async function saveKey(path, value, safeStorage, { replace = false, mode = "password", beforePublish } = {}) {
   const encrypted = await safeStorage.encryptStringAsync(value);
   const temp = path + "." + randomUUID() + ".tmp";

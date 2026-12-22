@@ -254,7 +254,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     assert.equal(await page.locator("header button").count(), 2);
     assert.equal(await page.locator("header").getByRole("button", { name: /Заблокировать|Развернуть|Восстановить|обновлен|Plane updates/ }).count(), 0);
     assert.deepEqual(await page.evaluate(() => ({
-      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
+      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
       inline: document.querySelectorAll("style,[style],script:not([src])").length,
       sheets: [...document.styleSheets].map((sheet) => new URL(sheet.href).pathname.split("/").pop()),
     })), {
@@ -263,7 +263,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
       sheets: ["window-controls.css", "locked.css"],
     });
     assert.equal(await page.evaluate(() => [...document.querySelectorAll("[src],link[href]")]
-      .every((element) => (element.src || element.href).startsWith("file://"))), true);
+      .every((element) => (/** @type {any} */ (element).src || /** @type {any} */ (element).href).startsWith("file://"))), true);
 
     const freeHeader = await page.evaluate(() => {
       const element = document.elementFromPoint(300, 25);
@@ -352,7 +352,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     };
     assert.deepEqual(lockHover, mainHover);
 
-    await page.evaluate(() => document.activeElement?.blur());
+    await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
     let focused = "";
     for (let index = 0; index < 10 && focused !== "Свернуть"; index++) {
       await page.keyboard.press("Tab");

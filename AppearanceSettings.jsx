@@ -1,9 +1,12 @@
 import React, { useRef, useState } from "react";
-import LiquidGlass from "liquid-glass-react";
+import LiquidGlassImport from "liquid-glass-react";
 import { Check, CircleAlert } from "lucide-react";
 import { applyTheme, currentTheme, persistTheme } from "./appearance.js";
 import { appearanceFor, themeOptions } from "./theme-text.js";
 import { validTheme } from "./theme-values.js";
+
+/** @type {import("react").ComponentType<any>} */
+const LiquidGlass = /** @type {any} */ (LiquidGlassImport);
 
 export function AppearanceSettings({ locale, onBusy }) {
   const text = appearanceFor(locale);

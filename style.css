@@ -1608,7 +1608,7 @@ nav button:focus-visible {
   width: 12px;
   height: 12px;
   flex: none;
-  color: #d8c5ff;
+  color: var(--accent-strong);
   fill: currentColor;
 }
 .account-name-row {
@@ -1633,13 +1633,13 @@ nav button:focus-visible {
   color: var(--text-muted);
 }
 .favorite-toggle:hover:not(:disabled) {
-  color: #e6d8ff;
+  color: var(--accent-strong);
   border-color: var(--glass-edge-hover);
 }
 .favorite-toggle[aria-pressed="true"] {
-  color: #e6d8ff;
-  border-color: #b98aff71;
-  background: #a76bff28;
+  color: var(--accent-strong);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 .favorite-toggle svg {
   width: 16px;
@@ -1696,8 +1696,8 @@ nav button:focus-visible {
   color: var(--text-muted);
 }
 .account-tag button:hover:not(:disabled) {
-  color: #ffb1bf;
-  background: #e9638126;
+  color: var(--danger);
+  background: var(--danger-bg);
 }
 .account-tag button svg {
   width: 11px;
@@ -1719,7 +1719,7 @@ nav button:focus-visible {
   color: var(--text-secondary);
 }
 .tag-form:focus-within {
-  border-color: #ffffff65;
+  border-color: var(--focus-border);
 }
 .tag-form input {
   flex: 0 0 auto;
@@ -1756,11 +1756,11 @@ nav button:focus-visible {
 .account-filters > summary {
   padding: 8px 10px;
   cursor: pointer;
-  color: #ddd;
+  color: var(--text-primary);
   font-weight: 600;
 }
 .account-filters > summary:focus-visible {
-  outline: 2px solid #c9c1ff;
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
   border-radius: 12px;
 }
@@ -1785,7 +1785,7 @@ nav button:focus-visible {
   border: 1px solid var(--glass-edge-hover);
   border-radius: 12px;
   background: var(--glass-regular);
-  box-shadow: var(--glass-light), 0 12px 32px #090a1a85;
+  box-shadow: var(--glass-light), var(--shadow-picker);
 }
 .account-filter-grid {
   display: grid;
@@ -1808,13 +1808,13 @@ nav button:focus-visible {
   border: 1px solid var(--glass-edge);
   border-radius: 9px;
   background: var(--glass-clear);
-  color: #e8e6f2;
+  color: var(--text-primary);
   font: inherit;
   font-size: 12px;
   color-scheme: dark;
 }
 .saved-filter-form input:focus-visible {
-  outline: 2px solid #c9c1ff;
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .filters-actions {
@@ -1838,7 +1838,7 @@ nav button:focus-visible {
 .filters-reset:hover:not(:disabled),
 .filters-done:hover {
   border-color: var(--glass-edge-hover);
-  color: #fff;
+  color: var(--text-primary);
   background: var(--glass-clear);
 }
 .filters-reset:disabled {
@@ -1874,7 +1874,7 @@ nav button:focus-visible {
   border: 1px solid var(--glass-edge);
   border-radius: 8px;
   background: transparent;
-  color: #e8e6f2;
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
   text-align: left;
@@ -1897,9 +1897,9 @@ nav button:focus-visible {
   height: 12px;
 }
 .saved-filter-remove:hover:not(:disabled) {
-  color: #ffb1bf;
-  border-color: #ffb1bf44;
-  background: #e9638126;
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
 }
 .saved-filter-remove:disabled {
   opacity: 0.45;

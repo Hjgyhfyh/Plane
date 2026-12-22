@@ -9,12 +9,19 @@ const systemPowerShell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0
 const keyNamePattern = /^Plane Vault [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ciphertextLength = 256;
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @returns {Error & { code: string }}
+ */
 function helloError(code, message) {
-  const error = new Error(message);
+  const error = /** @type {Error & { code: string }} */ (new Error(message));
   error.code = code;
   return error;
 }
 
+/** @param {unknown} value @param {number} length @returns {Buffer | null} */
+/** @param {unknown} value @param {number} length @returns {Buffer | null} */
 function decodeBase64(value, length) {
   if (typeof value !== "string") return null;
   const buffer = Buffer.from(value, "base64");
@@ -22,6 +29,11 @@ function decodeBase64(value, length) {
   return buffer;
 }
 
+/**
+ * @param {string[]} args
+ * @param {{ input?: string, timeout?: number }} [options]
+ * @returns {Promise<any>}
+ */
 function runScript(args, { input, timeout = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
     if (process.platform !== "win32") {
@@ -90,6 +102,14 @@ async function availability() {
   }
 }
 
+/**
+ * @param {Buffer} secret
+ * @returns {Promise<{ keyName: string, wrapped: string }>}
+ */
+/**
+ * @param {unknown} secret
+ * @returns {Promise<{ keyName: string, wrapped: string }>}
+ */
 async function protectSecret(secret) {
   if (!Buffer.isBuffer(secret) || secret.length !== 32) {
     throw helloError("BAD_INPUT", "Некорректный ключ хранилища.");
@@ -102,17 +122,26 @@ async function protectSecret(secret) {
   return { keyName: result.keyName, wrapped: result.ciphertext };
 }
 
+/**
+ * @param {{ keyName?: unknown, wrapped?: unknown }} [secret]
+ * @returns {Promise<Buffer>}
+ */
+/**
+ * @param {{ keyName?: unknown, wrapped?: unknown }} [secret]
+ * @returns {Promise<Buffer>}
+ */
 async function recoverSecret({ keyName, wrapped } = {}) {
   if (typeof keyName !== "string" || !keyNamePattern.test(keyName) ||
       !decodeBase64(wrapped, ciphertextLength)) {
     throw helloError("BAD_INPUT", "Повреждён заголовок ключа Plane.");
   }
-  const result = await runScript(["decrypt", keyName, wrapped], { timeout: 180_000 });
+  const result = await runScript(["decrypt", keyName, /** @type {string} */ (wrapped)], { timeout: 180_000 });
   const secret = decodeBase64(result.secret, 32);
   if (!secret) throw helloError("CONFIRMATION_FAILED", "Не удалось подтвердить вход через Windows Hello.");
   return secret;
 }
 
+/** @param {unknown} keyName */
 async function deleteKey(keyName) {
   if (typeof keyName !== "string" || !keyNamePattern.test(keyName)) return;
   try {

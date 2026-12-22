@@ -3,6 +3,15 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parseReleaseNotes } from "../release-notes.js";
 
+/**
+ * @typedef {{ type: "heading", level: number, children: any[] }} TestHeadingBlock
+ * @typedef {{ type: "paragraph", children: any[] }} TestParagraphBlock
+ * @typedef {{ type: "code", language: string, text: string }} TestCodeBlock
+ * @typedef {{ type: "list", ordered: boolean, start: number, items: { blocks: any[] }[] }} TestListBlock
+ * @typedef {TestHeadingBlock | TestParagraphBlock | TestCodeBlock | TestListBlock} TestBlock
+ */
+
+/** @param {any[]} nodes @returns {string} */
 function textOf(nodes) {
   return nodes.map((node) => {
     if (node.type === "text" || node.type === "code") return node.value;
@@ -10,6 +19,7 @@ function textOf(nodes) {
   }).join("");
 }
 
+/** @param {any[]} nodes @param {(node: any) => void} visit */
 function walkInline(nodes, visit) {
   for (const node of nodes) {
     visit(node);
@@ -17,6 +27,7 @@ function walkInline(nodes, visit) {
   }
 }
 
+/** @param {TestBlock[]} blocks @returns {string[]} */
 function allInlineTypes(blocks) {
   const types = new Set();
   const visitBlock = (block) => {
@@ -54,14 +65,15 @@ test("parses the explicit Markdown subset into structural blocks and inline span
   ].join("\n"));
 
   assert.deepEqual(blocks.map((block) => block.type), ["heading", "paragraph", "list", "list", "code", "heading"]);
-  const [heading, paragraph, unordered, ordered, code, fixes] = blocks;
+  const [heading, paragraph, unordered, ordered, code, fixes] =
+    /** @type {[TestHeadingBlock, TestParagraphBlock, TestListBlock, TestListBlock, TestCodeBlock, TestHeadingBlock]} */ (blocks);
 
   assert.equal(heading.level, 2);
   assert.equal(textOf(heading.children), "What's new");
 
   assert.equal(textOf(paragraph.children), "Plane now shows formatted notes and inline **code** safely.");
   assert.deepEqual(paragraph.children.map((node) => node.type), ["text", "strong", "text", "em", "text", "code", "text"]);
-  assert.equal(textOf(parseReleaseNotes("*a **b** c*")[0].children), "a b c");
+  assert.equal(textOf((/** @type {TestParagraphBlock} */ (parseReleaseNotes("*a **b** c*")[0])).children), "a b c");
   const inlineCode = paragraph.children.find((node) => node.type === "code");
   assert.equal(inlineCode.value, "inline **code**");
   const strong = paragraph.children.find((node) => node.type === "strong");
@@ -106,7 +118,7 @@ test("preserves code symbols in inline and fenced code while formatting elsewher
     "~~~",
   ].join("\n"));
   assert.equal(blocks.length, 2);
-  const paragraph = blocks[0];
+  const paragraph = /** @type {TestParagraphBlock} */ (blocks[0]);
   const codes = [];
   walkInline(paragraph.children, (node) => {
     if (node.type === "code") codes.push(node.value);
@@ -130,9 +142,10 @@ test("keeps raw HTML, Markdown links, images and autolinks inert text", () => {
   ].join("\n");
   const blocks = parseReleaseNotes(source);
   assert.deepEqual(allInlineTypes(blocks), ["block:paragraph", "inline:text"]);
-  assert.equal(textOf(blocks[0].children), source);
-  assert.equal(blocks[0].children.length, 1);
-  assert.equal(blocks[0].children[0].type, "text");
+  const paragraph = /** @type {TestParagraphBlock} */ (blocks[0]);
+  assert.equal(textOf(paragraph.children), source);
+  assert.equal(paragraph.children.length, 1);
+  assert.equal(paragraph.children[0].type, "text");
 });
 
 test("malformed Markdown stays readable and never throws", () => {
@@ -161,7 +174,7 @@ test("malformed Markdown stays readable and never throws", () => {
   }
 
   const literal = parseReleaseNotes("2 * 3 = 6; snake_case_name and foo__bar__baz; __init__");
-  assert.equal(textOf(literal[0].children), "2 * 3 = 6; snake_case_name and foo__bar__baz; init");
+  assert.equal(textOf((/** @type {TestParagraphBlock} */ (literal[0])).children), "2 * 3 = 6; snake_case_name and foo__bar__baz; init");
   assert.deepEqual(allInlineTypes(parseReleaseNotes("Unclosed `inline code and *em")), ["block:paragraph", "inline:text"]);
 
   const unclosedFence = parseReleaseNotes("```js\nconst value = 1; **not bold**\n## still code");
@@ -170,7 +183,7 @@ test("malformed Markdown stays readable and never throws", () => {
 
   const rule = parseReleaseNotes("---\n#hashtag");
   assert.deepEqual(rule.map((block) => block.type), ["paragraph"]);
-  assert.equal(textOf(rule[0].children), "---\n#hashtag");
+  assert.equal(textOf((/** @type {TestParagraphBlock} */ (rule[0])).children), "---\n#hashtag");
 });
 
 test("empty, missing and non-string notes produce no blocks", () => {
@@ -182,7 +195,7 @@ test("empty, missing and non-string notes produce no blocks", () => {
 test("supports CRLF, headings, lists and mixed content without breaking limits", () => {
   const crlf = parseReleaseNotes("# Title\r\n\r\n- one\r\n- two\r\n");
   assert.deepEqual(crlf.map((block) => block.type), ["heading", "list"]);
-  assert.equal(textOf(crlf[0].children), "Title");
+  assert.equal(textOf((/** @type {TestHeadingBlock} */ (crlf[0])).children), "Title");
 
   const huge = [
     "## Long release",
@@ -202,11 +215,11 @@ test("supports CRLF, headings, lists and mixed content without breaking limits",
   assert.ok(elapsed < 1000, `took ${elapsed}ms`);
   assert.equal(blocks[0].type, "heading");
   assert.equal(blocks[1].type, "paragraph");
-  assert.equal(blocks[1].children[0].value.length, 8000);
+  assert.equal((/** @type {TestParagraphBlock} */ (blocks[1])).children[0].value.length, 8000);
   assert.equal(blocks[2].type, "list");
-  assert.equal(blocks[2].items.length, 60);
+  assert.equal((/** @type {TestListBlock} */ (blocks[2])).items.length, 60);
   assert.equal(blocks[3].type, "code");
-  assert.equal(blocks[3].text.length, 1000);
+  assert.equal((/** @type {TestCodeBlock} */ (blocks[3])).text.length, 1000);
 
   const tooManyItems = parseReleaseNotes("- item\n".repeat(2500));
   assert.equal(tooManyItems.length, 1);

@@ -80,7 +80,7 @@ test("release dialog shows inert Markdown with accessible scrolling at 535 px", 
       preClientWidth: pre.clientWidth,
       preScrollWidth: pre.scrollWidth,
       preOverflowX: preStyle.overflowX,
-      preTabIndex: pre.tabIndex,
+      preTabIndex: /** @type {HTMLElement} */ (pre).tabIndex,
     };
   });
   assert.notEqual(metrics.scrollbarColor, "auto");
@@ -104,7 +104,7 @@ test("release dialog shows inert Markdown with accessible scrolling at 535 px", 
     await page.keyboard.press(key);
     await page.waitForTimeout(400);
   };
-  await page.evaluate(() => document.querySelector(".release-dialog .remove").focus());
+  await page.evaluate(() => /** @type {HTMLElement} */ (document.querySelector(".release-dialog .remove")).focus());
   await pressKey("Home");
   assert.ok(await modal.evaluate((dialog) => dialog.scrollTop <= 1));
   await pressKey("PageDown");
