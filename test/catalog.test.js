@@ -56,6 +56,17 @@ test("leaves ambiguous Premium dates unknown", () => {
   assert.equal(premiumDetails(promo("Expires on X"), false).date, null);
 });
 
+test("reports an unknown Premium period as absent", () => {
+  const missing = promo("Expires on X");
+  missing.periodOptions = [{ current: false, months: 1 }];
+  assert.equal(premiumDetails(missing, true).months, null);
+  const invalid = promo("Expires on X");
+  invalid.periodOptions = [{ current: true, months: 0 }];
+  assert.equal(premiumDetails(invalid, true).months, null);
+  assert.deepEqual(premiumDetails(promo("Expires on X"), false),
+    { active: false, months: null, status: null, date: null });
+});
+
 test("uses all integer and fractional digits of Stars balances", () => {
   const first = { stars: { amount: "9223372036854775807", nanos: 1 } };
   const second = { stars: { amount: "9223372036854775807", nanos: 2 } };

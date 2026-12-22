@@ -48,12 +48,12 @@ export async function tdataFiles(passcode, sessions = [fixtureSession(1), fixtur
   await convertToTdata(sessions, {
     path: "/tdata",
     passcode,
-    fs: {
+    fs: /** @type {any} */ ({
       async mkdir() {},
       async writeFile(path, bytes) {
         files.push({ originalname: path.split("/").at(-1), buffer: Buffer.from(bytes) });
       },
-    },
+    }),
   });
   return files;
 }

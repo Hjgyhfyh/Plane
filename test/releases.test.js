@@ -64,7 +64,7 @@ test("failed checks retain the last successful history and can be retried explic
   ];
   let time = 10;
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
   });
   const first = await checker.check();
   assert.equal(first.availableVersion, null);
@@ -103,12 +103,12 @@ test("the newest stable release remains available when pre-releases fill the rec
 });
 
 test("rejects stable releases with a missing or invalid publication date and preserves the last success and disk cache", async (t) => {
-  for (const [label, publishedAt, tag = "v1.3.0"] of [
+  for (const [label, publishedAt, tag = "v1.3.0"] of /** @type {[string, any, string?][]} */ ([
     ["null", null], ["missing", undefined], ["empty", ""], ["unparseable", "not-a-date"],
     ["invalid month", "2026-13-01T10:00:00Z"], ["numeric", 12345],
     ["calendar rollover", "2026-02-31T10:00:00Z"], ["missing time", "2026-01-03"],
     ["invalid metadata on a non-semantic tag", null, "continuous"],
-  ]) {
+  ])) {
     const cacheFile = join(await temporaryDirectory(t), "releases.json");
     const responses = [
       () => Response.json([release("v1.2.0")]),
@@ -116,7 +116,7 @@ test("rejects stable releases with a missing or invalid publication date and pre
     ];
     let time = 100;
     const checker = createReleaseChecker({
-      currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+      currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
     });
     const baseline = await checker.check();
     assert.equal(baseline.availableVersion, "1.2.0");
@@ -147,7 +147,7 @@ test("rejects mixed release documents with an invalid stable record without repl
   ];
   let time = 100;
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
   });
   const baseline = await checker.check();
   assert.equal(baseline.availableVersion, "1.2.0");
@@ -173,7 +173,7 @@ test("keeps pre-releases and drafts with missing dates out of the stable history
   ];
   let time = 100;
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
   });
   assert.equal((await checker.check()).availableVersion, "1.2.0");
   assert.deepEqual(await checker.check(), {
@@ -193,7 +193,7 @@ test("an empty release list stays valid after a successful check and updates the
   ];
   let time = 100;
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
   });
   assert.equal((await checker.check()).availableVersion, "1.2.0");
   const empty = { currentVersion: "1.1.0", lastCheckedAt: 101, availableVersion: null, releases: [] };

@@ -80,8 +80,14 @@ function legacyHistoryDatabase(directory) {
   } finally { db.close(); }
 }
 
+/**
+ * @param {import("node:http").Server} server
+ * @param {string|undefined} desktopToken
+ * @param {string} path
+ * @param {{method?: string, data?: any, signal?: AbortSignal}} [options]
+ */
 async function requestApi(server, desktopToken, path, { method = "GET", data, signal } = {}) {
-  const origin = "http://127.0.0.1:" + server.address().port;
+  const origin = "http://127.0.0.1:" + /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   const json = data !== undefined && !(data instanceof FormData);
   const response = await fetch(origin + "/api/" + path, {
     method, signal,
@@ -101,6 +107,10 @@ async function eventually(check) {
   assert.fail("Timed out waiting for the synthetic operation");
 }
 
+/**
+ * @param {string[]} calls
+ * @param {(method: string, options: any, id: number, input?: any) => any} [intercept]
+ */
 function fakeTelegram(calls, intercept = () => undefined) {
   return () => {
     let session;
@@ -138,6 +148,12 @@ function fakeTelegram(calls, intercept = () => undefined) {
   };
 }
 
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {number} count
+ * @param {any} clientFactory
+ * @param {{desktopToken?: string}} [options]
+ */
 async function setup(t, count, clientFactory, { desktopToken } = {}) {
   let server;
   t.after(() => server?.shutdown());
@@ -326,7 +342,7 @@ test("deleting accounts explicitly or through inactive cleanup removes their his
   revoked = false;
   assert.deepEqual((await plane.api("accounts/102/inactive", { method: "DELETE" })).body, { removed: ["102"] });
   assert.deepEqual((await plane.api("accounts/inactive", { method: "DELETE" })).body, { removed: ["103"] });
-  for (const [id, number] of [["101", 1], ["102", 2], ["103", 3]]) {
+  for (const [id, number] of /** @type {[string, number][]} */ ([["101", 1], ["102", 2], ["103", 3]])) {
     const form = new FormData();
     form.append("session", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
     const imported = await plane.api("import/session", { method: "POST", data: form });
@@ -426,6 +442,38 @@ test("closing a login poll cancels its SDK read and a flood in a new poll stops 
   const before = [...calls];
   assert.equal((await read()).status, 429);
   assert.deepEqual(calls, before);
+});
+
+test("a FLOOD_WAIT during getProfile stops the batch, preserves the known profile and survives restart", async (t) => {
+  const calls = [];
+  let blocked = true;
+  const plane = await setup(t, 2, fakeTelegram(calls, (method) => {
+    if (method === "getMe" && blocked) throw new tl.RpcError(420, "FLOOD_WAIT_60");
+  }));
+  const job = await plane.refresh({ ids: ["102", "101"], fields: ["profile"] });
+  const { results } = await plane.done(job.id);
+  const failed = results.find(({ state }) => state === "failed");
+  assert.equal(failed.id, "102");
+  assert.equal(failed.code, "FLOOD_WAIT");
+  assert.equal(failed.retryAt, 1_060_000);
+  assert.deepEqual(results.filter(({ state }) => state === "skipped").map(({ id, state }) => [id, state]), [["101", "skipped"]]);
+  assert.deepEqual(calls, ["open", "getMe", "close"]);
+  const rows = (await plane.api("accounts")).body;
+  const profile = rows.find(({ id }) => id === "102");
+  assert.equal(profile.name, "Original 102");
+  assert.equal(profile.twoFactor, true);
+  assert.equal(profile.sessionHealth.state, "unknown");
+  assert.equal(profile.sessionHealth.code, "FLOOD_WAIT");
+  assert.equal(profile.sessionHealth.lastSuccessAt, 123);
+  assert.equal(rows.find(({ id }) => id === "101").name, "Original 101");
+
+  blocked = false;
+  await plane.restart();
+  assert.equal((await plane.api("config")).body.pause.retryAt, 1_060_000);
+  assert.equal((await plane.api("accounts/101/login-messages", { method: "POST" })).status, 429);
+  plane.advance(60_000);
+  const next = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  assert.equal((await plane.done(next.id)).results[0].state, "updated");
 });
 
 test("idle catalogue reads are local and an auxiliary FLOOD_WAIT preserves 2FA and pauses every network path after restart", async (t) => {
