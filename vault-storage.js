@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { bindBackups } from "./backups.js";
 import { schemaVersion } from "./migrations.js";
+import { configureWal, enableWal, sqliteInfo } from "./sqlite-maintenance.js";
 import { databaseKind, vaultPaths } from "./vault-paths.js";
 
 const cipherVersion = "4.22.0 community";
@@ -80,6 +81,51 @@ function legacyExport(database, destination, nativeBinding, key) {
       }
     }).exclusive();
     db.exec("DETACH DATABASE secured");
+  } finally {
+    db.close();
+  }
+}
+
+export function snapshotCipherDatabase(source, destination, nativeBinding, key) {
+  const db = openCipher(source, nativeBinding, key);
+  let created = false;
+  try {
+    closeSync(openSync(destination, "wx", 0o600));
+    created = true;
+    db.prepare("ATTACH DATABASE ? AS secured KEY ?").run(destination, rawKey(key));
+    try {
+      db.transaction(() => {
+        const version = db.pragma("user_version", { simple: true });
+        db.prepare("SELECT sqlcipher_export('secured')").get();
+        db.pragma(`secured.user_version = ${version}`);
+        const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'accounts' AND type = 'table'").get();
+        if (table) {
+          const different = db.prepare(`SELECT EXISTS (SELECT id FROM main.accounts EXCEPT SELECT id FROM secured.accounts)
+            OR EXISTS (SELECT id FROM secured.accounts EXCEPT SELECT id FROM main.accounts)`).pluck().get();
+          if (different) throw new Error("Список аккаунтов в снимке базы отличается от исходного.");
+        }
+      }).exclusive();
+    } finally {
+      db.exec("DETACH DATABASE secured");
+    }
+    const snapshot = openCipher(destination, nativeBinding, key);
+    try {
+      validate(snapshot);
+      if (snapshot.pragma("user_version", { simple: true }) !== db.pragma("user_version", { simple: true })) {
+        throw new Error("Версия схемы снимка базы не совпадает с исходной.");
+      }
+    } finally {
+      snapshot.close();
+    }
+    const fd = openSync(destination, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (created) rmSync(destination, { force: true });
+    throw error;
   } finally {
     db.close();
   }
@@ -175,7 +221,12 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
       renameSync(snapshot, paths.recovery);
     }
     if (recover && kind === "protected") {
-      durableCopy(paths.database, join(directory, `accounts-before-restore-${randomUUID()}.sqlite`));
+      const preserved = join(directory, `accounts-before-restore-${randomUUID()}.sqlite`);
+      if (existsSync(paths.database + "-wal") || existsSync(paths.database + "-journal")) {
+        snapshotCipherDatabase(paths.database, preserved, nativeBinding, key);
+      } else {
+        durableCopy(paths.database, preserved);
+      }
     }
     if (sourceState && sourceState !== legacyState(paths.database)) {
       throw new Error("Прежняя база Plane изменилась во время переноса. Закройте другой экземпляр приложения.");
@@ -187,8 +238,20 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
   }
 }
 
+function configureJournal(db, directory, wal) {
+  if (wal === false) return configureWal(db);
+  const auto = wal === undefined;
+  if (auto && (/^(?:\\\\|\/\/)/.test(directory) || !sqliteInfo(db).walResetFixed)) return configureWal(db);
+  try {
+    enableWal(db);
+  } catch (error) {
+    if (!auto) throw error;
+    if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() === "wal") configureWal(db);
+  }
+}
+
 export function openProtectedBackups({
-  directory: path, nativeBinding, key, settings = {}, recover = false, publish = renameSync,
+  directory: path, nativeBinding, key, settings = {}, recover = false, publish = renameSync, wal,
 }) {
   const directory = resolve(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -200,9 +263,27 @@ export function openProtectedBackups({
     prepareDatabase({ directory, paths, nativeBinding, key, settings, recover, publish });
     const db = openCipher(paths.database, nativeBinding, key);
     store = bindBackups(db);
+    try {
+      configureJournal(db, directory, wal);
+    } catch (error) {
+      store.close();
+      store = null;
+      throw error;
+    }
     if (!existsSync(paths.marker)) writeFileSync(paths.marker, "1\n", { flag: "wx", mode: 0o600, flush: true });
     return {
       ...store,
+      vacuum() {
+        checkSpace(directory, paths.database);
+        const snapshot = join(directory, `accounts-before-vacuum-${randomUUID()}.sqlite`);
+        snapshotCipherDatabase(paths.database, snapshot, nativeBinding, key);
+        db.exec("VACUUM");
+        if (db.pragma("journal_mode", { simple: true }) === "wal" && db.pragma("wal_checkpoint(TRUNCATE)")[0].busy) {
+          throw new Error("Не удалось зафиксировать журнал WAL после VACUUM.");
+        }
+        validate(db);
+        return { snapshot };
+      },
       close() {
         try {
           store.close();
