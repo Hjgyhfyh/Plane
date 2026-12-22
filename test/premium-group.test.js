@@ -195,9 +195,9 @@ test("mass Premium check keeps previous values on a partial failure and enforces
   const byId = new Map(partialResult.results.map((result) => [result.id, result]));
   assert.equal(byId.get("101").state, "updated");
   assert.equal(byId.get("102").state, "partial");
-  assert.equal(byId.get("102").code, "CHECK_FAILED");
+  assert.equal(byId.get("102").code, "TELEGRAM_FAILED");
   assert.equal(byId.get("102").fields[0], "premium");
-  assert.match(byId.get("102").reason, /Telegram/);
+  assert.match(byId.get("102").reason, /TELEGRAM_FAILED/);
   const afterPartial = (await plane.api("accounts")).body;
   const failedProfile = afterPartial.find(({ id }) => id === "102");
   assert.equal(failedProfile.premiumDetails.status, "Old synthetic 102");

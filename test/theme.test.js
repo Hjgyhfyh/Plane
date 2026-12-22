@@ -184,7 +184,7 @@ test("theme contract applies before the first frame and keeps hardcoded colors o
   }
   assert.match(accounts, /<AppearanceSettings locale=\{locale\} onBusy=\{setBusy\} \/>/);
   assert.match(accounts, /className="api-settings-button"/);
-  assert.match(accounts, /const settingsLabel = configured \? "Настройки Telegram API" : "Настройки";/);
+  assert.match(accounts, /const settingsLabel = configured \? t\("api\.settingsTitle"\) : t\("accounts\.settings"\);/);
   assert.match(accounts, /aria-label=\{settingsLabel\}/);
   assert.match(accounts, /id="account-dialog-title">\{settingsLabel\}/);
   assert.doesNotMatch(accounts, /\{configured && \(\s*<button type="button" className="api-settings-button"/);

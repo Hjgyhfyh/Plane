@@ -11,8 +11,8 @@ import { RequestError } from "./request-error.js";
 
 const workerPath = fileURLToPath(new URL("./session-worker.mjs", import.meta.url));
 const supportedTdataVersion = 5008003;
-const formatError = () => new RequestError(400, "Выберите SQLite-файл .session от Telethon или Pyrogram.");
-const noActiveError = () => new RequestError(400, "В файле нет активной сессии для основного сервера Telegram.");
+const formatError = () => new RequestError(400, "SESSION_FORMAT");
+const noActiveError = () => new RequestError(400, "SESSION_PRIMARY_REQUIRED");
 
 /** @param {Record<string, string | undefined>} [source] */
 export function workerEnvironment(source = process.env) {
@@ -46,7 +46,7 @@ function isolatedSqliteRow(buffer, timeoutMs = sqliteIsolationTimeoutMs) {
       callback(value);
     };
     const timer = setTimeout(
-      () => finish(reject, new RequestError(400, "Проверка файла .session заняла слишком много времени.")),
+      () => finish(reject, new RequestError(400, "SESSION_CHECK_TIMEOUT")),
       timeoutMs,
     );
     try {
@@ -59,16 +59,16 @@ function isolatedSqliteRow(buffer, timeoutMs = sqliteIsolationTimeoutMs) {
         windowsHide: true,
       });
     } catch {
-      finish(reject, new RequestError(400, "Не удалось запустить изолированную проверку .session."));
+      finish(reject, new RequestError(400, "SESSION_CHECK_FAILED"));
       return;
     }
     child.once("message", (message) => finish(resolve, message));
-    child.once("error", () => finish(reject, new RequestError(400, "Не удалось проверить файл .session.")));
-    child.once("exit", () => finish(reject, new RequestError(400, "Не удалось проверить файл .session.")));
+    child.once("error", () => finish(reject, new RequestError(400, "SESSION_CHECK_FAILED")));
+    child.once("exit", () => finish(reject, new RequestError(400, "SESSION_CHECK_FAILED")));
     try {
       child.send({ bufferBase64: buffer.toString("base64") });
     } catch {
-      finish(reject, new RequestError(400, "Не удалось передать файл .session на проверку."));
+      finish(reject, new RequestError(400, "SESSION_TRANSFER_FAILED"));
     }
   });
 }
@@ -84,7 +84,7 @@ export async function readSession(file, { timeoutMs = sqliteIsolationTimeoutMs }
     throw formatError();
   }
   if (file.buffer.length > maxSessionBytes) {
-    throw new RequestError(400, "Файл .session превышает допустимый размер.");
+    throw new RequestError(400, "SESSION_TOO_LARGE");
   }
   const result = await isolatedSqliteRow(file.buffer, timeoutMs);
   if (!result?.ok) {
@@ -105,11 +105,11 @@ function validateTdataHeader(file) {
   if (!isTdataFileRelevant(name)) return;
   const bytes = file.buffer;
   if (!Buffer.isBuffer(bytes) || bytes.length < 24 || bytes.subarray(0, 4).toString("latin1") !== "TDF$") {
-    throw new RequestError(400, "Файл tdata повреждён или не является поддерживаемым форматом Telegram Desktop.");
+    throw new RequestError(400, "TDATA_DAMAGED");
   }
   const version = bytes.readInt32LE(4);
   if (!Number.isInteger(version) || version <= 0 || version > supportedTdataVersion) {
-    throw new RequestError(400, "Версия tdata не поддерживается этой версией Plane. Обновите Plane или экспортируйте данные заново.");
+    throw new RequestError(400, "TDATA_VERSION_UNSUPPORTED");
   }
 }
 
@@ -124,7 +124,7 @@ function isTdataFileRelevant(name) {
  */
 async function openTdata(files, passcode) {
   if (!Array.isArray(files) || files.length > maxTdataFiles) {
-    throw new RequestError(400, "В папке tdata слишком много файлов.");
+    throw new RequestError(400, "TDATA_TOO_MANY_FILES");
   }
   let total = 0;
   /** @type {Map<string, Buffer>} */
@@ -132,23 +132,23 @@ async function openTdata(files, passcode) {
   for (const file of files) {
     const base = typeof file?.originalname === "string" ? file.originalname.split(/[\\/]/).at(-1) ?? "" : "";
     if (!base || !Buffer.isBuffer(file?.buffer)) {
-      throw new RequestError(400, "Не удалось прочитать папку tdata.");
+      throw new RequestError(400, "TDATA_UNREADABLE");
     }
     total += file.buffer.length;
     if (total > maxTdataFolderBytes) {
-      throw new RequestError(400, "Папка tdata превышает допустимый размер.");
+      throw new RequestError(400, "TDATA_FOLDER_TOO_LARGE");
     }
     const key = base.toLowerCase();
     if (/^(key_data[s01]|[a-f\d]{16}[s01])$/i.test(base)) {
       if (entries.has(key)) {
-        throw new RequestError(400, "В папке tdata неоднозначные дубликаты имён файлов.");
+        throw new RequestError(400, "TDATA_DUPLICATE_NAMES");
       }
       entries.set(key, file.buffer);
       validateTdataHeader({ originalname: base, buffer: file.buffer });
     }
   }
   if (!["key_datas", "key_data0", "key_data1"].some((name) => entries.has(name))) {
-    throw new RequestError(400, "Выберите папку tdata с файлом key_datas.");
+    throw new RequestError(400, "TDATA_KEY_MISSING");
   }
   /** @param {string} path @returns {Buffer | undefined} */
   const lookup = (path) => entries.get(path.split("/").at(-1)?.toLowerCase() ?? "");
@@ -171,12 +171,12 @@ async function openTdata(files, passcode) {
   } catch (error) {
     const message = /** @type {{ message?: string }} */ (error)?.message ?? "";
     if (/invalid password/i.test(message)) {
-      throw new RequestError(400, "Укажите верный локальный код-пароль Telegram Desktop.");
+      throw new RequestError(400, "TDATA_PASSWORD_INVALID");
     }
     if (/Unsupported version|invalid magic|md5 mismatch/i.test(message)) {
-      throw new RequestError(400, "Файл tdata повреждён или не поддерживается этой версией Plane.");
+      throw new RequestError(400, "TDATA_DAMAGED");
     }
-    throw new RequestError(400, "Не удалось прочитать папку tdata. Проверьте её содержимое.");
+    throw new RequestError(400, "TDATA_UNREADABLE");
   }
 }
 
@@ -190,7 +190,7 @@ export async function desktopSessions(files, passcode, { budget } = {}) {
   const tdata = await openTdata(files, passcode);
   const indices = [...new Set(tdata.keyData.order)];
   if (!indices.length || indices.length > 10 || indices.some((id) => !Number.isInteger(id) || id < 0 || id >= 10)) {
-    throw new RequestError(400, "В папке tdata нет корректного списка аккаунтов.");
+    throw new RequestError(400, "TDATA_ACCOUNTS_INVALID");
   }
   return indices.map((index) => async () => {
     budget?.checkTime?.();
@@ -200,7 +200,7 @@ export async function desktopSessions(files, passcode, { budget } = {}) {
       return session;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      throw new RequestError(400, "Проверьте, что в папке tdata есть файлы всех сессий.");
+      throw new RequestError(400, "TDATA_SESSION_MISSING");
     }
   });
 }

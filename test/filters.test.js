@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compareStars, formatStars, starsTotal } from "../catalog-values.js";
+import { failureMessage, i18next } from "../i18n.js";
 import {
   applyLocalProfileChange,
   attentionState,
@@ -16,6 +17,7 @@ import {
   readSavedFilters,
   selectedProfile,
   sessionState,
+  sortTags,
   validateSavedFilters,
   validateTags,
 } from "../filters.js";
@@ -129,7 +131,10 @@ test("keeps exact Stars values through BigInt nanos, filtering and sorting", () 
   assert.equal(compareStars({ stars: { amount: "bad", nanos: 0 } }, lower), 1);
   assert.equal(compareStars({}, {}), 0);
   assert.equal(formatStars(lower.stars).replace(/\s/gu, ""), "9223372036854775807,000000001");
-  assert.equal(formatStars({ amount: "bad", nanos: 0 }), "Недоступно");
+  for (const locale of ["ru", "en", "es", "zh-CN"]) {
+    assert.equal(formatStars({ amount: "bad", nanos: 0 }, locale), null, locale);
+    assert.equal(formatStars(undefined, locale), null, locale);
+  }
 
   const rows = sampleAccounts();
   assert.equal(ids(filterAccounts(rows, { sort: "stars", now })), "1,3,2,4,5");
@@ -169,6 +174,73 @@ test("validates local tags and saved filters and drops damaged stored settings",
   assert.deepEqual(readSavedFilters("{broken"), []);
   assert.deepEqual(readSavedFilters(JSON.stringify([{ bad: true }])), []);
   assert.deepEqual(readSavedFilters(JSON.stringify(saved)), validateSavedFilters(saved));
+});
+
+test("tag and saved-filter validation errors carry codes that translate for every locale", () => {
+  /** @type {[unknown, string, Record<string, unknown>][]} */
+  const tagCases = [
+    [null, "TAGS_LIST_REQUIRED", {}],
+    ["vip", "TAGS_LIST_REQUIRED", {}],
+    [Array.from({ length: 21 }, (_, index) => "t" + index), "TAGS_LIMIT", { limit: 20 }],
+    [[1], "TAG_INVALID", {}],
+    [["x".repeat(33)], "TAG_TOO_LONG", { max: 32 }],
+    [["bad\u0000tag"], "TAG_CHARACTERS_INVALID", {}],
+  ];
+  for (const [value, code, params] of tagCases) {
+    assert.throws(() => validateTags(value), (error) => {
+      const failure = /** @type {TypeError & { code?: string, params?: unknown }} */ (error);
+      assert.ok(failure instanceof TypeError);
+      assert.equal(failure.code, code);
+      assert.deepEqual(failure.params, params);
+      for (const locale of ["ru", "en", "es", "zh-CN"]) {
+        const t = i18next.getFixedT(locale);
+        const message = failureMessage(failure, t);
+        assert.equal(message, t(`errors.${code}`, { ...params }));
+        if (locale !== "ru") assert.doesNotMatch(message, /[А-Яа-яЁё]/);
+      }
+      return true;
+    });
+  }
+  const valid = { id: "filter-0001", name: "Work", query: "", premiumOnly: false, filters: {} };
+  /** @type {[unknown, string, Record<string, unknown>][]} */
+  const filterCases = [
+    [null, "FILTERS_LIST_INVALID", {}],
+    [Array.from({ length: 21 }, (_, index) => ({ ...valid, id: `filter-${String(index).padStart(4, "0")}` })),
+      "FILTERS_LIMIT", { limit: 20 }],
+    [[null], "FILTER_INVALID", {}],
+    [[{ ...valid, id: "short" }], "FILTER_ID_INVALID", {}],
+    [[{ ...valid, name: "  " }], "FILTER_NAME_INVALID", { max: 40 }],
+    [[{ ...valid, name: "x".repeat(41) }], "FILTER_NAME_INVALID", { max: 40 }],
+    [[valid, { ...valid, id: "filter-0002", name: "work" }], "FILTER_NAME_DUPLICATE", {}],
+    [[{ ...valid, query: 5 }], "FILTER_QUERY_INVALID", {}],
+    [[{ ...valid, premiumOnly: "yes" }], "FILTER_PREMIUM_INVALID", {}],
+    [[{ ...valid, filters: [] }], "FILTER_CONDITIONS_INVALID", {}],
+  ];
+  for (const [value, code, params] of filterCases) {
+    assert.throws(() => validateSavedFilters(value), (error) => {
+      const failure = /** @type {TypeError & { code?: string, params?: unknown }} */ (error);
+      assert.ok(failure instanceof TypeError);
+      assert.equal(failure.code, code);
+      assert.deepEqual(failure.params, params);
+      for (const locale of ["ru", "en", "es", "zh-CN"]) {
+        const t = i18next.getFixedT(locale);
+        const message = failureMessage(failure, t);
+        assert.equal(message, t(`errors.${code}`, { ...params }));
+        if (locale !== "ru") assert.doesNotMatch(message, /[А-Яа-яЁё]/);
+      }
+      return true;
+    });
+  }
+});
+
+test("tag options are sorted with the active locale collator", () => {
+  const tags = ["apple", "Яблоко", "10", "2", "apple"];
+  for (const locale of ["ru", "en", "es", "zh-CN"]) {
+    const expected = Array.from(new Set(tags))
+      .sort((first, second) => new Intl.Collator(locale, { sensitivity: "base", numeric: true }).compare(first, second));
+    assert.deepEqual(sortTags(tags, locale), expected, locale);
+  }
+  assert.notDeepEqual(sortTags(tags, "ru"), sortTags(tags, "en"));
 });
 
 test("keeps re-imported profiles in place and matches backend order for equal added_at", () => {

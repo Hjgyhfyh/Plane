@@ -88,8 +88,9 @@ export function ReleaseUpdates({ locale, controls, onOpen }) {
   const [error, setError] = useState(/** @type {string | null} */ (null));
   const dialog = useRef(null);
   const closeButton = useRef(null);
-  const text = releaseText[locale];
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const activeLocale = locale || "ru";
+  const text = releaseText[activeLocale] ?? releaseText.ru;
+  const date = new Intl.DateTimeFormat(activeLocale, { dateStyle: "medium", timeStyle: "short" });
   const available = result?.availableVersion;
   const buttonTitle = available ? text.available : text.title;
 
@@ -135,7 +136,7 @@ export function ReleaseUpdates({ locale, controls, onOpen }) {
         <CircleArrowUp aria-hidden="true" />
       </button>
       {createPortal(
-        <dialog ref={dialog} className="release-dialog" lang={locale} aria-labelledby="release-dialog-title">
+        <dialog ref={dialog} className="release-dialog" lang={activeLocale} aria-labelledby="release-dialog-title">
           <button ref={closeButton} type="button" className="remove" aria-label={text.close}
             onClick={() => dialog.current?.close()}>
             <X aria-hidden="true" />
@@ -147,7 +148,7 @@ export function ReleaseUpdates({ locale, controls, onOpen }) {
             <dt>{text.lastCheck}</dt><dd>{result?.lastCheckedAt ? date.format(result.lastCheckedAt) : text.never}</dd>
           </dl>
           <div className="release-actions">
-            <button type="button" className="primary" disabled={checking} onClick={check}>
+            <button type="button" className="primary" disabled={checking} aria-busy={checking} onClick={check}>
               {checking ? text.checking : text.check}
             </button>
             <button type="button" onClick={openReleases}>{text.open}<ArrowUpRight aria-hidden="true" /></button>

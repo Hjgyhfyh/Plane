@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
-import { loginEventAge, loginEventText } from "./login-event-text.js";
+import { useTranslation } from "react-i18next";
+import { Copy, Eye, EyeOff } from "lucide-react";
+import { loginEventAge } from "./login-event-text.js";
 
 /**
  * @typedef {import("./types/contracts.js").LoginEvent} LoginEvent
@@ -47,10 +48,8 @@ function pollingIssue(error) {
   return { kind: "failed" };
 }
 
-/**
- * @param {{ accountId: string, text: LoginText, time: (receivedAt: number) => any, revision: LoginEvent[] | null }} props
- */
-function LoginHistory({ accountId, text, time, revision }) {
+function LoginHistory({ accountId, time, revision }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState(/** @type {{ enabled: boolean, events: LoginEvent[] } | null} */ (null));
   const [saving, setSaving] = useState(false);
@@ -92,18 +91,18 @@ function LoginHistory({ accountId, text, time, revision }) {
 
   return (
     <details className="login-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{text.history}</summary>
+      <summary>{t("login.history")}</summary>
       <label>
         <input type="checkbox" checked={result?.enabled ?? false} disabled={!result || saving} onChange={change} />
-        {text.historyOptIn}
+        {t("login.historyOptIn")}
       </label>
-      <p>{text.historyInfo}</p>
-      {(loadFailed || saveFailed) && <p className="form-error" role="alert">{text.historyError}</p>}
-      {result && result.enabled && !result.events.length && <p>{text.historyEmpty}</p>}
+      <p>{t("login.historyInfo")}</p>
+      {(loadFailed || saveFailed) && <p className="form-error" role="alert">{t("login.historyError")}</p>}
+      {result && result.enabled && !result.events.length && <p>{t("login.historyEmpty")}</p>}
       {result && result.events.length > 0 && (
-        <ul className="login-messages-list" aria-label={text.history}>
+        <ul className="login-messages-list" aria-label={t("login.history")}>
           {result.events.map(({ type, receivedAt }) => (
-            <li className="login-message" key={`${receivedAt}/${type}`}><span>{text[type]}</span>{time(receivedAt)}</li>
+            <li className="login-message" key={`${receivedAt}/${type}`}><span>{t(`login.${type}`)}</span>{time(receivedAt)}</li>
           ))}
         </ul>
       )}
@@ -113,10 +112,11 @@ function LoginHistory({ accountId, text, time, revision }) {
 
 /** @param {{ accountId: string, locale: string, pause: Pause | null | undefined, inactive: boolean }} props */
 export function LoginMessages({ accountId, locale, pause, inactive }) {
+  const { t, i18n } = useTranslation();
+  const activeLocale = locale || i18n.resolvedLanguage || i18n.language || "ru";
   const desktop = window.planeDesktop;
-  const text = loginEventText[locale];
-  const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
-  const relative = useMemo(() => new Intl.RelativeTimeFormat(locale, { style: "short" }), [locale]);
+  const date = useMemo(() => new Intl.DateTimeFormat(activeLocale, { dateStyle: "medium", timeStyle: "short" }), [activeLocale]);
+  const relative = useMemo(() => new Intl.RelativeTimeFormat(activeLocale, { style: "short" }), [activeLocale]);
   const [now, setNow] = useState(Date.now);
   const [events, setEvents] = useState(/** @type {LoginEvent[] | null} */ (null));
   const [issue, setIssue] = useState(/** @type {LoginIssue | null} */ (null));
@@ -124,10 +124,13 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
   const [protectedWindow, setProtectedWindow] = useState(/** @type {boolean | null} */ (null));
   const [opening, setOpening] = useState(/** @type {number | null} */ (null));
   const [revealed, setRevealed] = useState(/** @type {{ id: number, code: string } | null} */ (null));
-  /** @type {import("react").MutableRefObject<{ controller: AbortController, timer?: ReturnType<typeof setTimeout> } | null>} */
+  const [desktopSettings, setDesktopSettings] = useState(/** @type {AppSettings | null} */ (null));
+  const [copied, setCopied] = useState(/** @type {number | null} */ (null));
+  /** @type {import("react").MutableRefObject<{ controller: AbortController, timer?: ReturnType<typeof setTimeout>, session?: number | null } | null>} */
   const poll = useRef(null);
   /** @type {import("react").MutableRefObject<{ id: number, controller: AbortController, timer?: ReturnType<typeof setTimeout> } | null>} */
   const disclosure = useRef(null);
+  const knownEvents = useRef(null);
 
   const hideCode = useCallback((update = true) => {
     const current = disclosure.current;
@@ -137,17 +140,35 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
     if (update) {
       setOpening(null);
       setRevealed(null);
+      setCopied(null);
     }
   }, []);
 
   const stop = useCallback((update = true) => {
     const current = poll.current;
     poll.current = null;
+    knownEvents.current = null;
     current?.controller.abort();
     clearTimeout(current?.timer);
+    if (desktop && current?.session != null) desktop.stopLoginWatch?.(current.session);
     hideCode(update);
     if (update) setRunning(false);
-  }, [hideCode]);
+  }, [desktop, hideCode]);
+
+  useEffect(() => {
+    let active = true;
+    if (!desktop?.desktopSettings) return;
+    desktop.desktopSettings().then((settings) => {
+      if (active) setDesktopSettings(settings);
+    }).catch(() => {});
+    const unsubscribe = desktop.onDesktopSettings?.((settings) => {
+      if (active) setDesktopSettings(settings);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [desktop]);
 
   useEffect(() => {
     let active = true;
@@ -189,12 +210,19 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
 
   function start() {
     if (poll.current || pause || inactive || !foreground()) return;
-    /** @type {{ controller: AbortController, timer?: ReturnType<typeof setTimeout> }} */
-    const current = { controller: new AbortController(), timer: undefined };
+    /** @type {{ controller: AbortController, timer?: ReturnType<typeof setTimeout>, session: number | null }} */
+    const current = { controller: new AbortController(), timer: undefined, session: null };
     poll.current = current;
+    knownEvents.current = null;
     setRunning(true);
     setIssue(null);
     setEvents(null);
+    const watching = desktop?.startLoginWatch
+      ? Promise.resolve().then(() => desktop.startLoginWatch(accountId, locale)).then((session) => {
+          if (poll.current === current) current.session = session;
+          else if (session != null) desktop.stopLoginWatch?.(session);
+        }).catch(() => {})
+      : Promise.resolve();
     async function read() {
       if (poll.current !== current) return;
       if (!foreground()) {
@@ -213,6 +241,13 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
           return;
         }
         const rows = safeMetadata(result.events);
+        const known = knownEvents.current;
+        if (known) {
+          for (const { id } of rows) {
+            if (!known.has(id)) desktop?.notifyLoginEvent?.(accountId, id);
+          }
+        }
+        knownEvents.current = new Set(rows.map(({ id }) => id));
         const disclosureId = disclosure.current?.id;
         if (disclosureId !== undefined && !rows.some(({ id, canReveal }) => id === disclosureId && canReveal)) hideCode();
         setEvents(rows);
@@ -224,7 +259,17 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
         setIssue(pollingIssue(/** @type {RequestFailure} */ (error)));
       }
     }
-    void read();
+    void watching.then(read);
+  }
+
+  async function copyRevealedCode() {
+    if (!revealed?.code || desktopSettings?.copyLoginCode !== true) return;
+    try {
+      await navigator.clipboard.writeText(revealed.code);
+      setCopied(revealed.id);
+    } catch {
+      // Keep the code hidden from error output.
+    }
   }
 
   /** @param {number} id */
@@ -260,7 +305,7 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
   /** @param {number} receivedAt */
   function time(receivedAt) {
     return <time dateTime={new Date(receivedAt).toISOString()} title={date.format(receivedAt)}>
-      {text.received(loginEventAge(now, receivedAt, relative))}
+      {t("login.received", { age: loginEventAge(now, receivedAt, relative) })}
     </time>;
   }
 
@@ -268,37 +313,42 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
   const retryAt = failure?.kind === "paused" ? failure.retryAt : null;
   const until = typeof retryAt === "number" && retryAt > 0 && retryAt <= 8.64e15 ? date.format(retryAt) : null;
   return (
-    <div className="login-messages" lang={locale}>
+    <div className="login-messages" lang={activeLocale}>
       <div className="login-actions">
-        {running && !pause && !inactive ? <button type="button" onClick={() => stop()}>{text.stop}</button>
-          : <button type="button" disabled={Boolean(pause) || inactive} onClick={start}>{text.start}</button>}
+        {running && !pause && !inactive ? <button type="button" onClick={() => stop()}>{t("login.stop")}</button>
+          : <button type="button" disabled={Boolean(pause) || inactive} onClick={start}>{t("login.start")}</button>}
       </div>
-      {failure ? <p className="form-error" role="alert">{until ? text.pausedUntil(until) : /** @type {any} */ (text)[failure.kind]}</p>
-        : !events?.length && <p role="status">{events ? text.empty : running ? text.waiting : text.instructions}</p>}
-      {!desktop && <p>{text.desktopOnly}</p>}
-      {desktop && protectedWindow === false && <p>{text.protectionError}</p>}
+      {failure ? <p className="form-error" role="alert">{until ? t("login.pausedUntil", { date: until }) : t(`login.${failure.kind}`)}</p>
+        : !events?.length && <p role="status">{events ? t("login.empty") : running ? t("login.waiting") : t("login.instructions")}</p>}
+      {!desktop && <p>{t("login.desktopOnly")}</p>}
+      {desktop && protectedWindow === false && <p>{t("login.protectionError")}</p>}
       {events && events.length > 0 && (
-        <ul className="login-messages-list" aria-label={text.list}>
+        <ul className="login-messages-list" aria-label={t("login.list")}>
           {events.map(({ id, receivedAt, type, canReveal }) => {
             const showSecret = running && !pause && !inactive && revealed?.id === id;
             return (
               <li className="login-message" key={id}>
-                <span>{text[type]}</span>{time(receivedAt)}
+                <span>{t(`login.${type}`)}</span>{time(receivedAt)}
                 {canReveal && running && protectedWindow && !pause && !inactive && (
                   <button type="button" className="login-message-code" disabled={opening === id}
                     onClick={() => { if (showSecret) hideCode(); else void reveal(id); }}>
                     {showSecret ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                    {showSecret ? text.hide : opening === id ? text.showing : text.show}
+                    {showSecret ? t("login.hide") : opening === id ? t("login.showing") : t("login.show")}
                   </button>
                 )}
                 {showSecret && revealed && <span className="login-secret" onCopy={(event) => event.preventDefault()}
                   onContextMenu={(event) => event.preventDefault()}>{revealed.code}</span>}
+                {showSecret && desktopSettings?.copyLoginCode === true && (
+                  <button type="button" className="login-message-code login-code-copy" onClick={() => void copyRevealedCode()}>
+                    <Copy aria-hidden="true" />{copied === revealed.id ? t("login.copied") : t("login.copyCode")}
+                  </button>
+                )}
               </li>
             );
           })}
         </ul>
       )}
-      {desktop && <LoginHistory accountId={accountId} text={text} time={time} revision={events} />}
+      {desktop && <LoginHistory accountId={accountId} time={time} revision={events} />}
     </div>
   );
 }

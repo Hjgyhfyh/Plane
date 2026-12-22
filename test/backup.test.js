@@ -276,7 +276,9 @@ test("the old HTTP backup endpoint is closed and never returns session bytes", a
     assert.equal(response.headers["content-disposition"], undefined);
     assert.equal(response.body.includes(Buffer.from("SQLite format 3")), false);
     assert.equal(response.body.includes(Buffer.from("PK\u0003\u0004")), false);
-    assert.match(response.body.toString("utf8"), /системный диалог/);
+    const failure = JSON.parse(response.body.toString("utf8"));
+    assert.equal(failure.code, "BACKUP_EXPORT_DESKTOP_ONLY");
+    assert.equal(failure.error, "BACKUP_EXPORT_DESKTOP_ONLY");
   }
   assert.equal((await call("/api/accounts/101/backup/session", "POST", { "X-Plane-Desktop": "" })).status, 403);
   assert.equal((await call("/api/accounts", "GET")).status, 200);

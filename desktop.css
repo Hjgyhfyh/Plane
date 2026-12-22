@@ -312,6 +312,21 @@
 .plane-desktop .window-drop-overlay {
   z-index: 5;
 }
+.plane-desktop .sidebar-brand {
+  gap: 6px;
+}
+.plane-desktop .sidebar-brand .plane-brand {
+  gap: 8px;
+  font-size: 21px;
+}
+.plane-desktop .sidebar-brand .brand-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.plane-desktop .sidebar-brand .app-tools {
+  gap: 6px;
+}
 @media (prefers-reduced-transparency: reduce) {
   .plane-desktop aside {
     backdrop-filter: none;

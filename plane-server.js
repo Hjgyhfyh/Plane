@@ -87,7 +87,7 @@ export async function startPlane({
     if ((host !== `127.0.0.1:${localPort}` && host !== `localhost:${localPort}`) ||
         (origin && origin !== localOrigin) ||
         (!["GET", "HEAD"].includes(req.method ?? "") && origin !== localOrigin)) {
-      return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
+      return res.status(403).json({ error: "LOCAL_ORIGIN_REQUIRED", code: "LOCAL_ORIGIN_REQUIRED", params: {} });
     }
     next();
   }

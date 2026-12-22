@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   Plus,
@@ -38,8 +39,11 @@ import { AppearanceSettings } from "./AppearanceSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
 import { GroupExport } from "./GroupExport.jsx";
-import { languages, validLanguage } from "./language.js";
-import { loginEventText } from "./login-event-text.js";
+import { DesktopSettings } from "./DesktopSettings.jsx";
+import { applyLocale, failureMessage, hasTextKey } from "./i18n.js";
+import { validLanguage } from "./language.js";
+import { changeLanguage } from "./language-change.js";
+import { LanguageMenu } from "./LanguageMenu.jsx";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PlaneBackup } from "./PlaneBackup.jsx";
@@ -56,6 +60,7 @@ import {
   mergeImported,
   normalizeFilters,
   selectedProfile,
+  sortTags,
   TAG_LIMIT,
   TAG_MAX_LENGTH,
   validateSavedFilters,
@@ -92,11 +97,12 @@ import {
 
 /** @param {{ user: AccountProfile }} props */
 function Username({ user }) {
+  const { t } = useTranslation();
   return (
     <span className="account-username">
       <span>{user.username ? "@" + user.username : user.id}</span>
       {user.premium && (
-        <svg className="premium-star" viewBox="0 0 24 24" role="img" aria-label="Telegram Premium">
+        <svg className="premium-star" viewBox="0 0 24 24" role="img" aria-label={t("accounts.premiumAria")}>
           <path d="M10.9 2.8a1.2 1.2 0 0 1 2.2 0l2.4 5.3 5.8.7a1.2 1.2 0 0 1 .7 2.1l-4.3 3.9 1.2 5.8a1.2 1.2 0 0 1-1.8 1.3L12 19l-5.1 2.9a1.2 1.2 0 0 1-1.8-1.3l1.2-5.8L2 10.9a1.2 1.2 0 0 1 .7-2.1l5.8-.7Z" />
         </svg>
       )}
@@ -110,17 +116,25 @@ const sortedFolders = (rows) => [...rows].sort((first, second) => names.compare(
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 /** @param {AccountProfile | null | undefined} profile */
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
-const errorMessage = (error) => error instanceof TypeError
-  ? "Не удалось связаться с Plane."
-  : error?.message || "Не удалось выполнить действие.";
-const triOptions = [["any", "Все"], ["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]];
-const sessionOptions = [["any", "Все"], ["active", "Активна"], ["inactive", "Неактивна"], ["unknown", "Нет данных"]];
-const freshnessOptions = [["any", "Все"], ["fresh", "За 24 ч"], ["stale", "Более 24 ч"], ["unknown", "Нет данных"]];
-const removalSummary = ({ removed, skipped }, note, targets = []) => {
+const triOptions = [["any", "accounts.filters.any"], ["yes", "accounts.filters.yes"], ["no", "accounts.filters.no"], ["unknown", "accounts.filters.unknown"]];
+const sessionOptions = [["any", "accounts.filters.any"], ["active", "accounts.filters.sessionActive"], ["inactive", "accounts.filters.sessionInactive"], ["unknown", "accounts.filters.unknown"]];
+const freshnessOptions = [["any", "accounts.filters.any"], ["fresh", "accounts.filters.fresh24"], ["stale", "accounts.filters.stale24"], ["unknown", "accounts.filters.unknown"]];
+
+/** @param {any} t */
+const removalSummary = (t, { removed, skipped }, note, targets = []) => {
   const labels = new Map(targets.map(({ id, name }) => [id, name || id]));
-  return `Удалено: ${removed.length}. Пропущено: ${skipped.length} (${note}): ${skipped
-    .map(({ id }) => labels.get(id) || id).join(", ")}.`;
+  return t("accounts.removalSummary", {
+    removed: removed.length, skipped: skipped.length, note,
+    ids: skipped.map(({ id }) => labels.get(id) || id).join(", "),
+  });
 };
+
+function sessionIssue(health, t) {
+  if (!health) return "";
+  if (health.code && hasTextKey(t, `errors.${health.code}`)) return t(`errors.${health.code}`);
+  if (health.reason && hasTextKey(t, `errors.${health.reason}`)) return t(`errors.${health.reason}`);
+  return health.reason || health.code || "";
+}
 
 function PlaneBrand() {
   return (
@@ -150,6 +164,7 @@ function Avatar({ user }) {
   );
 }
 function AccountNote({ account, onSaved, onError }) {
+  const { t } = useTranslation();
   const saved = account.notes ?? "";
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
@@ -162,7 +177,7 @@ function AccountNote({ account, onSaved, onError }) {
       setDraft(result.notes);
       onSaved(result.notes);
     } catch (error) {
-      onError(error.message);
+      onError(failureMessage(error, t));
     } finally {
       setSaving(false);
     }
@@ -172,14 +187,14 @@ function AccountNote({ account, onSaved, onError }) {
       <LiquidGlass className="account-notes-glass" cornerRadius={16} padding="0" blurAmount={0.06}
         displacementScale={10} saturation={115} aberrationIntensity={1} elasticity={0} mode="standard">
         <div className="account-notes">
-          <label htmlFor={`account-note-${account.id}`}>Заметка</label>
+          <label htmlFor={`account-note-${account.id}`}>{t("accounts.noteLabel")}</label>
           <textarea id={`account-note-${account.id}`} rows={3} maxLength={4000} value={draft}
-            placeholder="Только на этом компьютере" disabled={saving}
+            placeholder={t("accounts.notePlaceholder")} disabled={saving}
             onChange={(event) => setDraft(event.target.value)} />
           <div className="account-notes-footer">
-            <small>Локально, не отправляется в Telegram</small>
+            <small>{t("accounts.noteLocalHint")}</small>
             <button type="button" className="notes-save" disabled={!pending || saving} onClick={save}>
-              {saving ? "Сохранение…" : "Сохранить"}
+              {saving ? t("common.saving") : t("common.save")}
             </button>
           </div>
         </div>
@@ -194,9 +209,12 @@ function AccountNote({ account, onSaved, onError }) {
  * }} props
  */
 export function Accounts({ configured: initialConfigured, pause, initialLocale, onPauseAcknowledged }) {
+  const { t, i18n } = useTranslation();
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
   const [savingLanguage, setSavingLanguage] = useState(false);
+  const [languageError, setLanguageError] = useState(false);
+  const languageBusy = useRef(false);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState(/** @type {AccountProfile[]} */ ([]));
   const [loading, setLoading] = useState(true);
@@ -247,12 +265,22 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     folders.some((folder) => folder.id === folderFilter) ? folderFilter : "all";
   const folderList = activeFolderFilter === "all" ? list
     : list.filter((row) => activeFolderFilter === "none" ? !row.folderId : row.folderId === activeFolderFilter);
+  const dateTime = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
+    [locale],
+  );
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = t("accounts.title");
+    window.planeDesktop?.setLocale?.(locale);
+    void applyLocale(locale);
+  }, [locale, i18n.resolvedLanguage]);
   const visible = filterAccounts(folderList, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
-  const tagOptions = Array.from(new Set([
+  const tagOptions = sortTags([
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
     ...(filters.tag ? [filters.tag] : []),
-  ])).sort((first, second) => first.localeCompare(second, "ru"));
+  ], locale);
   const nav = useRef(/** @type {HTMLElement | null} */ (null));
   const filtersPanel = useRef(/** @type {HTMLDetailsElement | null} */ (null));
   const fitFiltersPanel = useCallback(() => {
@@ -292,7 +320,6 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const user = selectedProfile(visible, selected);
   const id = user?.id;
   const tab = codesFor === id ? "codes" : "profile";
-  const loginText = loginEventText[locale];
   const lastSuccess = user?.sessionHealth?.lastSuccessAt ??
     (user?.sessionHealth?.state === "active" ? user.sessionHealth.checkedAt : null);
   useEffect(() => {
@@ -349,7 +376,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       await navigator.clipboard.writeText(value);
       toast(confirmation);
     } catch {
-      toast("Копирование недоступно");
+      toast(t("accounts.copyUnavailable"));
     }
   }
   useEffect(() => {
@@ -357,7 +384,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     guard.run(() => listProfiles()).then((result) => {
       if (!active) return;
       if (result.ok) set(result.value);
-      else if (!result.stale) toast(result.error?.message);
+      else if (!result.stale) toast(failureMessage(result.error, t));
     }).finally(() => {
       if (active) setLoading(false);
     });
@@ -367,7 +394,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       clearTimeout(timer.current);
       clearTimeout(animationTimer.current);
     };
-  }, [guard]);
+  }, [guard, t]);
   useEffect(() => {
     let active = true;
     listFolders().then((rows) => {
@@ -415,7 +442,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     animationTimer.current = setTimeout(() => setImportedRows(null), 1200);
     if (keepOpen) return;
     dialog.current.close();
-    toast(skipped ? `Добавлено: ${profiles.length}. Пропущено: ${skipped}.` : `Добавлено: ${profiles.length}`);
+    toast(skipped
+      ? t("accounts.addedSkipped", { count: profiles.length, skipped })
+      : t("accounts.added", { count: profiles.length }));
   }
   /** @param {PlaneEvent} event @param {boolean} [insideDialog] */
   async function dropFiles(event, insideDialog = false) {
@@ -427,11 +456,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     if (!configured || busy || (insideDialog ? mode !== "add" : dialog.current.open)) return;
     try {
       const files = await droppedBackups(event.dataTransfer);
-      if (!files.length) throw new Error("Перетащите .session, ZIP или папку tdata.");
+      if (!files.length) throw Object.assign(new Error("DROP_NO_FILES"), { code: "DROP_NO_FILES" });
       if (insideDialog && dialog.current.open) setInitialFiles(files);
       else if (!insideDialog && !dialog.current.open) modal("add", files);
     } catch (error) {
-      toast(/** @type {{ message: string }} */ (error).message);
+      toast(failureMessage(error, t));
     }
   }
   /** @param {"session" | "tdata"} format */
@@ -440,9 +469,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setBackup(format);
     try {
       const result = await exportAccountSession(id, format);
-      if (result && !result.canceled) toast("Файл сохранён");
+      if (result && !result.canceled) toast(t("accounts.fileSaved"));
     } catch (error) {
-      toast(/** @type {{ message: string }} */ (error).message);
+      toast(failureMessage(error, t));
     } finally {
       setBackup(null);
     }
@@ -487,7 +516,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         if (changes.addTag !== undefined) {
           const current = Array.isArray(row?.tags) ? row.tags : [];
           if (!current.includes(changes.addTag) && current.length >= TAG_LIMIT) {
-            throw new Error(`Можно указать не более ${TAG_LIMIT} тегов.`);
+            throw new Error(t("accounts.tags.tooMany", { limit: TAG_LIMIT }));
           }
           payload.tags = [...current, changes.addTag];
         } else if (changes.removeTag !== undefined) {
@@ -504,7 +533,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setLocalResult(localBatchSummary(summary));
       if (summary.skipped.length) await reload();
     } catch (error) {
-      setLocalResult(error?.message || "Не удалось выполнить локальную операцию.");
+      setLocalResult(failureMessage(error, t));
     } finally {
       localAbort.current = null;
       setLocalJob(null);
@@ -513,15 +542,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   function applySelectedTag(add) {
     const tag = bulkTagInput.trim();
     if (!tag) {
-      setLocalResult("Введите тег.");
+      setLocalResult(t("accounts.tags.enter"));
       return;
     }
     if (tag.length > TAG_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(tag)) {
-      setLocalResult(`Тег должен быть одной строкой не длиннее ${TAG_MAX_LENGTH} символов.`);
+      setLocalResult(t("accounts.tags.invalidLength", { max: TAG_MAX_LENGTH }));
       return;
     }
     setBulkTagInput("");
-    void runLocal(add ? "Добавление тега" : "Удаление тега", add ? { addTag: tag } : { removeTag: tag });
+    void runLocal(add ? t("accounts.tags.addOperation") : t("accounts.tags.removeOperation"),
+      add ? { addTag: tag } : { removeTag: tag });
   }
   /** @param {string} [quickId] */
   async function remove(quickId) {
@@ -532,10 +562,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       try {
         const { removed } = await deleteInactiveAccount(row.id, row.sessionVersion);
         removeRows(removed);
-        toast(`Удалено: ${removed.length}`);
+        toast(t("accounts.removed", { count: removed.length }));
       } catch (error) {
-        if (error.status === 409) await reload();
-        toast(error.message);
+        if (/** @type {any} */ (error)?.status === 409) await reload();
+        toast(failureMessage(error, t));
       } finally {
         setBusy(false);
       }
@@ -552,15 +582,15 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         removeRows(result.removed);
         if (result.skipped.length) {
           setInactiveTargets(null);
-          setDialogResult(removalSummary(result, "часть аккаунтов изменилась или снова активна", targets));
+          setDialogResult(removalSummary(t, result, t("accounts.removalNoteInactive"), targets));
           await reload();
         } else {
           dialog.current.close();
-          toast(`Удалено: ${result.removed.length}`);
+          toast(t("accounts.removed", { count: result.removed.length }));
         }
       } catch (error) {
-        setDialogError(error.message);
-        if (error.status === 409) await reload();
+        setDialogError(failureMessage(error, t));
+        if (/** @type {any} */ (error)?.status === 409) await reload();
       } finally {
         setBusy(false);
       }
@@ -577,14 +607,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         removeRows(result.removed);
         if (result.skipped.length) {
           setSelectedTargets(null);
-          setDialogResult(removalSummary(result, "часть аккаунтов уже изменилась или удалена", targets));
+          setDialogResult(removalSummary(t, result, t("accounts.removalNoteSelected"), targets));
           await reload();
         } else {
           dialog.current.close();
-          toast(`Удалено: ${result.removed.length}`);
+          toast(t("accounts.removed", { count: result.removed.length }));
         }
       } catch (error) {
-        setDialogError(error.message);
+        setDialogError(failureMessage(error, t));
       } finally {
         setBusy(false);
       }
@@ -599,11 +629,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       removeRows([target.id]);
       dialog.current.close();
     } catch (error) {
-      if (error.status === 409) {
-        setDialogResult(`Профиль ${target.name || target.id}: ${error.message} Удаление отменено, список обновлён.`);
+      if (/** @type {any} */ (error)?.status === 409) {
+        setDialogResult(t("accounts.removeConflictResult", {
+          name: target.name || target.id, error: failureMessage(error, t),
+        }));
         await reload();
       } else {
-        setDialogError(error.message);
+        setDialogError(failureMessage(error, t));
       }
     } finally {
       setBusy(false);
@@ -624,7 +656,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     try {
       const result = await filtersStore.persist(next);
       if (!result.ok) {
-        toast(errorMessage(result.error));
+        toast(failureMessage(result.error, t));
         return false;
       }
       return true;
@@ -646,17 +678,17 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         ...savedFilters,
       ]);
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
       return;
     }
     if (await persistFilterList(next)) {
       setFilterName("");
-      toast("Фильтр сохранён");
+      toast(t("accounts.filters.saved"));
     }
   }
   async function removeSavedFilter(filterId) {
     if (savingFilter) return;
-    if (await persistFilterList(savedFilters.filter((item) => item.id !== filterId))) toast("Фильтр удалён");
+    if (await persistFilterList(savedFilters.filter((item) => item.id !== filterId))) toast(t("accounts.filters.removed"));
   }
   function applySavedFilter(saved) {
     search(typeof saved.query === "string" ? saved.query : "");
@@ -674,7 +706,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       const profile = await saveFavorite(accountId, next);
       changeProfile(accountId, "favorite", Boolean(profile?.favorite));
     } catch (error) {
-      toast(errorMessage(error));
+      toast(failureMessage(error, t));
     } finally {
       setSavingFavorite(false);
     }
@@ -688,7 +720,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       changeProfile(accountId, "tags", Array.isArray(profile?.tags) ? profile.tags : nextTags);
       return true;
     } catch (error) {
-      toast(errorMessage(error));
+      toast(failureMessage(error, t));
       return false;
     } finally {
       setSavingTags(false);
@@ -704,11 +736,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       return;
     }
     if (tag.length > TAG_MAX_LENGTH) {
-      toast(`Тег длиннее ${TAG_MAX_LENGTH} символов.`);
+      toast(t("accounts.tags.tooLong", { max: TAG_MAX_LENGTH }));
       return;
     }
     if (current.length >= TAG_LIMIT) {
-      toast(`Можно указать не более ${TAG_LIMIT} тегов.`);
+      toast(t("accounts.tags.tooMany", { limit: TAG_LIMIT }));
       return;
     }
     if (await updateTags([...current, tag])) setTagInput("");
@@ -718,17 +750,22 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     const current = Array.isArray(user.tags) ? user.tags : [];
     await updateTags(current.filter((item) => item !== tag));
   }
-  const language = languages.find((entry) => entry.locale === locale) ?? languages[0];
-  /** @param {import("react").ChangeEvent<HTMLSelectElement>} event */
-  async function changeLanguage(event) {
-    const next = event.target.value;
+  async function selectLanguage(next) {
+    if (languageBusy.current) return;
+    languageBusy.current = true;
     setSavingLanguage(true);
+    setLanguageError(false);
     try {
-      await post("preferences/language", { locale: next });
-      setLocale(next);
-    } catch {
-      toast(language.saveError);
+      const status = await changeLanguage(next, {
+        current: locale,
+        saving: savingLanguage,
+        save: (value) => post("preferences/language", { locale: value }),
+        change: setLocale,
+        apply: applyLocale,
+      });
+      if (status === "failed") setLanguageError(true);
     } finally {
+      languageBusy.current = false;
       setSavingLanguage(false);
     }
   }
@@ -742,7 +779,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     event.preventDefault();
     const name = folderName.trim();
     if (!name) {
-      setFolderError("Введите название папки.");
+      setFolderError(t("accounts.folders.nameRequired"));
       return;
     }
     setFolderBusy(true);
@@ -752,7 +789,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setFolders((rows) => sortedFolders([...rows.filter((row) => row.id !== folder.id), folder]));
       setFolderName("");
     } catch (error) {
-      setFolderError(error.message);
+      setFolderError(failureMessage(error, t));
     } finally {
       setFolderBusy(false);
     }
@@ -762,7 +799,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     if (!renaming) return;
     const name = renaming.name.trim();
     if (!name) {
-      setFolderError("Введите название папки.");
+      setFolderError(t("accounts.folders.nameRequired"));
       return;
     }
     setFolderBusy(true);
@@ -772,7 +809,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setFolders((rows) => sortedFolders(rows.map((row) => row.id === folder.id ? folder : row)));
       setRenaming(null);
     } catch (error) {
-      setFolderError(error.message);
+      setFolderError(failureMessage(error, t));
     } finally {
       setFolderBusy(false);
     }
@@ -787,9 +824,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       set((rows) => rows.map((row) => row.folderId === folderId ? { ...row, folderId: null } : row));
       setFolderFilter((current) => current === folderId ? "all" : current);
       setRenaming((current) => current?.id === folderId ? null : current);
-      toast("Папка удалена");
+      toast(t("accounts.folders.deleted"));
     } catch (error) {
-      setFolderError(error.message);
+      setFolderError(failureMessage(error, t));
     } finally {
       setFolderBusy(false);
     }
@@ -801,28 +838,28 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       const result = await moveAccount(id, folderId);
       changeProfile(id, "folderId", result.folderId);
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
     } finally {
       setMovingFolder(false);
     }
   }
-  const settingsLabel = configured ? "Настройки Telegram API" : "Настройки";
+  const settingsLabel = configured ? t("api.settingsTitle") : t("accounts.settings");
   const settings = (
     <div className="app-tools">
-      <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
-        onChange={changeLanguage} disabled={savingLanguage}>
-        {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
-      </select>
-      <button type="button" className="api-settings-button" aria-label="Журнал диагностики"
-        title="Журнал диагностики" onClick={() => modal("diagnostics")}><ScrollText aria-hidden="true" /></button>
+      <LanguageMenu locale={locale} saving={savingLanguage} error={languageError ? t("language.saveError") : ""}
+        onSelect={selectLanguage} />
+      <button type="button" className="diagnostics-button" aria-label={t("accounts.diagnosticsTitle")}
+        title={t("accounts.diagnosticsTitle")} onClick={() => modal("diagnostics")}><ScrollText aria-hidden="true" /></button>
       {desktop && (
-        <button type="button" className="api-settings-button" aria-label="Резервные копии Plane"
-          title="Резервные копии Plane" onClick={() => modal("backup")}><Shield aria-hidden="true" /></button>
+        <button type="button" className="backup-button"
+          aria-label={t("accounts.backupDialogTitle")} title={t("accounts.backupDialogTitle")}
+          onClick={() => modal("backup")}><Shield aria-hidden="true" /></button>
       )}
       <button type="button" className="api-settings-button" aria-label={settingsLabel}
         title={settingsLabel} aria-haspopup="dialog" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
     </div>
   );
+  const issue = sessionIssue(user?.sessionHealth, t);
   return (
     <>
       <main className="plane-window" aria-busy={loading}
@@ -851,13 +888,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         {!configured ? (
           <div className="welcome api-welcome">
             <div className="setup-icon"><KeyRound aria-hidden="true" /></div>
-            <h1>Подключить Telegram</h1>
+            <h1>{t("accounts.connectTelegram")}</h1>
             <ApiSettings onSaved={() => setConfigured(true)} />
             {pauseNotice}
           </div>
         ) : loading ? (
           <div className="welcome">
-            <p>Загрузка аккаунтов…</p>
+            <p>{t("accounts.loading")}</p>
           </div>
         ) : !list.length ? (
           <div className="welcome">
@@ -873,14 +910,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <path d="M67 119 73 86 109 88Z" fill="var(--illustration-deep)" />
               <path d="M73 86 151 9 120 127Z" fill="url(#wing)" />
             </svg>
-            <h1>Аккаунты Telegram</h1>
+            <h1>{t("accounts.title")}</h1>
             {pauseNotice}
             <button className="primary" onClick={() => modal("add")}>
               <Plus />
-              Добавить аккаунт
+              {t("accounts.add")}
             </button>
             <button className="welcome-import" type="button" onClick={() => modal("add", [])}>
-              <UploadCloud aria-hidden="true" />Импортировать файлы
+              <UploadCloud aria-hidden="true" />{t("accounts.importFiles")}
             </button>
           </div>
         ) : (
@@ -888,16 +925,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
             <aside>
               {desktop && <div className="sidebar-brand"><PlaneBrand />{settings}</div>}
               <div className="accounts-heading">
-                <h1>Аккаунты <small>{list.length}</small></h1>
+                <h1>{t("accounts.heading")} <small>{list.length}</small></h1>
                 <button type="button" className="purge-inactive" disabled={!inactiveCount || busy}
-                  aria-label="Удалить все неактивные сессии" title="Удалить все неактивные сессии"
+                  aria-label={t("accounts.purgeInactive")} title={t("accounts.purgeInactive")}
                   onClick={() => modal("remove-inactive")}><Trash2 aria-hidden="true" /></button>
               </div>
               <div className="search">
                 <Search size={17} />
                 <input
-                  aria-label="Поиск аккаунтов"
-                  placeholder="Имя, @ник или ID"
+                  aria-label={t("accounts.searchLabel")}
+                  placeholder={t("accounts.searchPlaceholder")}
                   value={query}
                   onChange={(e) => {
                     search(e.target.value);
@@ -915,7 +952,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   }}
                 />
                 {query && (
-                  <button aria-label="Очистить" onClick={() => search("")}>
+                  <button aria-label={t("accounts.clearSearch")} onClick={() => search("")}>
                     <X />
                   </button>
                 )}
@@ -923,40 +960,41 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <div className="folder-bar">
                 <label className="folder-filter">
                   <Folder aria-hidden="true" />
-                  <select aria-label="Папка" value={activeFolderFilter} onChange={(event) => {
+                  <select aria-label={t("accounts.folderLabel")} value={activeFolderFilter} onChange={(event) => {
                     setFolderFilter(event.target.value);
                     nav.current.scrollTop = 0;
                   }}>
-                    <option value="all">Все аккаунты</option>
-                    <option value="none">Без папки</option>
+                    <option value="all">{t("accounts.allAccounts")}</option>
+                    <option value="none">{t("accounts.noFolder")}</option>
                     {folders.map((folder) => (
                       <option key={folder.id} value={folder.id}>{folder.name}</option>
                     ))}
                   </select>
                 </label>
-                <button type="button" className="folder-manage" aria-label="Папки" title="Папки" onClick={openFolders}>
+                <button type="button" className="folder-manage" aria-label={t("accounts.foldersTitle")}
+                  title={t("accounts.foldersTitle")} onClick={openFolders}>
                   <FolderPlus aria-hidden="true" />
                 </button>
               </div>
               <div className="account-list-controls">
                 <label className="account-sort">
                   <ArrowDownWideNarrow aria-hidden="true" />
-                  <select aria-label="Сортировка аккаунтов" value={sort} onChange={(event) => {
+                  <select aria-label={t("accounts.sortLabel")} value={sort} onChange={(event) => {
                     setSort(event.target.value);
                     if (nav.current) nav.current.scrollTop = 0;
                   }}>
-                    <option value="recent">Сначала новые</option>
-                    <option value="oldest">Сначала старые</option>
-                    <option value="az">По имени А–Я</option>
-                    <option value="za">По имени Я–А</option>
-                    <option value="stars">По балансу Stars</option>
+                    <option value="recent">{t("accounts.sortRecent")}</option>
+                    <option value="oldest">{t("accounts.sortOldest")}</option>
+                    <option value="az">{t("accounts.sortAz")}</option>
+                    <option value="za">{t("accounts.sortZa")}</option>
+                    <option value="stars">{t("accounts.sortStars")}</option>
                   </select>
                 </label>
                 <button className="premium-filter" type="button" aria-pressed={premiumOnly}
-                  aria-label="Только Premium" onClick={() => {
+                  aria-label={t("accounts.premiumOnlyAria")} onClick={() => {
                     setPremiumOnly(!premiumOnly);
                     if (nav.current) nav.current.scrollTop = 0;
-                  }}><Star aria-hidden="true" />Premium</button>
+                  }}><Star aria-hidden="true" />{t("accounts.premiumOnly")}</button>
               </div>
               <details className="account-filters" ref={filtersPanel} onToggle={(event) => {
                 if (!event.currentTarget.open) return;
@@ -964,132 +1002,134 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 requestAnimationFrame(fitFiltersPanel);
               }}>
                 <summary>
-                  <SlidersHorizontal aria-hidden="true" />Фильтры{activeFilterCount ? ` · ${activeFilterCount}` : ""}
+                  <SlidersHorizontal aria-hidden="true" />{t("accounts.filters.title")}{activeFilterCount ? ` · ${activeFilterCount}` : ""}
                 </summary>
                 <div className="account-filters-body">
                   <div className="account-filter-grid">
-                    <label>Избранное
-                      <select aria-label="Фильтр по избранному" value={filters.favorite}
+                    <label>{t("accounts.filters.favorite")}
+                      <select aria-label={t("accounts.filters.favoriteAria")} value={filters.favorite}
                         onChange={(event) => updateFilter("favorite", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>2FA
-                      <select aria-label="Фильтр по 2FA" value={filters.twoFactor}
+                    <label>{t("accounts.filters.twoFactor")}
+                      <select aria-label={t("accounts.filters.twoFactorAria")} value={filters.twoFactor}
                         onChange={(event) => updateFilter("twoFactor", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Stars
-                      <select aria-label="Фильтр по Stars" value={filters.stars}
+                    <label>{t("accounts.filters.stars")}
+                      <select aria-label={t("accounts.filters.starsAria")} value={filters.stars}
                         onChange={(event) => updateFilter("stars", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Сессия
-                      <select aria-label="Фильтр по состоянию сессии" value={filters.session}
+                    <label>{t("accounts.filters.session")}
+                      <select aria-label={t("accounts.filters.sessionAria")} value={filters.session}
                         onChange={(event) => updateFilter("session", event.target.value)}>
-                        {sessionOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {sessionOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Проверка
-                      <select aria-label="Фильтр по давности проверки" value={filters.freshness}
+                    <label>{t("accounts.filters.freshness")}
+                      <select aria-label={t("accounts.filters.freshnessAria")} value={filters.freshness}
                         onChange={(event) => updateFilter("freshness", event.target.value)}>
-                        {freshnessOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {freshnessOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Нужно внимание
-                      <select aria-label="Фильтр «Нужно внимание»" value={filters.attention}
+                    <label>{t("accounts.filters.attention")}
+                      <select aria-label={t("accounts.filters.attentionAria")} value={filters.attention}
                         onChange={(event) => updateFilter("attention", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Тег
-                      <select aria-label="Фильтр по тегу" value={filters.tag}
+                    <label>{t("accounts.filters.tag")}
+                      <select aria-label={t("accounts.filters.tagAria")} value={filters.tag}
                         onChange={(event) => updateFilter("tag", event.target.value)}>
-                        <option value="">Все</option>
+                        <option value="">{t("accounts.filters.all")}</option>
                         {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
                       </select>
                     </label>
                   </div>
                   <div className="filters-actions">
                     <button type="button" className="filters-reset" disabled={!activeFilterCount} onClick={resetFilters}>
-                      Сбросить
+                      {t("accounts.filters.reset")}
                     </button>
                     <button type="button" className="filters-done" onClick={() => { if (filtersPanel.current) filtersPanel.current.open = false; }}>
-                      Готово
+                      {t("accounts.filters.done")}
                     </button>
                   </div>
                   <div className="saved-filters">
-                    <h3>Сохранённые фильтры</h3>
+                    <h3>{t("accounts.filters.savedTitle")}</h3>
                     {savedFilters.length ? (
                       <div className="saved-filter-list">
                         {savedFilters.map((saved) => (
                           <div className="saved-filter" key={saved.id}>
-                            <button type="button" className="saved-filter-apply" title={`Применить фильтр ${saved.name}`}
+                            <button type="button" className="saved-filter-apply"
+                              title={t("accounts.filters.applySaved", { name: saved.name })}
                               onClick={() => applySavedFilter(saved)}>{saved.name}</button>
                             <button type="button" className="saved-filter-remove" disabled={savingFilter}
-                              aria-label={`Удалить фильтр ${saved.name}`} title="Удалить фильтр"
+                              aria-label={t("accounts.filters.removeSavedAria", { name: saved.name })}
+                              title={t("accounts.filters.removeSaved")}
                               onClick={() => removeSavedFilter(saved.id)}><X aria-hidden="true" /></button>
                           </div>
                         ))}
                       </div>
-                    ) : <p className="saved-filters-empty">Сохранённых фильтров нет</p>}
+                    ) : <p className="saved-filters-empty">{t("accounts.filters.empty")}</p>}
                     <form className="saved-filter-form" onSubmit={saveCurrentFilter}>
-                      <input aria-label="Название фильтра" placeholder="Название фильтра" maxLength={40}
+                      <input aria-label={t("accounts.filters.nameLabel")} placeholder={t("accounts.filters.namePlaceholder")} maxLength={40}
                         value={filterName} onChange={(event) => setFilterName(event.target.value)} />
-                      <button type="submit" disabled={savingFilter || !filterName.trim()}>Сохранить</button>
+                      <button type="submit" disabled={savingFilter || !filterName.trim()}>{t("accounts.filters.save")}</button>
                     </form>
                   </div>
                 </div>
               </details>
-              <div className="local-selection" role="group" aria-label="Выбор аккаунтов для локальных операций">
+              <div className="local-selection" role="group" aria-label={t("accounts.selectionGroup")}>
                 <div className="selection-tools">
                   <button type="button" disabled={allVisibleMarked || !visible.length || busy} onClick={selectVisible}>
-                    Выбрать все видимые ({visible.length})
+                    {t("accounts.selectAllVisible", { count: visible.length })}
                   </button>
                   {selectedProfiles.length > 0 && (
-                    <button type="button" disabled={Boolean(localJob)} onClick={clearSelection}>Снять выбор</button>
+                    <button type="button" disabled={Boolean(localJob)} onClick={clearSelection}>{t("accounts.clearSelection")}</button>
                   )}
                 </div>
                 {selectedProfiles.length > 0 && (
                   <div className="bulk-actions">
                     <p className="selection-count" role="status">
-                      Выбрано: {selectedProfiles.length}
-                      {hiddenSelectedCount > 0 && ` · скрыто фильтром: ${hiddenSelectedCount}`}
+                      {t("accounts.selectedCount", { count: selectedProfiles.length })}
+                      {hiddenSelectedCount > 0 && ` · ${t("accounts.hiddenSelected", { count: hiddenSelectedCount })}`}
                     </p>
                     <div className="bulk-buttons">
                       <button type="button" disabled={Boolean(localJob) || busy}
-                        onClick={() => void runLocal("Избранное", { favorite: true })}>
-                        <Star aria-hidden="true" />В избранное
+                        onClick={() => void runLocal(t("accounts.favorite.add"), { favorite: true })}>
+                        <Star aria-hidden="true" />{t("accounts.bulkFavoriteOn")}
                       </button>
                       <button type="button" disabled={Boolean(localJob) || busy}
-                        onClick={() => void runLocal("Без избранного", { favorite: false })}>
-                        Убрать из избранного
+                        onClick={() => void runLocal(t("accounts.favorite.remove"), { favorite: false })}>
+                        {t("accounts.bulkFavoriteOff")}
                       </button>
                       <form className="bulk-tag-form" onSubmit={(event) => {
                         event.preventDefault();
                         applySelectedTag(true);
                       }}>
-                        <input aria-label="Тег для выбранных аккаунтов" placeholder="Тег" maxLength={TAG_MAX_LENGTH}
+                        <input aria-label={t("accounts.tags.bulkInputAria")} placeholder={t("accounts.tags.placeholder")} maxLength={TAG_MAX_LENGTH}
                           value={bulkTagInput} disabled={Boolean(localJob) || busy}
                           onChange={(event) => setBulkTagInput(event.target.value)} />
-                        <button type="submit" disabled={Boolean(localJob) || busy || !bulkTagInput.trim()}>Добавить тег</button>
+                        <button type="submit" disabled={Boolean(localJob) || busy || !bulkTagInput.trim()}>{t("accounts.tags.add")}</button>
                         <button type="button" disabled={Boolean(localJob) || busy || !bulkTagInput.trim()}
-                          onClick={() => applySelectedTag(false)}>Убрать тег</button>
+                          onClick={() => applySelectedTag(false)}>{t("accounts.tags.remove")}</button>
                       </form>
                       <button type="button" className="danger-action" disabled={Boolean(localJob) || busy}
                         onClick={() => modal("remove-selected")}>
-                        <Trash2 aria-hidden="true" />Удалить выбранные ({selectedProfiles.length})
+                        <Trash2 aria-hidden="true" />{t("accounts.removeSelectedButton", { count: selectedProfiles.length })}
                       </button>
                     </div>
                   </div>
                 )}
                 {localJob && (
                   <div className="local-progress" role="status" aria-live="polite">
-                    <p>{localJob.label}: {localJob.done} из {localJob.total}</p>
-                    <progress max={localJob.total} value={localJob.done} aria-label="Прогресс локальной операции" />
-                    <button type="button" onClick={cancelLocal}>Отменить</button>
+                    <p>{t("accounts.localProgress", { label: localJob.label, done: localJob.done, total: localJob.total })}</p>
+                    <progress max={localJob.total} value={localJob.done} aria-label={t("accounts.localProgressAria")} />
+                    <button type="button" onClick={cancelLocal}>{t("common.cancel")}</button>
                   </div>
                 )}
                 {localResult && <p className="local-result" role="status">{localResult}</p>}
@@ -1097,16 +1137,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               {pauseNotice}
               <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)}
                 onGroupExport={desktop ? openGroupExport : null} />
-              <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
+              <nav ref={nav} aria-label={t("accounts.navLabel")} onKeyDown={navigate}>
                 {!visible.length && (
-                  <p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки"
-                    : activeFolderFilter !== "all" ? "В папке пока нет аккаунтов"
-                      : "Ничего не найдено"}</p>
+                  <p>{activeFolderFilter === "none" ? t("accounts.noAccountsNoFolder")
+                    : activeFolderFilter !== "all" ? t("accounts.noAccountsInFolder")
+                      : t("accounts.noResults")}</p>
                 )}
                 {visible.map((u, index) => (
                   <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
                     <input type="checkbox" className="refresh-account-select" checked={marked.has(u.id)}
-                      aria-label={`Выбрать ${u.name || u.id}`} onChange={(event) => {
+                      aria-label={t("accounts.selectAccount", { name: u.name || u.id })} onChange={(event) => {
                         const checked = event.target.checked;
                         setMarked((current) => checked ? new Set([...current, u.id])
                           : new Set([...current].filter((item) => item !== u.id)));
@@ -1125,13 +1165,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                           <span className="account-name-text">{u.name || u.id}</span>
                           {u.favorite && <Star className="favorite-mark" aria-hidden="true" />}
                         </span>
-                        {isInactive(u) ? <em className="inactive-label">Сессия неактивна</em> : <em><Username user={u} /></em>}
+                        {isInactive(u) ? <em className="inactive-label">{t("accounts.inactive")}</em> : <em><Username user={u} /></em>}
                       </span>
                       {id === u.id && !isInactive(u) && <Check aria-hidden="true" />}
                     </button>
                     {isInactive(u) && (
                       <button type="button" className="quick-remove" disabled={busy}
-                        aria-label={`Удалить ${u.name || u.id}`} title={u.sessionHealth?.reason}
+                        aria-label={t("accounts.removeNamed", { name: u.name || u.id })}
+                        title={sessionIssue(u.sessionHealth, t)}
                         onClick={() => remove(u.id)}><X aria-hidden="true" /></button>
                     )}
                   </div>
@@ -1139,13 +1180,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               </nav>
               <button className="add" onClick={() => modal("add")}>
                 <Plus />
-                Добавить аккаунт
+                {t("accounts.add")}
               </button>
             </aside>
             {user ? <section key={id}>
               <button
                 className="remove"
-                aria-label="Убрать из списка"
+                aria-label={t("accounts.removeFromList")}
                 onClick={() => modal("remove")}
               >
                 <Trash2 />
@@ -1157,8 +1198,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   type="button"
                   className="favorite-toggle"
                   aria-pressed={Boolean(user.favorite)}
-                  aria-label={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
-                  title={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
+                  aria-label={user.favorite ? t("accounts.favorite.remove") : t("accounts.favorite.add")}
+                  title={user.favorite ? t("accounts.favorite.remove") : t("accounts.favorite.add")}
                   disabled={savingFavorite}
                   onClick={toggleFavorite}
                 >
@@ -1169,80 +1210,82 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <div className="account-meta">
                 <button
                   className="id"
-                  title="Скопировать ID"
-                  onClick={() => copyProfileValue(id, "ID скопирован")}
+                  title={t("accounts.copyIdTitle")}
+                  onClick={() => copyProfileValue(id, t("accounts.idCopied"))}
                 >
                   ID <b>{id}</b>
                   <Copy />
                 </button>
-                <div className="account-tags" role="group" aria-label="Теги аккаунта">
+                <div className="account-tags" role="group" aria-label={t("accounts.tags.group")}>
                   {(Array.isArray(user.tags) ? user.tags : []).map((tag) => (
                     <span className="account-tag" key={tag}>
                       <Tag aria-hidden="true" />{tag}
-                      <button type="button" disabled={savingTags} aria-label={`Убрать тег ${tag}`} title="Убрать тег"
+                      <button type="button" disabled={savingTags} aria-label={t("accounts.tags.removeAria", { tag })}
+                        title={t("accounts.tags.remove")}
                         onClick={() => removeTag(tag)}><X aria-hidden="true" /></button>
                     </span>
                   ))}
                   <form className="tag-form" onSubmit={addTag}>
-                    <input aria-label="Новый тег" placeholder="Тег" maxLength={TAG_MAX_LENGTH} value={tagInput}
+                    <input aria-label={t("accounts.tags.inputAria")} placeholder={t("accounts.tags.placeholder")} maxLength={TAG_MAX_LENGTH} value={tagInput}
                       onChange={(event) => setTagInput(event.target.value)} />
                     <button type="submit" disabled={savingTags || !tagInput.trim()}
-                      aria-label="Добавить тег" title="Добавить тег"><Plus aria-hidden="true" /></button>
+                      aria-label={t("accounts.tags.add")} title={t("accounts.tags.add")}><Plus aria-hidden="true" /></button>
                   </form>
                 </div>
               </div>
-              <div className="account-tabs segmented" role="group" lang={locale} aria-label={loginText.group}>
-                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{loginText.profile}</button>
-                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{loginText.tab}</button>
+              <div className="account-tabs segmented" role="group" lang={locale} aria-label={t("login.group")}>
+                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{t("login.profile")}</button>
+                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{t("login.tab")}</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
                   <div className="account-refresh-profile">
                     <button type="button" disabled={refresh.busy || Boolean(pause)}
-                      onClick={() => refresh.start({ ids: [id] })}>Обновить сейчас</button>
+                      onClick={() => refresh.start({ ids: [id] })}>{t("accounts.refreshNow")}</button>
                     {lastSuccess != null && <small>
-                      Проверен {new Date(lastSuccess).toLocaleString("ru-RU")}
+                      {t("accounts.checkedAt", { date: dateTime.format(lastSuccess) })}
                     </small>}
                   </div>
-                  {user.sessionHealth?.reason && (
+                  {issue && (
                     <div className="account-health" data-inactive={isInactive(user)}>
                       <CircleAlert aria-hidden="true" />
-                      <span>{user.sessionHealth.reason}{user.sessionHealth.code && <small>{user.sessionHealth.code}</small>}</span>
+                      <span>{issue}{user.sessionHealth.code && <small>{user.sessionHealth.code}</small>}</span>
                     </div>
                   )}
                   <dl className="account-details">
                     <div className="account-phone-row">
-                      <dt><Phone aria-hidden="true" />Номер</dt>
+                      <dt><Phone aria-hidden="true" />{t("accounts.phone")}</dt>
                       <dd>
                         {user.phone ? (
-                          <button className="account-phone" type="button" title="Скопировать номер"
-                            aria-label={`Скопировать номер ${user.phone}`}
-                            onClick={() => copyProfileValue(/** @type {string} */ (user.phone), "Номер скопирован")}>
+                          <button className="account-phone" type="button" title={t("accounts.copyPhoneTitle")}
+                            aria-label={t("accounts.copyPhoneAria", { phone: user.phone })}
+                            onClick={() => copyProfileValue(/** @type {string} */ (user.phone), t("accounts.phoneCopied"))}>
                             <PhoneFlag phone={user.phone} />
                             {user.phone}
                             <Copy aria-hidden="true" />
                           </button>
-                        ) : "Недоступен"}
+                        ) : t("accounts.unavailablePhone")}
                       </dd>
                     </div>
                     <div>
                       <dt><Shield aria-hidden="true" />2FA</dt>
                       <dd className="two-factor-status" data-enabled={user.twoFactor ?? undefined}>
-                        {user.twoFactor == null ? "Недоступно" : user.twoFactor ? "Включена" : "Выключена"}
+                        {user.twoFactor == null ? t("common.unavailable")
+                          : user.twoFactor ? t("accounts.twoFactorOn") : t("accounts.twoFactorOff")}
                       </dd>
                     </div>
                     <div>
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
-                      <dd>{formatStars(user.stars)}</dd>
+                      <dd>{formatStars(user.stars, locale) ?? t("common.unavailable")}</dd>
                     </div>
                     <div className="account-folder-row">
-                      <dt><Folder aria-hidden="true" />Папка</dt>
+                      <dt><Folder aria-hidden="true" />{t("accounts.folderLabel")}</dt>
                       <dd>
-                        <select className="account-folder-select" aria-label="Папка аккаунта"
+                        <select className="account-folder-select" aria-label={t("accounts.accountFolderAria")}
                           value={folders.some((folder) => folder.id === user.folderId) ? user.folderId : ""}
                           disabled={movingFolder}
                           onChange={(event) => changeAccountFolder(event.target.value || null)}>
-                          <option value="">Без папки</option>
+                          <option value="">{t("accounts.noFolder")}</option>
                           {folders.map((folder) => (
                             <option key={folder.id} value={folder.id}>{folder.name}</option>
                           ))}
@@ -1253,21 +1296,21 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </dl>
                   <AccountNote key={id} account={user} onSaved={(notes) => {
                     changeProfile(id, "notes", notes);
-                    toast("Заметка сохранена");
+                    toast(t("accounts.noteSaved"));
                   }} onError={toast} />
                   {desktop && (
                     <>
-                      <div className="account-backups" role="group" aria-label="Экспорт для другого клиента">
-                        <button disabled={Boolean(backup)} title="Файл .session для Telethon или Pyrogram даёт доступ к аккаунту"
+                      <div className="account-backups" role="group" aria-label={t("accounts.exportGroup")}>
+                        <button disabled={Boolean(backup)} title={t("accounts.exportSessionTitle")}
                           onClick={() => exportAccount("session")}>
-                          <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Экспорт .session"}
+                          <FileKey aria-hidden="true" />{backup === "session" ? t("common.preparing") : t("accounts.exportSession")}
                         </button>
-                        <button disabled={Boolean(backup)} title="Архив tdata для Telegram Desktop даёт доступ к аккаунту"
+                        <button disabled={Boolean(backup)} title={t("accounts.exportTdataTitle")}
                           onClick={() => exportAccount("tdata")}>
-                          <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Экспорт tdata"}
+                          <FolderArchive aria-hidden="true" />{backup === "tdata" ? t("common.preparing") : t("accounts.exportTdata")}
                         </button>
                       </div>
-                      <p className="account-backup-help">Экспорт действующей авторизации для другого клиента. Подключайтесь из одного клиента за раз.</p>
+                      <p className="account-backup-help">{t("accounts.exportHelp")}</p>
                     </>
                   )}
                 </div>
@@ -1275,20 +1318,21 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
                 </div>
               </div>
-            </section> : <section><p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки."
-              : activeFolderFilter !== "all" ? "В этой папке пока нет аккаунтов."
-                : premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
+            </section> : <section><p>{activeFolderFilter === "none" ? t("accounts.noAccountsNoFolder")
+              : activeFolderFilter !== "all" ? t("accounts.noAccountsInFolder")
+                : premiumOnly ? t("accounts.noPremiumProfiles") : t("accounts.noProfiles")}</p></section>}
           </div>
         )}
         {dragging && (
           <div className="window-drop-overlay" aria-hidden="true">
             <UploadCloud />
-            <span>Отпустите, чтобы добавить аккаунты</span>
+            <span>{t("accounts.dropToAdd")}</span>
           </div>
         )}
       </main>
       <dialog ref={dialog} aria-labelledby="account-dialog-title"
-        className={mode === "add" ? "add-dialog" : mode === "diagnostics" ? "diagnostics-dialog" : undefined}
+        className={mode === "add" ? "add-dialog" : mode === "settings" ? "api-settings-dialog"
+          : mode === "diagnostics" ? "diagnostics-dialog" : undefined}
         data-dragging={dialogDragging}
         onDragOver={(event) => {
           if (!hasFiles(event)) return;
@@ -1324,7 +1368,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       >
         <button
           className="remove"
-          aria-label="Закрыть"
+          aria-label={t("common.close")}
           disabled={busy}
           onClick={() => dialog.current.close()}
         >
@@ -1333,66 +1377,65 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         {mode === "remove" || mode === "remove-inactive" || mode === "remove-selected" ? (
           <div className="confirm-dialog">
             <h2 id="account-dialog-title">
-              {mode === "remove-inactive" ? "Удалить неактивные сессии?"
-                : mode === "remove-selected" ? "Удалить выбранные аккаунты?" : "Удалить профиль?"}
+              {mode === "remove-inactive" ? t("accounts.removeInactiveTitle")
+                : mode === "remove-selected" ? t("accounts.removeSelectedTitle") : t("accounts.removeTitle")}
             </h2>
             {dialogResult ? (
               <>
                 <p role="status">{dialogResult}</p>
                 <div className="dialog-actions single-action">
-                  <button type="button" onClick={() => dialog.current.close()}>Закрыть</button>
+                  <button type="button" onClick={() => dialog.current.close()}>{t("common.close")}</button>
                 </div>
               </>
             ) : mode === "remove" ? (
               <>
-                <p>Профиль {removeTarget?.name || removeTarget?.id} и его сессия будут удалены из Plane.
-                  Восстановить удалённые данные будет нельзя.</p>
+                <p>{t("accounts.removeProfileBody", { name: removeTarget?.name || removeTarget?.id })}</p>
                 {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
                 <div className="dialog-actions">
-                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>{t("common.cancel")}</button>
                   <button className="danger-action" type="button" disabled={busy || !removeTarget}
-                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить"}</button>
+                    onClick={() => remove()}>{busy ? t("accounts.deleting") : t("common.delete")}</button>
                 </div>
               </>
             ) : mode === "remove-inactive" ? (
               <>
-                <p>Из Plane будут удалены неактивные сессии и их профили ({inactiveTargets?.length ?? 0}).
-                  Восстановить их будет нельзя.</p>
+                <p>{t("accounts.removeInactiveWarning", { count: inactiveTargets?.length ?? 0 })}</p>
                 {inactiveTargets?.length > 0 && (
-                  <ul className="confirm-list" aria-label="Подтверждаемый состав">
+                  <ul className="confirm-list" aria-label={t("accounts.confirmListAria")}>
                     {inactiveTargets.map((target) => <li key={target.id}>{target.name}</li>)}
                   </ul>
                 )}
                 {inactiveStale && (
                   <div className="dialog-warning" role="alert">
-                    <p>Состав неактивных аккаунтов изменился. Проверьте новый список и подтвердите удаление снова.</p>
+                    <p>{t("accounts.inactiveStale")}</p>
                     <button type="button" disabled={busy} onClick={() => setInactiveTargets(inactiveSnapshot(list))}>
-                      Обновить состав
+                      {t("accounts.refreshComposition")}
                     </button>
                   </div>
                 )}
                 {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
                 <div className="dialog-actions">
-                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>{t("common.cancel")}</button>
                   <button className="danger-action" type="button" disabled={busy || inactiveStale || !inactiveTargets?.length}
-                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить"}</button>
+                    onClick={() => remove()}>{busy ? t("accounts.deleting") : t("common.delete")}</button>
                 </div>
               </>
             ) : (
               <>
-                <p>Будут удалены выбранные профили и их сессии ({selectedTargets?.length ?? 0}).
-                  Скрыто фильтром: {selectedTargets?.filter((target) => target.hidden).length ?? 0}.
-                  Сессии и профили будут удалены из Plane без возможности восстановления.</p>
-                <ul className="confirm-list" aria-label="Состав выбранных аккаунтов">
+                <p>{t("accounts.removeSelectedBody", {
+                  count: selectedTargets?.length ?? 0,
+                  hidden: selectedTargets?.filter((target) => target.hidden).length ?? 0,
+                })}</p>
+                <ul className="confirm-list" aria-label={t("accounts.selectedListAria")}>
                   {selectedTargets?.map((target) => (
-                    <li key={target.id}>{target.name}{target.hidden ? " · скрыт фильтром" : ""}</li>
+                    <li key={target.id}>{target.name}{target.hidden ? ` · ${t("accounts.hiddenByFilter")}` : ""}</li>
                   ))}
                 </ul>
                 {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
                 <div className="dialog-actions">
-                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>{t("common.cancel")}</button>
                   <button className="danger-action" type="button" disabled={busy || !selectedTargets?.length}
-                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить выбранные"}</button>
+                    onClick={() => remove()}>{busy ? t("accounts.deleting") : t("accounts.removeSelectedAction")}</button>
                 </div>
               </>
             )}
@@ -1402,17 +1445,17 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         )}
         {mode === "folders" && (
           <div className="folders-dialog">
-            <h2 id="account-dialog-title">Папки</h2>
-            <p className="account-help">Папки и заметки хранятся в Plane локально и не отправляются в Telegram.</p>
+            <h2 id="account-dialog-title">{t("accounts.foldersTitle")}</h2>
+            <p className="account-help">{t("accounts.foldersHelp")}</p>
             <form className="folder-create" onSubmit={addFolder}>
-              <input aria-label="Название новой папки" placeholder="Название папки" maxLength={60}
+              <input aria-label={t("accounts.foldersNewAria")} placeholder={t("accounts.foldersNamePlaceholder")} maxLength={60}
                 value={folderName} disabled={folderBusy}
                 onChange={(event) => {
                   setFolderName(event.target.value);
                   setFolderError("");
                 }} />
               <button type="submit" className="folder-submit" disabled={folderBusy || !folderName.trim()}>
-                Создать
+                {t("common.create")}
               </button>
             </form>
             {folderError && <p className="form-error" role="alert">{folderError}</p>}
@@ -1422,7 +1465,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   <li key={folder.id}>
                     {renaming?.id === folder.id ? (
                       <form className="folder-rename" onSubmit={saveFolderRename}>
-                        <input aria-label={`Новое название папки ${folder.name}`} maxLength={60} autoFocus
+                        <input aria-label={t("accounts.foldersRenameInputAria", { name: folder.name })} maxLength={60} autoFocus
                           value={renaming.name} disabled={folderBusy}
                           onChange={(event) => {
                             setRenaming({ id: folder.id, name: event.target.value });
@@ -1435,11 +1478,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                             setRenaming(null);
                             setFolderError("");
                           }} />
-                        <button type="submit" aria-label="Сохранить название"
+                        <button type="submit" aria-label={t("accounts.foldersSaveRename")}
                           disabled={folderBusy || !renaming.name.trim()}>
                           <Check aria-hidden="true" />
                         </button>
-                        <button type="button" aria-label="Отмена" disabled={folderBusy}
+                        <button type="button" aria-label={t("common.cancel")} disabled={folderBusy}
                           onClick={() => {
                             setRenaming(null);
                             setFolderError("");
@@ -1453,16 +1496,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                           <Folder aria-hidden="true" />
                           {folder.name}
                         </span>
-                        <button type="button" aria-label={`Переименовать папку ${folder.name}`}
-                          title="Переименовать" disabled={folderBusy}
+                        <button type="button" aria-label={t("accounts.foldersRenameAria", { name: folder.name })}
+                          title={t("accounts.foldersRenameTitle")} disabled={folderBusy}
                           onClick={() => {
                             setRenaming({ id: folder.id, name: folder.name });
                             setFolderError("");
                           }}>
                           <Pencil aria-hidden="true" />
                         </button>
-                        <button type="button" aria-label={`Удалить папку ${folder.name}`}
-                          title="Удалить" disabled={folderBusy}
+                        <button type="button" aria-label={t("accounts.foldersDeleteAria", { name: folder.name })}
+                          title={t("common.delete")} disabled={folderBusy}
                           onClick={() => removeFolder(folder.id)}>
                           <Trash2 aria-hidden="true" />
                         </button>
@@ -1471,39 +1514,48 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </li>
                 ))}
               </ul>
-            ) : <p className="folders-empty">Папок пока нет</p>}
+            ) : <p className="folders-empty">{t("accounts.foldersEmpty")}</p>}
           </div>
         )}
         {mode === "settings" && (
           <>
-            <h2 id="account-dialog-title">{settingsLabel}</h2>
+      <div className="api-settings-header">
+        <h2 id="account-dialog-title">{settingsLabel}</h2>
+      </div>
             {configured && (
               <div className="settings-api-section">
                 <ApiSettings onBusy={setBusy} onSaved={() => {
                   dialog.current.close();
-                  toast("Настройки сохранены");
+                  toast(t("api.saved"));
                 }} />
               </div>
             )}
             <AppearanceSettings locale={locale} onBusy={setBusy} />
+            {desktop && <DesktopSettings />}
           </>
         )}
         {mode === "diagnostics" && (
           <>
-            <h2 id="account-dialog-title">Журнал диагностики</h2>
+            <h2 id="account-dialog-title">{t("accounts.diagnosticsTitle")}</h2>
             <DiagnosticsPanel />
           </>
         )}
         {mode === "backup" && (
           <>
-            <h2 id="account-dialog-title">Резервные копии Plane</h2>
+            <h2 id="account-dialog-title">{t("accounts.backupDialogTitle")}</h2>
             <PlaneBackup onBusy={setBusy} />
           </>
         )}
         {mode === "export-selected" && (
           <>
-            <h2 id="account-dialog-title">Архив выбранных профилей</h2>
+            <h2 id="account-dialog-title">{t("accounts.groupExportTitle")}</h2>
             <GroupExport profiles={groupSelection ?? []} onBusy={setBusy} />
+          </>
+        )}
+        {mode === "desktop-settings" && (
+          <>
+            <h2 id="account-dialog-title">{t("accounts.desktopSettings")}</h2>
+            <DesktopSettings />
           </>
         )}
         <div role="status">{note}</div>

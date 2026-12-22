@@ -20,6 +20,13 @@ declare module "liquid-glass-react" {
   export default LiquidGlass;
 }
 
+interface AppSettings {
+  trayEnabled: boolean;
+  autoStart: boolean;
+  loginNotifications: boolean;
+  copyLoginCode: boolean;
+}
+
 interface PlaneDesktopVaultState {
   configured: boolean;
   mode?: string | null;
@@ -47,6 +54,14 @@ interface PlaneDesktopBridge {
   exportSession(id: string, format: string): Promise<any>;
   exportBackup(options: any): Promise<any>;
   restoreBackup(password: string): Promise<any>;
+  setLocale(locale: string): Promise<boolean> | boolean;
+  desktopSettings(): Promise<AppSettings | null>;
+  setDesktopSetting(key: string, value: boolean): Promise<{ settings: AppSettings, error?: string }>;
+  quit(): void;
+  startLoginWatch(accountId: string, locale: string): Promise<number | null>;
+  stopLoginWatch(session?: number): void;
+  notifyLoginEvent(accountId: string, id: number): void;
+  onDesktopSettings(callback: (settings: AppSettings) => void): () => void;
   vaultState(): Promise<PlaneDesktopVaultState | null>;
   helloAvailability(): Promise<{ available?: boolean; code?: string }>;
   getTheme(): string;
@@ -59,4 +74,8 @@ interface PlaneDesktopBridge {
 
 interface Window {
   planeDesktop: PlaneDesktopBridge;
+  __uiTest: any;
+  __harness: any;
+  __fileInputClicks: number;
+  __copiedLoginCode: any;
 }

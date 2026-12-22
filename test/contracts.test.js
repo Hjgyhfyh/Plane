@@ -164,7 +164,8 @@ test("local API returns typed DTO envelopes and cancels active refresh work with
     const error = await api(path, /** @type {any} */ (options));
     assert.equal(error.status, status);
     assert.equal(typeof error.body.error, "string");
-    assert.equal(Object.hasOwn(error.body, "code"), false);
+    assert.equal(error.body.code, error.body.error);
+    assert.deepEqual(error.body.params, {});
   }
 
   const startedJob = await api("accounts/refresh", { method: "POST", data: { ids: ["101"], fields: ["profile"] } });
@@ -179,7 +180,7 @@ test("local API returns typed DTO envelopes and cancels active refresh work with
     return body.done ? body : null;
   });
   assert.deepEqual(done.results, [{
-    id: "101", state: "skipped", code: "CANCELLED", reason: "Операция отменена.",
+    id: "101", state: "skipped", code: "CANCELLED", reason: "CANCELLED",
     scope: null, retryAt: null, lastSuccessAt: null,
   }]);
   await eventually(() => sdkAborted && calls.includes("close"));

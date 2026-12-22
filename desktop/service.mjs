@@ -19,7 +19,7 @@ process.once("disconnect", () => {
   else process.exit(0);
 });
 
-/** @param {{ code?: string, message?: string }} error */
+/** @param {{ code?: string, message?: string }} error @returns {{ error: string, code: string }} */
 function serviceError(error) {
   /** @type {Record<string, string>} */
   const errors = {
@@ -31,7 +31,10 @@ function serviceError(error) {
     EBUSY: "Файл базы занят. Закройте другой экземпляр Plane.",
     EPERM: "Plane не удалось заменить файл базы. Проверьте, закрыт ли другой экземпляр приложения.",
   };
-  return errors[error.code ?? ""] || (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message);
+  const code = error.code && Object.hasOwn(errors, error.code) ? error.code : "VAULT_SERVICE_START_FAILED";
+  const message = errors[error.code ?? ""] ||
+    (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message || "Plane");
+  return { error: message, code };
 }
 
 process.once("message", async (message) => {
@@ -42,7 +45,7 @@ process.once("message", async (message) => {
   try {
     if (typeof token !== "string" || !Array.isArray(keyBytes) || keyBytes.length !== 32 ||
         keyBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
-      throw new Error("Служба Plane не получила ключ хранилища.");
+      throw Object.assign(new Error("Служба Plane не получила ключ хранилища."), { code: "VAULT_KEY_NOT_RECEIVED" });
     }
     key = Buffer.from(keyBytes);
     keyBytes.fill(0);
@@ -126,8 +129,8 @@ process.once("message", async (message) => {
       // A diagnostics failure must not hide the startup error.
     }
     const failure = /** @type {{ code?: string, message?: string }} */ (error);
-    const errorMessage = serviceError(failure);
-    if (process.connected) process.send?.({ error: errorMessage }, () => process.exit(1));
+    const failureInfo = serviceError(failure);
+    if (process.connected) process.send?.({ error: failureInfo.error, code: failureInfo.code }, () => process.exit(1));
     else process.exit(1);
   } finally {
     key?.fill(0);

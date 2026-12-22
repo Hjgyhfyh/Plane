@@ -19,10 +19,13 @@ const fileLimits = { archive: maxArchiveBytes, session: maxSessionBytes, tdata: 
 const uploadSizes = new WeakMap();
 
 export class BackupInputError extends Error {
-  /** @param {string} message @param {number} [status] */
-  constructor(message, status = 400) {
-    super(message);
+  /** @param {string} code @param {number} [status] @param {Record<string, unknown>} [params] */
+  constructor(code, status = 400, params = {}) {
+    super(code);
+    this.name = "BackupInputError";
+    this.code = code;
     this.status = status;
+    this.params = params;
   }
 }
 
@@ -39,7 +42,7 @@ export function createImportBudget({
   let openFiles = 0;
   function checkTime() {
     if (now() > limitTime) {
-      throw new BackupInputError("Импорт занял слишком много времени. Разделите файлы на несколько партий.", 408);
+      throw new BackupInputError("IMPORT_TIMEOUT", 408);
     }
   }
   return {
@@ -48,25 +51,25 @@ export function createImportBudget({
       return Math.max(0, limitTime - now());
     },
     chargeBytes(amount) {
-      if (!Number.isFinite(amount) || amount < 0) throw new BackupInputError("Некорректный размер файла.");
+      if (!Number.isFinite(amount) || amount < 0) throw new BackupInputError("IMPORT_SIZE_INVALID");
       bytes += amount;
       if (bytes > maxBytes) {
-        throw new BackupInputError("Файлы для импорта превышают общий бюджет памяти.", 413);
+        throw new BackupInputError("IMPORT_MEMORY_LIMIT", 413);
       }
       return bytes;
     },
     chargeEntries(amount) {
-      if (!Number.isInteger(amount) || amount < 0) throw new BackupInputError("Некорректное число файлов в архиве.");
+      if (!Number.isInteger(amount) || amount < 0) throw new BackupInputError("IMPORT_ENTRY_COUNT_INVALID");
       entries += amount;
       if (entries > maxEntries) {
-        throw new BackupInputError("В выбранных ZIP слишком много файлов.");
+        throw new BackupInputError("ZIP_TOO_MANY_FILES");
       }
       return entries;
     },
     async openFile(work) {
       checkTime();
       if (openFiles >= maxOpenFiles) {
-        throw new BackupInputError("Слишком много одновременно открытых файлов. Дождитесь завершения импорта.");
+        throw new BackupInputError("IMPORT_OPEN_FILES_BUSY");
       }
       openFiles++;
       try {
@@ -98,7 +101,7 @@ const storage = {
       write(chunk, _, callback) {
         const total = (uploadSizes.get(req) || 0) + chunk.length;
         if (total > maxImportBytes) {
-          callback(new BackupInputError("За один раз можно загрузить до 96 МБ.", 413));
+          callback(new BackupInputError("IMPORT_TOO_LARGE", 413));
           return;
         }
         uploadSizes.set(req, total);
@@ -149,12 +152,12 @@ async function* archiveFiles(buffer, budget, issues, state) {
       if (!type) continue;
       const path = safeArchivePath(entry.fileName);
       if (!path) {
-        issues.push("В ZIP найден недопустимый или неоднозначный путь файла.");
+        issues.push("ZIP_PATH_INVALID");
         continue;
       }
       const key = path.toLowerCase();
       if (state.seenPaths.has(key)) {
-        issues.push("В ZIP найдены дубликаты имён файлов. Пересоберите архив.");
+        issues.push("ZIP_DUPLICATE_ENTRY");
         if (type === "tdata") {
           const split = path.lastIndexOf("/");
           (state.ambiguousParents ??= new Set()).add((split < 0 ? "" : path.slice(0, split)).toLowerCase());
@@ -163,11 +166,11 @@ async function* archiveFiles(buffer, budget, issues, state) {
       }
       state.seenPaths.add(key);
       if (entry.isEncrypted()) {
-        issues.push("Распакуйте ZIP с паролем перед импортом.");
+        issues.push("ZIP_ENCRYPTED");
         continue;
       }
       if (entry.uncompressedSize > fileLimits[type]) {
-        issues.push("Файл в архиве превышает допустимый размер.");
+        issues.push("ZIP_ENTRY_TOO_LARGE");
         continue;
       }
       try {
@@ -179,19 +182,19 @@ async function* archiveFiles(buffer, budget, issues, state) {
           for await (const chunk of stream) {
             budget.checkTime();
             total += chunk.length;
-            if (total > entry.uncompressedSize) throw new BackupInputError("Файл в архиве повреждён.");
+            if (total > entry.uncompressedSize) throw new BackupInputError("ZIP_ENTRY_DAMAGED");
             chunks.push(chunk);
           }
-          if (total !== entry.uncompressedSize) throw new BackupInputError("Файл в архиве прочитан не полностью.");
+          if (total !== entry.uncompressedSize) throw new BackupInputError("ZIP_ENTRY_TRUNCATED");
           return Buffer.concat(chunks, total);
         });
         yield { originalname: path, buffer: bytes };
       } catch (error) {
         if (error instanceof BackupInputError) {
-          if (error.status === 408 || error.status === 413 || /одновременно/.test(error.message)) throw error;
-          issues.push(error.message);
+          if (error.status === 408 || error.status === 413 || error.code === "IMPORT_OPEN_FILES_BUSY") throw error;
+          issues.push(error.code);
         } else {
-          issues.push("Не удалось прочитать файл из ZIP.");
+          issues.push("ZIP_ENTRY_UNREADABLE");
         }
       }
     }
@@ -213,7 +216,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
   /** @param {BackupSource} source @param {number} [charge] */
   function add(source, charge = 0) {
     if (sources.length >= maxImportFiles) {
-      issues.push("За один раз можно обработать до 100 резервных копий.");
+      issues.push("IMPORT_SOURCE_LIMIT");
       return false;
     }
     if (charge > 0) active.chargeBytes(charge);
@@ -233,7 +236,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
       const rawPath = typeof file.originalname === "string" ? file.originalname : "";
       const path = safeArchivePath(rawPath);
       if (!path) {
-        if (backupFileType(rawPath)) issues.push("Найден файл с недопустимым путём.");
+        if (backupFileType(rawPath)) issues.push("IMPORT_PATH_INVALID");
         continue;
       }
       const type = backupFileType(path);
@@ -241,7 +244,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
       if (depth === 0) {
         const duplicateKey = path.toLowerCase();
         if (state.seenPaths.has(duplicateKey)) {
-          issues.push("Найдены дубликаты имён файлов. Выберите каждый файл один раз.");
+          issues.push("IMPORT_DUPLICATE_FILE");
           if (type === "tdata") {
             const split = path.lastIndexOf("/");
             (state.ambiguousParents ??= new Set()).add((split < 0 ? "" : path.slice(0, split)).toLowerCase());
@@ -251,7 +254,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
         state.seenPaths.add(duplicateKey);
       }
       if (file.buffer.length > fileLimits[type]) {
-        issues.push("Файл резервной копии слишком большой.");
+        issues.push("BACKUP_TOO_LARGE");
         continue;
       }
       if (type === "session") {
@@ -275,28 +278,28 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
         const nestedState = { seenPaths: new Set() };
         try {
           await visit(archiveFiles(file.buffer, active, issues, nestedState), depth + 1, nestedState);
-          if (previous === sources.length + issues.length) issues.push("В ZIP нет резервных копий Plane или Telegram.");
+          if (previous === sources.length + issues.length) issues.push("ZIP_NO_BACKUPS");
         } catch (error) {
-          issues.push(error instanceof BackupInputError ? error.message : "Не удалось открыть ZIP-архив.");
+          issues.push(error instanceof BackupInputError ? error.code : "ZIP_UNREADABLE");
           if (error instanceof BackupInputError && (error.status === 408 || error.status === 413)) throw error;
         }
       } else {
-        issues.push("ZIP вложен слишком глубоко. Распакуйте внешний архив.");
+        issues.push("ZIP_TOO_DEEP");
       }
     }
     for (const [parent, folder] of folders) {
       if (folder.ambiguous || state.ambiguousParents?.has(parent)) {
-        issues.push("В папке tdata неоднозначные дубликаты имён файлов.");
+        issues.push("TDATA_DUPLICATE_NAMES");
         continue;
       }
       if (!folder.files.some((file) => isTdataKey(file.originalname))) continue;
       if (folder.files.length > maxTdataFiles) {
-        issues.push("В папке tdata слишком много файлов.");
+        issues.push("TDATA_TOO_MANY_FILES");
         continue;
       }
       const total = folder.files.reduce((sum, file) => sum + file.buffer.length, 0);
       if (total > maxTdataFolderBytes) {
-        issues.push("Папка tdata превышает допустимый размер.");
+        issues.push("TDATA_FOLDER_TOO_LARGE");
         continue;
       }
       add({ type: "tdata", files: folder.files }, depth === 0 ? total : 0);
@@ -306,7 +309,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
     active.checkTime();
     await visit(files, 0, { seenPaths: new Set() });
   } catch (error) {
-    if (error instanceof BackupInputError) issues.push(error.message);
+    if (error instanceof BackupInputError) issues.push(error.code);
     else throw error;
   }
   return { sources, issues: [...new Set(issues)] };

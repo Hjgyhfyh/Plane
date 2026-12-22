@@ -152,6 +152,8 @@ export interface LoginText {
   hide: string;
   showing: string;
   received: (age: string) => string;
+  copyCode: string;
+  copied: string;
   desktopOnly: string;
   protectionError: string;
   paused: string;

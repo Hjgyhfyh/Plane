@@ -4,17 +4,22 @@ import { existsSync, mkdirSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerMonitor, safeStorage, session, shell, Tray } from "electron";
 import { createDiagnostics } from "../diagnostics.js";
+import { validLanguage } from "../language.js";
 import { planeDataDirectory } from "../plane-paths.js";
 import { readTheme, validTheme, windowBackgroundColor, writeTheme } from "../theme-settings.js";
+import { uiText } from "../ui-text.js";
 import { vaultPaths } from "../vault-paths.js";
 import { normalizeBackupOptions } from "../backup-options.js";
+import { applyAutoStart, isAutoStartLaunch, loadAppSettings, saveAppSettings } from "./app-settings.mjs";
 import {
   backupConfirmation, backupFileName, createExportPermit, ensureExtension, exportOptionsProblem, isSyncedPath,
   passwordProblem, sessionExportName, sessionsConfirmation,
 } from "./backup-dialogs.mjs";
+import { createLoginWatcher } from "./login-notify.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
+import { trayMenuTemplate } from "./tray.mjs";
 import { createHelloVaultKey, unlockVaultKey, unlockVaultKeyHello, vaultKeyStatus } from "./vault-key.mjs";
 import { windowsHelloProvider } from "./windows-hello.mjs";
 
@@ -25,14 +30,26 @@ mkdirSync(desktopData, { recursive: true, mode: 0o700 });
 let currentTheme = readTheme(data);
 app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
+if (process.platform === "win32") {
+  try {
+    app.setToastActivatorCLSID("{7E6B58C4-3B1D-4F2A-9A7E-6D2C4B8F1A20}");
+  } catch {
+    // Electron keeps its generated toast activator when the platform rejects a fixed CLSID.
+  }
+}
 app.setName("Plane");
 const diagnostics = createDiagnostics({ directory: data, version: app.getVersion() });
+const settingsFile = join(desktopData, "settings.json");
+let appSettings = loadAppSettings(settingsFile);
+const autoStartLaunch = isAutoStartLaunch(process.argv);
 
 /** @typedef {import("electron").BrowserWindow} ElectronBrowserWindow */
 /** @typedef {import("node:child_process").ChildProcess} ChildProcess */
 
 /** @type {ElectronBrowserWindow} */
 let window;
+/** @type {import("electron").Tray | null} */
+let tray = null;
 /** @type {ChildProcess | null} */
 let service = null;
 /** @type {Buffer | null} */
@@ -46,9 +63,23 @@ let generation = 0;
 let unlocking = false;
 let lastActivity = Date.now();
 let quitting = false;
+let uiLocale = "ru";
+let localeChosen = false;
 const icon = fileURLToPath(new URL("./icon.ico", import.meta.url));
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const lockedPage = new URL("./locked.html", import.meta.url).href;
+const texts = (locale = uiLocale) => uiText[validLanguage(locale) ? locale : "ru"];
+const systemLocale = () => {
+  const language = app.getLocale().toLowerCase();
+  if (language.startsWith("zh")) return "zh-CN";
+  if (language.startsWith("ru")) return "ru";
+  if (language.startsWith("es")) return "es";
+  if (language.startsWith("en")) return "en";
+  return "ru";
+};
+function codedError(code, message = code) {
+  return Object.assign(new Error(message), { code });
+}
 const releaseChecker = createReleaseChecker({
   currentVersion: app.getVersion(), cacheFile: join(desktopData, "releases.json"),
   /** @param {string} url @param {RequestInit} [options] */
@@ -106,6 +137,68 @@ function sendServiceCommand(command, timeoutMs = 120_000) {
   });
 }
 
+function showWindow() {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  if (!window.isVisible()) window.show();
+  window.focus();
+}
+
+function showLoginNotification({ title, body }) {
+  if (!Notification.isSupported()) return false;
+  const notification = new Notification({ title, body });
+  notification.on("click", showWindow);
+  notification.show();
+  return true;
+}
+
+const loginWatcher = createLoginWatcher({
+  isEnabled: () => appSettings.loginNotifications,
+  show: showLoginNotification,
+});
+
+function buildTrayMenu() {
+  const trayText = texts().desktopSettings;
+  return Menu.buildFromTemplate(trayMenuTemplate({
+    onOpen: showWindow,
+    onLock: () => { void lockAndShow(); },
+    onQuit: () => app.quit(),
+    labels: { open: trayText.trayOpen, lock: trayText.trayLock, quit: trayText.trayQuit },
+  }));
+}
+
+function syncTray(enabled) {
+  if (!enabled) {
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+    return true;
+  }
+  try {
+    if (!tray) {
+      tray = new Tray(icon);
+      tray.setToolTip("Plane");
+      tray.on("click", showWindow);
+      tray.on("double-click", showWindow);
+    }
+    tray.setContextMenu(buildTrayMenu());
+    return true;
+  } catch {
+    if (tray) {
+      try { tray.destroy(); } catch { /* Ignore a tray that is already gone. */ }
+    }
+    tray = null;
+    return false;
+  }
+}
+
+async function lockAndShow() {
+  loginWatcher.stop();
+  await lockVault().catch(() => {});
+  showWindow();
+}
+
 /**
  * @param {string} desktopToken
  * @param {Buffer} key
@@ -133,25 +226,25 @@ function startService(desktopToken, key, { recover = false, restore } = {}) {
       if (error) reject(error);
       else resolve(/** @type {number} */ (port));
     };
-    const timer = setTimeout(() => finish(new Error("Локальная служба Plane не ответила.")), 120_000);
+    const timer = setTimeout(() => finish(codedError("VAULT_SERVICE_TIMEOUT")), 120_000);
     child.once("error", (error) => finish(error));
-    child.once("exit", (exitCode) => {
-      finish(new Error("Локальная служба Plane остановилась."));
+    child.once("exit", () => {
+      finish(codedError("VAULT_SERVICE_STOPPED"));
       if (service !== child) return;
       service = null;
-      rejectServiceRequests(new Error("Локальная служба Plane остановилась."));
+      rejectServiceRequests(codedError("VAULT_SERVICE_STOPPED"));
       if (origin && !quitting) void lockVault().catch(() => {});
     });
     let sent = false;
     child.on("message", (message) => {
-      const typed = /** @type {{ ready?: boolean, port?: number, error?: string, type?: string, requestId?: string, ok?: boolean, result?: any }} */ (message);
+      const typed = /** @type {{ ready?: boolean, port?: number, error?: string, code?: string, type?: string, requestId?: string, ok?: boolean, result?: any }} */ (message);
       if (typed?.type === "response" && typeof typed.requestId === "string") {
         const request = servicePending.get(typed.requestId);
         if (request) {
           clearTimeout(request.timer);
           servicePending.delete(typed.requestId);
           if (typed.ok) request.resolve(typed.result);
-          else request.reject(new Error(typed.error || "Не удалось выполнить операцию."));
+          else request.reject(codedError(typed.code || "VAULT_SERVICE_COMMAND_FAILED", typed.error || "Не удалось выполнить операцию."));
         }
         return;
       }
@@ -166,7 +259,7 @@ function startService(desktopToken, key, { recover = false, restore } = {}) {
           if (error) finish(error);
         });
       } else if (Number.isInteger(typed?.port) && /** @type {number} */ (typed.port) > 0) finish(null, typed.port);
-      else finish(new Error(typed?.error || "Не удалось открыть хранилище Plane."));
+      else finish(codedError(typed?.code || "VAULT_SERVICE_START_FAILED", typed?.error));
     });
   });
 }
@@ -204,6 +297,7 @@ async function lockVault(navigate = true) {
     vaultKey.fill(0);
     vaultKey = null;
   }
+  loginWatcher.stop();
   const closed = stopService();
   if (navigate && window && !window.isDestroyed()) {
     await window.loadURL(lockedPage).catch(() => {});
@@ -223,7 +317,7 @@ async function lockVault(navigate = true) {
 /** @param {any} event @param {string} password @param {boolean} [recover] */
 async function unlock(event, password, recover = false) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
-    return { error: "Разблокировка уже выполняется или окно недоступно." };
+    return { error: "VAULT_UNLOCK_BUSY" };
   }
   const started = Date.now();
   const unlockDuration = () => Math.min(86_400_000, Math.max(0, Date.now() - started));
@@ -233,12 +327,13 @@ async function unlock(event, password, recover = false) {
   try {
     await stopping;
     if (recover) {
-      if (!existsSync(paths.recovery)) throw new Error("Копия миграции не найдена.");
+      if (!existsSync(paths.recovery)) throw codedError("VAULT_RECOVERY_MISSING");
+      const lock = texts().lock;
       const confirm = await dialog.showMessageBox(window, {
-        type: "warning", title: "Восстановление Plane",
-        message: "Восстановить состояние хранилища на момент миграции?",
-        detail: "Текущая зашифрованная база будет сохранена отдельным файлом.",
-        buttons: ["Отмена", "Восстановить"], cancelId: 0, defaultId: 0,
+        type: "warning", title: lock.recoveryTitle,
+        message: lock.recoveryMessage,
+        detail: lock.recoveryDetail,
+        buttons: [lock.recoveryCancel, lock.recoveryConfirm], cancelId: 0, defaultId: 0,
       });
       if (confirm.response !== 1) {
         diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "CANCELLED", count: 1, durationMs: unlockDuration() });
@@ -275,8 +370,10 @@ async function unlock(event, password, recover = false) {
     }
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
+    const failure = /** @type {{ code?: string, message?: string }} */ (error);
+    const code = failure.code && texts().errors[failure.code] ? failure.code : "VAULT_OPEN_FAILED";
     diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "ERROR", count: 1, durationMs: unlockDuration() });
-    return { error: /** @type {{ message?: string }} */ (error).message || "Не удалось открыть хранилище Plane." };
+    return { error: code, message: failure.message };
   } finally {
     key?.fill(0);
     unlocking = false;
@@ -529,7 +626,26 @@ async function openWindow() {
   const notifyState = () => contents.send("plane:maximized", window.isMaximized());
   window.on("maximize", notifyState);
   window.on("unmaximize", notifyState);
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (!(autoStartLaunch && appSettings.trayEnabled)) window.show();
+  });
+  window.on("close", (event) => {
+    if (quitting || !appSettings.trayEnabled) return;
+    event.preventDefault();
+    loginWatcher.stop();
+    window.hide();
+    void lockVault().catch(() => {});
+  });
+  window.on("closed", () => loginWatcher.stop());
+  contents.on("render-process-gone", () => loginWatcher.stop());
+  if (!syncTray(appSettings.trayEnabled) && appSettings.trayEnabled) {
+    appSettings = { ...appSettings, trayEnabled: false };
+    try {
+      saveAppSettings(settingsFile, appSettings);
+    } catch {
+      // The next start will retry the disabled default.
+    }
+  }
   contents.on("will-attach-webview", (event) => event.preventDefault());
   for (const eventName of ["will-navigate", "will-redirect"]) {
     contents.on(/** @type {any} */ (eventName), (/** @type {any} */ event, /** @type {string} */ url) => {
@@ -552,10 +668,9 @@ async function openWindow() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (!window || window.isDestroyed()) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+  app.on("second-instance", (_, argv) => {
+    if (isAutoStartLaunch(argv)) return;
+    showWindow();
   });
   ipcMain.on("plane:window", (event, action) => {
     if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return;
@@ -656,6 +771,70 @@ if (!app.requestSingleInstanceLock()) {
     if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для восстановления." };
     return restoreBackup(password);
   });
+  const settingsSnapshot = () => ({ ...appSettings });
+  const broadcastSettings = () => {
+    if (window && !window.isDestroyed()) window.webContents.send("plane:desktop-settings-changed", settingsSnapshot());
+  };
+  ipcMain.handle("plane:desktop-settings", (event) => {
+    if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return null;
+    return settingsSnapshot();
+  });
+  ipcMain.handle("plane:set-desktop-setting", (event, key, value) => {
+    const messages = texts().desktopSettings;
+    if (!trustedFrame(event, isAppPage)) {
+      return { settings: settingsSnapshot(), error: messages.errorLocked };
+    }
+    if (typeof key !== "string" || !Object.hasOwn(appSettings, key) || typeof value !== "boolean") {
+      return { settings: settingsSnapshot(), error: messages.errorInvalid };
+    }
+    if (appSettings[key] === value) return { settings: settingsSnapshot() };
+    const previous = appSettings;
+    const next = { ...appSettings, [key]: value };
+    if (key === "trayEnabled" && !syncTray(value)) {
+      return { settings: settingsSnapshot(), error: messages.errorTray };
+    }
+    if (key === "autoStart") {
+      const applied = applyAutoStart(value, {
+        platform: process.platform,
+        executablePath: process.execPath,
+        setLoginItemSettings: (options) => app.setLoginItemSettings(options),
+      });
+      if (!applied) {
+        return { settings: settingsSnapshot(), error: messages.errorAutoStart };
+      }
+    }
+    try {
+      saveAppSettings(settingsFile, next);
+    } catch {
+      if (key === "trayEnabled") syncTray(previous.trayEnabled);
+      if (key === "autoStart") {
+        applyAutoStart(previous.autoStart, {
+          platform: process.platform,
+          executablePath: process.execPath,
+          setLoginItemSettings: (options) => app.setLoginItemSettings(options),
+        });
+      }
+      return { settings: settingsSnapshot(), error: messages.errorSave };
+    }
+    appSettings = next;
+    broadcastSettings();
+    return { settings: settingsSnapshot() };
+  });
+  ipcMain.on("plane:quit", (event) => {
+    if (trustedFrame(event, isAppPage)) app.quit();
+  });
+  ipcMain.handle("plane:login-watch-start", (event, accountId, locale) => {
+    if (!trustedFrame(event, isAppPage)) return null;
+    return loginWatcher.start(accountId, locale);
+  });
+  ipcMain.on("plane:login-watch-stop", (event, sessionToken) => {
+    if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return;
+    loginWatcher.stop(Number.isInteger(sessionToken) ? sessionToken : undefined);
+  });
+  ipcMain.on("plane:login-event", (event, accountId, id) => {
+    if (!trustedFrame(event, isAppPage)) return;
+    loginWatcher.notify(accountId, id);
+  });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;
     const status = vaultKeyStatus(data);
@@ -665,6 +844,8 @@ if (!app.requestSingleInstanceLock()) {
       fresh: status.fresh,
       canRecover: status.mode === "password" && status.configured && existsSync(paths.recovery),
       legacySettings: existsSync(join(data, ".env")),
+      locale: uiLocale,
+      text: texts(),
     };
   });
   ipcMain.handle("plane:hello-availability", async (event) => {
@@ -678,12 +859,22 @@ if (!app.requestSingleInstanceLock()) {
       return { available: false, code: "UNAVAILABLE" };
     }
   });
+  ipcMain.handle("plane:set-locale", (event, locale) => {
+    if (!trustedFrame(event, isAppPage) || !validLanguage(locale)) return false;
+    uiLocale = locale;
+    localeChosen = true;
+    if (tray) syncTray(true);
+    return true;
+  });
   ipcMain.handle("plane:unlock", (event, password) => unlock(event, password));
   ipcMain.handle("plane:unlock-hello", (event) => unlockHello(event));
   ipcMain.handle("plane:recover", (event, password) => unlock(event, password, true));
-  app.whenReady().then(openWindow).catch((error) => {
+  app.whenReady().then(() => {
+    if (!localeChosen) uiLocale = systemLocale();
+    return openWindow();
+  }).catch((error) => {
     void stopService();
-    dialog.showErrorBox("Plane", "Не удалось открыть приложение.\n\n" + error.message);
+    dialog.showErrorBox("Plane", `${texts().lock.openFailed}\n\n${error.message}`);
     app.exit(1);
   });
   app.on("window-all-closed", () => app.quit());
@@ -691,6 +882,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    loginWatcher.stop();
     void lockVault(false).finally(() => app.quit());
   });
 }

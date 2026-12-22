@@ -211,8 +211,18 @@ function renderFreshHello(availability) {
   helloNote.textContent = `${lock.helloUnavailable} ${reason} ${lock.helloCreatePasswordHint}`;
 }
 
+async function loadState(attempts = 5) {
+  try {
+    return await desktop.vaultState();
+  } catch (failure) {
+    if (attempts <= 0 || typeof setTimeout !== "function") throw failure;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return loadState(attempts - 1);
+  }
+}
+
 async function showState() {
-  const next = await desktop.vaultState();
+  const next = await loadState();
   if (!next) return;
   state = next;
   const text = state.text && typeof state.text === "object" ? state.text : {};
