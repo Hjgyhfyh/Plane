@@ -12,6 +12,6 @@
   },
   "include": [
     "catalog-values.js", "plane-paths.js", "premium.js",
-    "language.js", "login-event-text.js", "release-text.js", "ui-text.js", "i18n.js"
+    "language.js", "language-menu.js", "language-change.js", "login-event-text.js", "release-text.js", "ui-text.js", "i18n.js"
   ]
 }

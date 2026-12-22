@@ -706,6 +706,7 @@ function errorsFor(locale) {
 const ru = {
   common: {
     cancel: "Отмена", delete: "Удалить", close: "Закрыть", unavailable: "Недоступно", preparing: "Подготовка…",
+    languageSwitcher: "Язык интерфейса",
   },
   startup: { retry: "Ошибка подключения · Повторить" },
   accounts: {
@@ -804,6 +805,7 @@ const ru = {
 const en = {
   common: {
     cancel: "Cancel", delete: "Delete", close: "Close", unavailable: "Unavailable", preparing: "Preparing…",
+    languageSwitcher: "Interface language",
   },
   startup: { retry: "Connection error · Retry" },
   accounts: {
@@ -902,6 +904,7 @@ const en = {
 const es = {
   common: {
     cancel: "Cancelar", delete: "Eliminar", close: "Cerrar", unavailable: "No disponible", preparing: "Preparando…",
+    languageSwitcher: "Idioma de la interfaz",
   },
   startup: { retry: "Error de conexión · Reintentar" },
   accounts: {
@@ -1001,6 +1004,7 @@ const es = {
 const zhCN = {
   common: {
     cancel: "取消", delete: "删除", close: "关闭", unavailable: "不可用", preparing: "正在准备…",
+    languageSwitcher: "界面语言",
   },
   startup: { retry: "连接错误 · 重试" },
   accounts: {

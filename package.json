@@ -37,6 +37,7 @@
     "globals": "17.15.1",
     "i18next": "^27.2.16",
     "libphonenumber-js": "^1.13.19",
+    "liquid-glass-react": "^1.1.1",
     "lucide-react": "^1.94.0",
     "playwright": "1.66.1",
     "react": "^19.3.1",

@@ -30,7 +30,9 @@ import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
 import { applyLocale, failureMessage, hasTextKey } from "./i18n.js";
-import { languages, validLanguage } from "./language.js";
+import { validLanguage } from "./language.js";
+import { changeLanguage } from "./language-change.js";
+import { LanguageMenu } from "./LanguageMenu.jsx";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
@@ -92,6 +94,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
   const [savingLanguage, setSavingLanguage] = useState(false);
+  const [languageError, setLanguageError] = useState(false);
+  const languageBusy = useRef(false);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -281,26 +285,29 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setBusy(false);
     }
   }
-  const language = languages.find((entry) => entry.locale === locale) || languages[0];
-  async function changeLanguage(event) {
-    const next = event.target.value;
+  async function selectLanguage(next) {
+    if (languageBusy.current) return;
+    languageBusy.current = true;
     setSavingLanguage(true);
+    setLanguageError(false);
     try {
-      await post("preferences/language", { locale: next });
-      setLocale(next);
-      await applyLocale(next);
-    } catch {
-      toast(t("language.saveError"));
+      const status = await changeLanguage(next, {
+        current: locale,
+        saving: savingLanguage,
+        save: (value) => post("preferences/language", { locale: value }),
+        change: setLocale,
+        apply: applyLocale,
+      });
+      if (status === "failed") setLanguageError(true);
     } finally {
+      languageBusy.current = false;
       setSavingLanguage(false);
     }
   }
   const settings = (
     <div className="app-tools">
-      <select className="app-language" lang={locale} aria-label={t("language.label")} title={t("language.label")}
-        value={locale} onChange={changeLanguage} disabled={savingLanguage}>
-        {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
-      </select>
+      <LanguageMenu locale={locale} saving={savingLanguage} error={languageError ? t("language.saveError") : ""}
+        onSelect={selectLanguage} />
       {configured && (
         <button type="button" className="api-settings-button" aria-label={t("api.settingsTitle")}
           title={t("api.settingsTitle")} onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
