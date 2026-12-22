@@ -135,6 +135,9 @@
   width: min(490px, calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
 }
 .release-status {
   display: grid;
@@ -160,27 +163,134 @@
   margin-left: 6px;
   vertical-align: middle;
 }
+.release-history {
+  min-width: 0;
+}
 .release-history h3 {
-  margin: 18px 0 8px;
+  margin: 16px 0 8px;
   font-size: 15px;
 }
 .release-history details {
+  min-width: 0;
   padding: 8px 0;
   border-top: 1px solid var(--glass-edge);
 }
 .release-history summary {
+  border-radius: 8px;
   cursor: pointer;
+}
+.release-history summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.release-history summary strong {
+  font-variant-numeric: tabular-nums;
 }
 .release-history time {
   display: inline-block;
-  margin-inline-start: 10px;
+  margin-inline-start: 8px;
   font-size: 12px;
 }
-.release-history p {
-  margin: 8px 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.release-notes {
+  min-width: 0;
+  margin-top: 8px;
+  color: var(--text-secondary);
   font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.release-notes > :first-child {
+  margin-top: 0;
+}
+.release-notes > :last-child {
+  margin-bottom: 0;
+}
+.release-notes p {
+  margin: 8px 0 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.release-notes-fallback {
+  white-space: pre-wrap;
+}
+.release-notes h4,
+.release-notes h5,
+.release-notes h6 {
+  margin: 16px 0 4px;
+  color: var(--text-primary);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.release-notes h4 {
+  font-size: 15px;
+}
+.release-notes h5 {
+  font-size: 14px;
+}
+.release-notes h6 {
+  font-size: 13px;
+}
+.release-notes strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.release-notes em {
+  font-style: italic;
+}
+.release-notes code {
+  padding: 1px 6px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 6px;
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.release-notes pre {
+  max-width: 100%;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--bg-inset);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+.release-notes pre:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.release-notes pre code {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  white-space: pre;
+  overflow-wrap: normal;
+  line-height: 1.5;
+}
+.release-notes ul,
+.release-notes ol {
+  margin: 8px 0 0;
+  padding-inline-start: 20px;
+}
+.release-notes li {
+  min-width: 0;
+  margin-top: 4px;
+}
+.release-notes li::marker {
+  color: var(--text-muted);
+}
+.release-notes li > ul,
+.release-notes li > ol {
+  margin-top: 4px;
 }
 .plane-desktop .workspace > section {
   width: auto;
