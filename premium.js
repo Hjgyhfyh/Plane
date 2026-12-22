@@ -30,3 +30,59 @@ export function isCalendarDate(value) {
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
+
+/**
+ * Returns the local date for a validated manual Premium date, or null for invalid values.
+ * @param {unknown} value
+ * @returns {Date | null}
+ */
+export function manualPremiumDate(value) {
+  if (!isCalendarDate(value)) return null;
+  return new Date(value + "T00:00:00");
+}
+
+/**
+ * Returns a valid Date for a Telegram Premium entity timestamp, or null for damaged data.
+ * @param {{date?: {timestamp?: unknown} | null} | null | undefined} details
+ * @returns {Date | null}
+ */
+export function premiumDetailsDate(details) {
+  const timestamp = details?.date?.timestamp;
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+const premiumDateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+
+/**
+ * Formats a valid Premium date without throwing RangeError on damaged values.
+ * @param {Date | null | undefined} date
+ * @returns {string | null}
+ */
+export function formatPremiumDate(date) {
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return null;
+  try {
+    return premiumDateLabel.format(date);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the Premium date shown and edited in PremiumDetails without trusting stored strings.
+ * @param {{premiumDetails?: {date?: {timestamp?: unknown, kind?: unknown} | null} | null, premiumEndsOn?: unknown} | null | undefined} user
+ */
+export function premiumDateView(user) {
+  const details = user?.premiumDetails;
+  const knownDate = premiumDetailsDate(details);
+  const rawManual = user?.premiumEndsOn;
+  const manual = isCalendarDate(rawManual) ? rawManual : null;
+  return {
+    knownDate,
+    manual,
+    hasManual: typeof rawManual === "string" && rawManual.length > 0,
+    date: knownDate ?? manualPremiumDate(manual),
+    prefix: knownDate ? details?.date?.kind === "renewal" ? "Продление" : "Окончание" : "Указано вручную",
+  };
+}

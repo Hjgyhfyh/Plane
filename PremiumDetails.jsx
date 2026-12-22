@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import { CalendarDays, Check, Sparkles, X } from "lucide-react";
 import { post } from "./profiles.js";
 import { daysUntil } from "./catalog-values.js";
+import { formatPremiumDate, premiumDateView } from "./premium.js";
 
-const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
 const monthsLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "month", unitDisplay: "long" });
 const daysLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
 
@@ -29,11 +29,9 @@ export function PremiumDetails({ user, onProfileChange }) {
 
   const details = user.premiumDetails;
   const active = user.premium;
-  const knownDate = details?.date;
-  const manual = user.premiumEndsOn;
-  const date = knownDate ? new Date(knownDate.timestamp) : manual ? new Date(manual + "T00:00:00") : null;
+  const { knownDate, manual, hasManual, date, prefix: datePrefix } = premiumDateView(user);
   const days = date ? daysUntil(date) : null;
-  const datePrefix = knownDate ? knownDate.kind === "renewal" ? "Продление" : "Окончание" : "Указано вручную";
+  const dateText = formatPremiumDate(date);
 
   return (
     <div className="premium-row">
@@ -43,15 +41,15 @@ export function PremiumDetails({ user, onProfileChange }) {
       </dd>
       {active && (
         <dd className="premium-detail">
-          {date && (
+          {dateText && (
             <div className="premium-date-line">
-              <span>{datePrefix} {dateLabel.format(date)}</span>
+              <span>{datePrefix} {dateText}</span>
               <span>{days > 0 ? daysLabel.format(days) : days === 0 ? "Сегодня" : "Дата прошла"}</span>
             </div>
           )}
           {details?.months && <p>Период подписки · {monthsLabel.format(details.months)}</p>}
           {details?.status && !knownDate && <p>{details.status}</p>}
-          {!date && !details?.months && !details?.status && <p>Срок недоступен</p>}
+          {!dateText && !details?.months && !details?.status && <p>Срок недоступен</p>}
           {!knownDate && (
             editing ? (
               <form className="premium-date-form" onSubmit={(event) => {
@@ -64,12 +62,12 @@ export function PremiumDetails({ user, onProfileChange }) {
                 <button type="button" disabled={saving} aria-label="Отменить" onClick={() => setEditing(false)}>
                   <X aria-hidden="true" />
                 </button>
-                {manual && <button className="premium-date-clear" type="button" disabled={saving}
+                {hasManual && <button className="premium-date-clear" type="button" disabled={saving}
                   onClick={() => save(null)}>Убрать дату</button>}
               </form>
             ) : (
               <button type="button" className="premium-date-button" onClick={() => { setError(""); setEditing(true); }}>
-                <CalendarDays aria-hidden="true" />{manual ? "Изменить дату" : "Указать дату"}
+                <CalendarDays aria-hidden="true" />{hasManual ? "Изменить дату" : "Указать дату"}
               </button>
             )
           )}

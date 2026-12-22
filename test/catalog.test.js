@@ -1,13 +1,60 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compareStars, daysUntil, formatStars } from "../catalog-values.js";
-import { isCalendarDate, premiumDetails } from "../premium.js";
+import {
+  formatPremiumDate, isCalendarDate, premiumDateView, premiumDetails, premiumDetailsDate,
+} from "../premium.js";
 
 test("validates leap days, calendar boundaries and input shape", () => {
   for (const date of ["2024-02-29", "2000-02-29", "2026-12-31"]) assert.equal(isCalendarDate(date), true);
   for (const date of ["1900-02-29", "2026-04-31", "2026-00-01", "2026-01-00", "2026-1-01", null]) {
     assert.equal(isCalendarDate(date), false);
   }
+});
+
+test("guards manual and Telegram Premium dates before formatting", () => {
+  for (const value of ["bad-date", "2026-02-31", "2026-02-29", "", null, 123]) {
+    const view = premiumDateView({ premium: true, premiumEndsOn: value });
+    assert.equal(view.date, null, String(value));
+    assert.equal(view.manual, null, String(value));
+    assert.equal(formatPremiumDate(view.date), null, String(value));
+  }
+  assert.equal(formatPremiumDate(new Date("bad-date")), null);
+  assert.equal(formatPremiumDate(null), null);
+  const leap = premiumDateView({ premium: true, premiumEndsOn: "2024-02-29" });
+  assert.equal(leap.date.getFullYear(), 2024);
+  assert.equal(leap.date.getMonth(), 1);
+  assert.equal(leap.date.getDate(), 29);
+  assert.equal(leap.prefix, "Указано вручную");
+  assert.match(formatPremiumDate(leap.date), /29 февраля 2024/);
+  const valid = premiumDateView({ premium: true, premiumEndsOn: "2027-01-31" });
+  assert.equal(valid.date.getFullYear(), 2027);
+  assert.equal(valid.date.getMonth(), 0);
+  assert.equal(valid.date.getDate(), 31);
+  assert.equal(valid.manual, "2027-01-31");
+  assert.equal(valid.hasManual, true);
+
+  for (const timestamp of ["bad-date", null, Number.NaN, Number.POSITIVE_INFINITY, 1e300]) {
+    assert.equal(premiumDetailsDate({ date: { timestamp } }), null);
+  }
+  const damaged = premiumDateView({
+    premium: true, premiumEndsOn: "2024-02-29",
+    premiumDetails: { date: { timestamp: "bad-date", kind: "expiry" } },
+  });
+  assert.equal(damaged.knownDate, null);
+  assert.equal(damaged.date.getFullYear(), 2024);
+  assert.equal(damaged.prefix, "Указано вручную");
+  assert.equal(premiumDateView({
+    premium: true, premiumEndsOn: "bad-date",
+    premiumDetails: { date: { timestamp: "bad-date", kind: "expiry" } },
+  }).date, null);
+  const remote = premiumDateView({
+    premium: true, premiumDetails: { date: { timestamp: 1_800_000_000_000, kind: "renewal" } },
+  });
+  assert.equal(remote.date.getTime(), 1_800_000_000_000);
+  assert.equal(remote.knownDate.getTime(), 1_800_000_000_000);
+  assert.equal(remote.prefix, "Продление");
+  assert.equal(typeof formatPremiumDate(remote.date), "string");
 });
 
 test("counts local dates across midnight and daylight saving time", () => {
