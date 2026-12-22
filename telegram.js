@@ -141,10 +141,18 @@ const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: L
 const loginSnapshotLifetime = 90_000;
 
 export function telegramRoutes({
-  backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
+  backups, diagnostics, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
   queueOptions, allowCodeReveal = false, proxyCheck = checkProxyConnection, proxyCheckOptions = {},
 }) {
   const api = Router();
+  const elapsed = (started) => Math.min(86_400_000, Math.max(0, Date.now() - started));
+  const observe = (entry) => {
+    try {
+      diagnostics?.record?.(entry);
+    } catch {
+      // Diagnostics must never interrupt an operation.
+    }
+  };
   let credentials = backups.credentials() ?? environmentCredentials;
   const environmentProxy = typeof proxyUrl === "string" && proxyUrl.trim() ? proxyUrl.trim() : null;
   function resolveProxyRoute() {
@@ -233,38 +241,53 @@ export function telegramRoutes({
     const stored = backups.sessionEntry(id);
     if (!stored || stored.version !== version) throw staleSession();
     const key = sessionKey(stored.session);
-    return queue.run({ key: JSON.stringify(["refresh", id, version, fields]), target: key, accountId: id, signal }, async (ctx) => {
-      if (backups.sessionVersion(id) !== version) throw staleSession();
-      const previous = backups.profile(id);
-      let update;
-      try {
-        update = await owned(stored.session, key, ctx, async (client, context) => {
-          const value = await getProfile(client, context, {
-            expectedId: id, readPrevious: () => previous, fields, readableError,
+    const started = Date.now();
+    try {
+      const result = await queue.run({ key: JSON.stringify(["refresh", id, version, fields]), target: key, accountId: id, signal }, async (ctx) => {
+        if (backups.sessionVersion(id) !== version) throw staleSession();
+        const previous = backups.profile(id);
+        let update;
+        try {
+          update = await owned(stored.session, key, ctx, async (client, context) => {
+            const value = await getProfile(client, context, {
+              expectedId: id, readPrevious: () => previous, fields, readableError,
+            });
+            context.assertCurrent();
+            const saved = backups.updateProfile(id, version, value.profile, value.health, value.freshness);
+            if (!saved) throw staleSession();
+            return value;
           });
-          context.assertCurrent();
-          const saved = backups.updateProfile(id, version, value.profile, value.health, value.freshness);
-          if (!saved) throw staleSession();
-          return value;
-        });
-      } catch (error) {
-        ctx.signal.throwIfAborted();
-        const failure = readableError(error);
-        const health = sessionStatus(previous?.sessionHealth, ctx.now(), false, failure);
-        if (!backups.updateProfile(id, version, {}, health, {})) throw staleSession();
+        } catch (error) {
+          ctx.signal.throwIfAborted();
+          const failure = readableError(error);
+          const health = sessionStatus(previous?.sessionHealth, ctx.now(), false, failure);
+          if (!backups.updateProfile(id, version, {}, health, {})) throw staleSession();
+          return {
+            state: "failed", code: health.code, reason: health.reason, retryAt: health.retryAt,
+            scope: health.scope, lastSuccessAt: health.lastSuccessAt, transient: Boolean(failure.transient),
+          };
+        }
+        const { health, failures } = update;
         return {
-          state: "failed", code: health.code, reason: health.reason, retryAt: health.retryAt,
-          scope: health.scope, lastSuccessAt: health.lastSuccessAt, transient: Boolean(failure.transient),
+          state: failures.length ? "partial" : "updated", code: health.code ?? "OK", reason: health.reason,
+          retryAt: health.retryAt ?? null, scope: health.scope ?? null, lastSuccessAt: health.lastSuccessAt,
+          transient: failures.some(({ failure }) => failure.transient),
+          fields: failures.map(({ field }) => field),
         };
-      }
-      const { health, failures } = update;
-      return {
-        state: failures.length ? "partial" : "updated", code: health.code ?? "OK", reason: health.reason,
-        retryAt: health.retryAt ?? null, scope: health.scope ?? null, lastSuccessAt: health.lastSuccessAt,
-        transient: failures.some(({ failure }) => failure.transient),
-        fields: failures.map(({ field }) => field),
-      };
-    });
+      });
+      observe({
+        module: "telegram", event: "PROFILE_REFRESH", count: 1, durationMs: elapsed(started),
+        result: result.state === "updated" ? "OK" : result.state === "partial" ? "PARTIAL" : "ERROR",
+      });
+      return result;
+    } catch (error) {
+      observe({
+        module: "telegram", event: "PROFILE_REFRESH", count: 1, durationMs: elapsed(started),
+        result: error?.code === "CANCELLED" ? "CANCELLED" : error?.code === "SESSION_CHANGED" || error?.status === 409
+          ? "SKIPPED" : "ERROR",
+      });
+      throw error;
+    }
   }
 
   const batch = createRefreshJobs({ backups, queue, refresh });
@@ -283,6 +306,7 @@ export function telegramRoutes({
     const locale = req.body?.locale;
     if (!validLanguage(locale)) throw new RequestError(400, "Язык не поддерживается.");
     backups.saveSetting("language", locale);
+    observe({ module: "settings", event: "LANGUAGE_CHANGE", result: "OK", count: 1 });
     res.sendStatus(204);
   });
   api.get("/preferences/filters", (_, res) => {
@@ -324,9 +348,11 @@ export function telegramRoutes({
     }
     const remaining = queue.pause();
     if (remaining) throw pauseFailure(remaining);
+    if (pause) observe({ module: "queue", event: "PAUSE_CLEAR", result: "OK", count: 1 });
     res.json({ pause: null });
   });
   api.post("/config", json({ limit: "4kb" }), async (req, res) => {
+    const started = Date.now();
     const id = typeof req.body?.apiId === "string" ? req.body.apiId.trim() : "";
     const hash = typeof req.body?.apiHash === "string" ? req.body.apiHash.trim().toLowerCase() : "";
     const next = { apiId: /^\d+$/.test(id) ? Number(id) : NaN, apiHash: hash };
@@ -336,10 +362,12 @@ export function telegramRoutes({
     backups.saveCredentials(next.apiId, next.apiHash);
     credentials = next;
     await stopActiveWork();
+    observe({ module: "settings", event: "CONFIG_SAVE", result: "OK", count: 1, durationMs: elapsed(started) });
     res.json({ configured: true });
   });
   api.get("/proxy", (_, res) => res.json(proxyView()));
   api.post("/proxy", json({ limit: "8kb" }), async (req, res) => {
+    const started = Date.now();
     const raw = req.body?.url;
     if (typeof raw !== "string") throw new RequestError(400, "Вставьте адрес прокси.");
     const profile = validateProxyInput(raw);
@@ -348,17 +376,21 @@ export function telegramRoutes({
     backups.saveSetting("telegram-proxy-mode", "proxy");
     proxyRoute = resolveProxyRoute();
     if (oldRaw !== proxyRoute.raw) await stopActiveWork();
+    observe({ module: "proxy", event: "PROXY_SAVE", result: "OK", count: 1, durationMs: elapsed(started) });
     res.json(proxyView());
   });
   api.delete("/proxy", async (_, res) => {
+    const started = Date.now();
     const oldRaw = proxyRoute.raw;
     backups.deleteSetting("telegram-proxy");
     backups.saveSetting("telegram-proxy-mode", "direct");
     proxyRoute = resolveProxyRoute();
     if (oldRaw !== proxyRoute.raw) await stopActiveWork();
+    observe({ module: "proxy", event: "PROXY_REMOVE", result: "OK", count: 1, durationMs: elapsed(started) });
     res.json(proxyView());
   });
   api.post("/proxy/check", json({ limit: "8kb" }), async (req, res) => {
+    const started = Date.now();
     const body = req.body ?? {};
     if (body.url !== undefined && typeof body.url !== "string") {
       throw new RequestError(400, "Укажите адрес прокси строкой.");
@@ -376,6 +408,10 @@ export function telegramRoutes({
     proxyChecking = true;
     try {
       const result = await proxyCheck(profile, proxyCheckOptions);
+      observe({
+        module: "proxy", event: "PROXY_CHECK", count: 1, durationMs: elapsed(started),
+        result: result.ok ? "OK" : result.code === "PROXY_TIMEOUT" ? "TIMEOUT" : "ERROR",
+      });
       res.json({ ...result, warning: profile?.warning ?? null });
     } finally {
       proxyChecking = false;
@@ -385,26 +421,39 @@ export function telegramRoutes({
   api.get("/accounts/health", (_, res) => res.json(backups.health()));
 
   api.delete("/accounts/inactive", (_, res) => {
+    const started = Date.now();
     const removed = backups.removeInactive();
     removed.forEach((id) => queue.cancelAccount(id));
+    observe({
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: removed.length, durationMs: elapsed(started),
+    });
     res.json({ removed });
   });
   api.delete("/accounts/:id/inactive", (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const started = Date.now();
     const removed = backups.removeInactive(req.params.id);
     if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
     queue.cancelAccount(req.params.id);
+    observe({
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: removed.length, durationMs: elapsed(started),
+    });
     res.json({ removed });
   });
   api.delete("/accounts/:id", (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const started = Date.now();
     queue.cancelAccount(req.params.id);
     backups.remove(req.params.id);
     loginSnapshots.delete(req.params.id);
+    observe({
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: 1, durationMs: elapsed(started),
+    });
     res.sendStatus(204);
   });
   api.post("/accounts/:id/backup/:format", async (req, res) => {
     const { id, format } = req.params;
+    const started = Date.now();
     if (!accountId(id) || !["session", "tdata"].includes(format)) {
       throw new RequestError(404, "Формат резервной копии не найден.");
     }
@@ -413,6 +462,9 @@ export function telegramRoutes({
     const desktop = format === "tdata";
     const bytes = desktop ? await desktopBackup(entry.session) : telethonBackup(entry.session);
     if (closing || backups.sessionVersion(id) !== entry.version) throw staleSession();
+    observe({
+      module: "backup", event: "BACKUP_EXPORT", result: "OK", count: 1, durationMs: elapsed(started),
+    });
     res.attachment(`plane-${id}.${desktop ? "tdata.zip" : "session"}`).send(bytes);
   });
 
@@ -520,6 +572,7 @@ export function telegramRoutes({
 
   api.post("/accounts/:id/login-messages", async (req, res) => {
     const { id } = req.params;
+    const started = Date.now();
     const stored = loginSession(id);
     const events = await readLoginEvents(id, stored, res, "metadata", async (client, ctx) => {
       const rows = await ctx.call((options) => client.withParams(options).getHistory(loginService, { limit: 10 }));
@@ -539,6 +592,9 @@ export function telegramRoutes({
       if (loginSnapshots.size > 32) loginSnapshots.delete(loginSnapshots.keys().next().value);
       backups.loginHistory(id, now, events);
     }
+    observe({
+      module: "telegram", event: "LOGIN_EVENTS_CHECK", result: "OK", count: events.length, durationMs: elapsed(started),
+    });
     res.json({ events });
   });
 
@@ -601,6 +657,7 @@ export function telegramRoutes({
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
     const write = backups.beginAccountWrite();
     res.locals.accountWrite = write;
+    res.locals.diagnosticStarted = Date.now();
     activeImports++;
     res.once("close", () => {
       activeImports--;
@@ -648,6 +705,10 @@ export function telegramRoutes({
       issues.push(lastFailure.message);
     }
     if (!profiles.size) throw stop ?? lastFailure ?? new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
+    observe({
+      module: "import", event: "ACCOUNT_IMPORT", result: skipped ? "PARTIAL" : "OK", count: profiles.size,
+      durationMs: elapsed(res.locals.diagnosticStarted ?? Date.now()),
+    });
     res.json({
       profiles: [...profiles.values()].map(({ profile }) => profile), skipped, issues: [...new Set(issues)].slice(0, 3),
       ...(stop && { code: stop.code, retryAt: stop.retryAt, scope: stop.scope }),

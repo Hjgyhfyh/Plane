@@ -1,9 +1,11 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
+import { createDiagnostics } from "../diagnostics.js";
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
@@ -16,6 +18,7 @@ mkdirSync(desktopData, { recursive: true, mode: 0o700 });
 app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
 app.setName("Plane");
+const diagnostics = createDiagnostics({ directory: data, version: app.getVersion() });
 
 let window;
 let service;
@@ -31,7 +34,7 @@ const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const lockedPage = new URL("./locked.html", import.meta.url).href;
 const releaseChecker = createReleaseChecker({
   currentVersion: app.getVersion(), cacheFile: join(desktopData, "releases.json"),
-  fetcher: (url, options) => net.fetch(url, options),
+  fetcher: (url, options) => net.fetch(url, options), diagnostics,
 });
 
 function isAppPage(url) {
@@ -111,6 +114,8 @@ function stopService() {
 }
 
 async function lockVault(navigate = true) {
+  const started = Date.now();
+  const wasUnlocked = Boolean(origin);
   generation++;
   origin = null;
   token = null;
@@ -122,12 +127,20 @@ async function lockVault(navigate = true) {
     }
   }
   await closed;
+  if (wasUnlocked) {
+    diagnostics.record({
+      module: "desktop", event: "VAULT_LOCK", result: "OK", count: 1,
+      durationMs: Math.min(86_400_000, Math.max(0, Date.now() - started)),
+    });
+  }
 }
 
 async function unlock(event, password, recover = false) {
   if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
     return { error: "Разблокировка уже выполняется или окно недоступно." };
   }
+  const started = Date.now();
+  const unlockDuration = () => Math.min(86_400_000, Math.max(0, Date.now() - started));
   unlocking = true;
   const attempt = generation;
   let key;
@@ -141,7 +154,10 @@ async function unlock(event, password, recover = false) {
         detail: "Текущая зашифрованная база будет сохранена отдельным файлом.",
         buttons: ["Отмена", "Восстановить"], cancelId: 0, defaultId: 0,
       });
-      if (confirm.response !== 1) return {};
+      if (confirm.response !== 1) {
+        diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "CANCELLED", count: 1, durationMs: unlockDuration() });
+        return {};
+      }
     }
     if (attempt !== generation) return {};
     key = await unlockVaultKey({ directory: data, password, safeStorage, allowCreate: !recover });
@@ -153,6 +169,7 @@ async function unlock(event, password, recover = false) {
     origin = `http://127.0.0.1:${port}`;
     lastActivity = Date.now();
     await window.loadURL(origin);
+    diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "OK", count: 1, durationMs: unlockDuration() });
     return { ok: true };
   } catch (error) {
     const restoreScreen = Boolean(origin);
@@ -160,6 +177,7 @@ async function unlock(event, password, recover = false) {
     token = null;
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
+    diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "ERROR", count: 1, durationMs: unlockDuration() });
     return { error: error.message || "Не удалось открыть хранилище Plane." };
   } finally {
     key?.fill(0);
@@ -251,6 +269,52 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle("plane:open-releases", async (event) => {
     if (!trustedFrame(event, isAppPage)) return false;
     return shell.openExternal(releasesPage).then(() => true, () => false);
+  });
+  ipcMain.handle("plane:save-diagnostics", async (event) => {
+    if (!trustedFrame(event, isAppPage)) return null;
+    let archive;
+    try {
+      archive = await diagnostics.archive();
+    } catch {
+      diagnostics.record({ module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "ERROR", count: 0 });
+      return { saved: false, error: "archive" };
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    let choice;
+    try {
+      choice = await dialog.showSaveDialog(window, {
+        title: "Сохранить архив диагностики",
+        defaultPath: join(app.getPath("downloads"), `plane-diagnostics-${stamp}.zip`),
+        filters: [{ name: "Архив ZIP", extensions: ["zip"] }],
+      });
+    } catch {
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "ERROR",
+        operationId: archive.operationId, count: archive.entryCount,
+      });
+      return { saved: false, error: "dialog" };
+    }
+    if (choice.canceled || !choice.filePath) {
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "CANCELLED",
+        operationId: archive.operationId, count: archive.entryCount,
+      });
+      return { saved: false, canceled: true };
+    }
+    try {
+      await writeFile(choice.filePath, archive.buffer, { mode: 0o600 });
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "SAVED",
+        operationId: archive.operationId, count: archive.entryCount,
+      });
+      return { saved: true, fileName: basename(choice.filePath), entries: archive.entryCount };
+    } catch {
+      diagnostics.record({
+        module: "diagnostics", event: "DIAGNOSTICS_ARCHIVE", result: "ERROR",
+        operationId: archive.operationId, count: archive.entryCount,
+      });
+      return { saved: false, error: "save" };
+    }
   });
   ipcMain.handle("plane:protect-login-codes", (event, protect) => {
     if (!trustedFrame(event, isAppPage) || typeof protect !== "boolean" || process.platform !== "win32") return false;

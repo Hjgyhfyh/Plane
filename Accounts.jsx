@@ -22,12 +22,14 @@ import {
   CircleAlert,
   SlidersHorizontal,
   Tag,
+  ScrollText,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
 import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefresh.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
+import { DiagnosticsPanel } from "./DiagnosticsPanel.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
 import { languages, validLanguage } from "./language.js";
@@ -436,6 +438,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         onChange={changeLanguage} disabled={savingLanguage}>
         {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
       </select>
+      <button type="button" className="api-settings-button" aria-label="Журнал диагностики"
+        title="Журнал диагностики" onClick={() => modal("diagnostics")}><ScrollText aria-hidden="true" /></button>
       {configured && (
         <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
           title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -805,7 +809,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           </div>
         )}
       </main>
-      <dialog ref={dialog} aria-labelledby="account-dialog-title" className={mode === "add" ? "add-dialog" : undefined}
+      <dialog ref={dialog} aria-labelledby="account-dialog-title"
+        className={mode === "add" ? "add-dialog" : mode === "diagnostics" ? "diagnostics-dialog" : undefined}
         data-dragging={dialogDragging}
         onDragOver={(event) => {
           if (!hasFiles(event)) return;
@@ -858,6 +863,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               dialog.current.close();
               toast("Настройки сохранены");
             }} />
+          </>
+        )}
+        {mode === "diagnostics" && (
+          <>
+            <h2 id="account-dialog-title">Журнал диагностики</h2>
+            <DiagnosticsPanel />
           </>
         )}
         <div role="status">{note}</div>

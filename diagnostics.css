@@ -1,0 +1,125 @@
+.diagnostics-dialog {
+  width: min(620px, 92vw);
+}
+.diagnostics-panel {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+.diagnostics-note,
+.diagnostics-empty,
+.diagnostics-count,
+.diagnostics-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.diagnostics-count {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.diagnostics-status {
+  color: #b8efcf;
+}
+.diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.diagnostics-actions button {
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-clear);
+  box-shadow: var(--glass-light);
+  font-size: 13px;
+}
+.diagnostics-actions button:hover:not(:disabled) {
+  border-color: var(--glass-edge-hover);
+}
+.diagnostics-actions .diagnostics-save {
+  border-color: var(--glass-edge-hover);
+  color: #fff;
+}
+.diagnostics-actions svg {
+  width: 16px;
+  height: 16px;
+}
+.diagnostics-entries {
+  display: grid;
+  gap: 0;
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass-clear);
+}
+.diagnostics-entry {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border-top: 1px solid var(--glass-edge);
+  font-size: 12px;
+}
+.diagnostics-entry:first-child {
+  border-top: 0;
+}
+.diagnostics-entry time,
+.diagnostics-meta,
+.diagnostics-count {
+  font-variant-numeric: tabular-nums;
+}
+.diagnostics-entry time,
+.diagnostics-meta,
+.diagnostics-operation {
+  color: var(--text-muted);
+}
+.diagnostics-code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+.diagnostics-result {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.diagnostics-result[data-result="ERROR"],
+.diagnostics-result[data-result="INVALID"],
+.diagnostics-result[data-result="TIMEOUT"],
+.diagnostics-result[data-result="UNAVAILABLE"],
+.diagnostics-result[data-result="LIMITED"] {
+  color: #ffd2d2;
+}
+.diagnostics-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  grid-column: 2;
+}
+.diagnostics-operation {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (max-width: 480px) {
+  .diagnostics-entry {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .diagnostics-entry time {
+    grid-column: 1 / -1;
+  }
+  .diagnostics-meta {
+    grid-column: 1;
+  }
+  .diagnostics-operation {
+    grid-column: 2;
+    grid-row: auto;
+  }
+}

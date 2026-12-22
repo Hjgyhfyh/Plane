@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createDiagnostics } from "../diagnostics.js";
 import { planeDataDirectory } from "../plane-paths.js";
 import { readSettings, startPlane } from "../plane-server.js";
 import { openProtectedBackups } from "../vault-storage.js";
@@ -42,6 +43,13 @@ process.once("message", async (raw) => {
     });
     process.send({ port: server.address().port });
   } catch (error) {
+    try {
+      createDiagnostics({ directory: data, version: process.env.PLANE_VERSION || undefined }).record({
+        module: "service", event: "SERVICE_START", result: "ERROR", count: 1,
+      });
+    } catch {
+      // A diagnostics failure must not hide the startup error.
+    }
     const errors = {
       SQLITE_NOTADB: "Не удалось открыть зашифрованную базу. Проверьте ключ или восстановите копию миграции.",
       SQLITE_CORRUPT: "База Plane повреждена. Восстановите копию миграции.",
