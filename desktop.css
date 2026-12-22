@@ -240,3 +240,7 @@
     backdrop-filter: none;
   }
 }
+
+.plane-desktop .account-notes-wrap {
+  width: min(390px, 100%);
+}

@@ -50,6 +50,47 @@ export async function deleteProfile(id) {
   await accountRequest("/" + id, { method: "DELETE" });
 }
 
+async function localRequest(path, { method = "GET", body, signal } = {}) {
+  const response = await fetch("/api/" + path, {
+    method,
+    signal,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(result.error || "Не удалось сохранить локальные данные Plane."),
+      { status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope });
+  }
+  return response;
+}
+
+export async function listFolders(signal) {
+  return (await localRequest("folders", { signal })).json();
+}
+
+export async function createFolder(name) {
+  return (await localRequest("folders", { method: "POST", body: { name } })).json();
+}
+
+export async function renameFolder(id, name) {
+  return (await localRequest("folders/" + encodeURIComponent(id), { method: "PATCH", body: { name } })).json();
+}
+
+export async function deleteFolder(id) {
+  await localRequest("folders/" + encodeURIComponent(id), { method: "DELETE" });
+}
+
+export async function saveNotes(id, notes) {
+  return (await localRequest(`accounts/${encodeURIComponent(id)}/notes`, { method: "POST", body: { notes } })).json();
+}
+
+export async function moveAccount(id, folderId) {
+  return (await localRequest(`accounts/${encodeURIComponent(id)}/folder`, {
+    method: "POST", body: { folderId },
+  })).json();
+}
+
 export async function downloadBackup(id, format) {
   const response = await accountRequest(`/${id}/backup/${format}`, { method: "POST" });
   const url = URL.createObjectURL(await response.blob());
