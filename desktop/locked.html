@@ -5,15 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
     <title>Хранилище Plane</title>
+    <link rel="stylesheet" href="window-controls.css">
     <link rel="stylesheet" href="locked.css">
     <script defer src="locked.js"></script>
   </head>
   <body>
     <header>
       <strong>Plane</strong>
-      <div>
-        <button type="button" id="minimize" aria-label="Свернуть">−</button>
-        <button type="button" id="close" aria-label="Закрыть Plane">×</button>
+      <div class="window-controls" role="group" aria-label="Управление окном">
+        <button type="button" id="minimize" aria-label="Свернуть" title="Свернуть">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path></svg>
+        </button>
+        <button type="button" id="close" aria-label="Закрыть Plane" title="Закрыть Plane">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+        </button>
       </div>
     </header>
     <main>
