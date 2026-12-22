@@ -123,8 +123,6 @@ const migrations = [splitAccountData, (db) => {
     .all().filter(({ premium_ends_on: date }) => !isCalendarDate(date));
   const clear = db.prepare("UPDATE account_local SET premium_ends_on = NULL, premium_source = NULL WHERE account_id = ?");
   for (const { account_id: id } of invalid) clear.run(id);
-}, () => {
-  // v6 зарезервирована задачей #3 (D03); слот заменяется её миграцией при интеграции.
 }, (db) => {
   db.exec(`
     CREATE TABLE IF NOT EXISTS folders (

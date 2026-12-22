@@ -41,11 +41,11 @@ async function zipContents(buffer) {
   return files;
 }
 
-test("schema 7 adds local folders and upgrades older databases without losing notes", async (t) => {
+test("schema 6 adds local folders and upgrades version 5 databases without losing notes", async (t) => {
   const directory = await temporaryDirectory(t);
   const seed = openBackups(directory);
   try {
-    assert.ok(schemaVersion >= 7);
+    assert.equal(schemaVersion, 6);
     seed.save({ id: "101", name: "Before" }, "fixture-session");
     seed.setNotes("101", "Existing local memo");
   } finally {
