@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildSqlCipher } from "./build-sqlcipher.mjs";
+import { stageFiles } from "./stage-files.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const project = resolve(tools, "..");
@@ -18,12 +19,20 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 const electron = createRequire(import.meta.url)("electron");
 const env = { ...process.env };
 
+/**
+ * @param {string} node
+ * @param {string} script
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {Record<string, string>} [overrides]
+ * @returns {Promise<void>}
+ */
 function run(node, script, args, cwd, overrides = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(node, [script, ...args], { cwd, env: { ...env, ...overrides }, stdio: "inherit", windowsHide: true });
     child.once("error", reject);
     child.once("close", (code) => {
-      if (code === 0) resolve();
+      if (code === 0) resolve(undefined);
       else reject(new Error(`Не удалось собрать Plane. Код завершения ${code}.`));
     });
   });
@@ -31,13 +40,13 @@ function run(node, script, args, cwd, overrides = {}) {
 
 const workspace = await mkdtemp(join(temp, "plane-desktop-"));
 try {
-  const { stdout } = await promisify(execFile)(process.env.ComSpec, ["/d", "/c", "Start Plane.cmd", "--runtime-path"], {
+  const { stdout } = await promisify(execFile)(/** @type {string} */ (process.env.ComSpec), ["/d", "/c", "Start Plane.cmd", "--runtime-path"], {
     cwd: project,
     env: { ...env, LOCALAPPDATA: workspace },
     windowsHide: true,
     timeout: 180_000,
   });
-  const runtime = stdout.trim().split(/\r?\n/).at(-1).replace(/^"|"$/g, "");
+  const runtime = stdout.trim().split(/\r?\n/).at(-1)?.replace(/^"|"$/g, "") ?? "";
   if (dirname(resolve(runtime)).toLowerCase() !== resolve(workspace, "Plane", "runtime").toLowerCase()) {
     throw new Error("Не удалось найти среду Node.js для Plane.");
   }
@@ -53,16 +62,7 @@ try {
     copyFile(runtimeNode, join(stage, "runtime", "node.exe")),
     copyFile(join(runtime, "LICENSE"), join(stage, "runtime", "LICENSE")),
   ]);
-  const files = [
-    "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js", "migrations.js",
-    "backup-import.js", "import-formats.js", "language.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
-    "login-events.js", "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
-    "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
-    "desktop/locked.html", "desktop/locked.css", "desktop/locked.js",
-    "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
-    "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
-  ];
-  await Promise.all(files.map((file) => copyFile(join(project, file), join(stage, file))));
+  await Promise.all(stageFiles.map((file) => copyFile(join(project, file), join(stage, file))));
   await cp(join(project, "dist"), join(stage, "dist"), { recursive: true });
   await run(runtimeNode, npm, ["ci", "--omit=dev", "--no-audit", "--no-fund"], stage);
   await buildSqlCipher({ work: workspace, stage, node: runtimeNode, npm, run });
