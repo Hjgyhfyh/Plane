@@ -712,6 +712,7 @@ function errorsFor(locale) {
 const ru = {
   common: {
     cancel: "Отмена", delete: "Удалить", close: "Закрыть", unavailable: "Недоступно", preparing: "Подготовка…",
+    languageSwitcher: "Язык интерфейса",
   },
   startup: { retry: "Ошибка подключения · Повторить" },
   accounts: {
@@ -744,6 +745,28 @@ const ru = {
     removeInactiveTitle: "Удалить неактивные сессии?", removeTitle: "Удалить профиль?",
     removeInactiveBody: "Из Plane будут удалены неактивные сессии и их профили ({{count}}).",
     removeBody: "Профиль {{name}} и его сессия будут удалены из Plane.",
+    filters: {
+      title: "Фильтры", favorite: "Избранное", favoriteAria: "Фильтр по избранному",
+      twoFactor: "2FA", twoFactorAria: "Фильтр по 2FA", stars: "Stars", starsAria: "Фильтр по Stars",
+      session: "Сессия", sessionAria: "Фильтр по состоянию сессии",
+      freshness: "Проверка", freshnessAria: "Фильтр по давности проверки",
+      attention: "Нужно внимание", attentionAria: "Фильтр «Нужно внимание»",
+      tag: "Тег", tagAria: "Фильтр по тегу",
+      any: "Все", yes: "Да", no: "Нет", unknown: "Нет данных",
+      sessionActive: "Активна", sessionInactive: "Неактивна",
+      fresh24: "За 24 ч", stale24: "Более 24 ч", all: "Все",
+      reset: "Сбросить", done: "Готово", savedTitle: "Сохранённые фильтры",
+      applySaved: "Применить фильтр {{name}}", removeSaved: "Удалить фильтр",
+      removeSavedAria: "Удалить фильтр {{name}}", empty: "Сохранённых фильтров нет",
+      nameLabel: "Название фильтра", namePlaceholder: "Название фильтра",
+      save: "Сохранить", saved: "Фильтр сохранён", removed: "Фильтр удалён",
+    },
+    tags: {
+      group: "Теги аккаунта", remove: "Убрать тег", removeAria: "Убрать тег {{tag}}",
+      inputAria: "Новый тег", placeholder: "Тег", add: "Добавить тег",
+      tooLong: "Тег длиннее {{max}} символов.", tooMany: "Можно указать не более {{limit}} тегов.",
+    },
+    favorite: { add: "Добавить в избранное", remove: "Убрать из избранного" },
   },
   api: {
     settingsTitle: "Настройки Telegram API", saved: "Настройки сохранены", save: "Сохранить настройки",
@@ -810,6 +833,7 @@ const ru = {
 const en = {
   common: {
     cancel: "Cancel", delete: "Delete", close: "Close", unavailable: "Unavailable", preparing: "Preparing…",
+    languageSwitcher: "Interface language",
   },
   startup: { retry: "Connection error · Retry" },
   accounts: {
@@ -842,6 +866,28 @@ const en = {
     removeInactiveTitle: "Delete inactive sessions?", removeTitle: "Delete profile?",
     removeInactiveBody: "Inactive sessions and their profiles will be deleted from Plane ({{count}}).",
     removeBody: "Profile {{name}} and its session will be deleted from Plane.",
+    filters: {
+      title: "Filters", favorite: "Favorites", favoriteAria: "Filter by favorite",
+      twoFactor: "2FA", twoFactorAria: "Filter by 2FA", stars: "Stars", starsAria: "Filter by Stars",
+      session: "Session", sessionAria: "Filter by session state",
+      freshness: "Check", freshnessAria: "Filter by check age",
+      attention: "Needs attention", attentionAria: "Filter: needs attention",
+      tag: "Tag", tagAria: "Filter by tag",
+      any: "All", yes: "Yes", no: "No", unknown: "Unknown",
+      sessionActive: "Active", sessionInactive: "Inactive",
+      fresh24: "Within 24 h", stale24: "Over 24 h", all: "All",
+      reset: "Reset", done: "Done", savedTitle: "Saved filters",
+      applySaved: "Apply filter {{name}}", removeSaved: "Remove filter",
+      removeSavedAria: "Remove filter {{name}}", empty: "No saved filters",
+      nameLabel: "Filter name", namePlaceholder: "Filter name",
+      save: "Save", saved: "Filter saved", removed: "Filter removed",
+    },
+    tags: {
+      group: "Account tags", remove: "Remove tag", removeAria: "Remove tag {{tag}}",
+      inputAria: "New tag", placeholder: "Tag", add: "Add tag",
+      tooLong: "Tag is longer than {{max}} characters.", tooMany: "You can add up to {{limit}} tags.",
+    },
+    favorite: { add: "Add to favorites", remove: "Remove from favorites" },
   },
   api: {
     settingsTitle: "Telegram API settings", saved: "Settings saved", save: "Save settings",
@@ -908,6 +954,7 @@ const en = {
 const es = {
   common: {
     cancel: "Cancelar", delete: "Eliminar", close: "Cerrar", unavailable: "No disponible", preparing: "Preparando…",
+    languageSwitcher: "Idioma de la interfaz",
   },
   startup: { retry: "Error de conexión · Reintentar" },
   accounts: {
@@ -940,6 +987,28 @@ const es = {
     removeInactiveTitle: "¿Eliminar las sesiones inactivas?", removeTitle: "¿Eliminar el perfil?",
     removeInactiveBody: "Se eliminarán de Plane las sesiones inactivas y sus perfiles ({{count}}).",
     removeBody: "El perfil {{name}} y su sesión se eliminarán de Plane.",
+    filters: {
+      title: "Filtros", favorite: "Favoritos", favoriteAria: "Filtrar por favorito",
+      twoFactor: "2FA", twoFactorAria: "Filtrar por 2FA", stars: "Stars", starsAria: "Filtrar por Stars",
+      session: "Sesión", sessionAria: "Filtrar por estado de la sesión",
+      freshness: "Comprobación", freshnessAria: "Filtrar por antigüedad de la comprobación",
+      attention: "Requiere atención", attentionAria: "Filtro: requiere atención",
+      tag: "Etiqueta", tagAria: "Filtrar por etiqueta",
+      any: "Todos", yes: "Sí", no: "No", unknown: "Sin datos",
+      sessionActive: "Activa", sessionInactive: "Inactiva",
+      fresh24: "En 24 h", stale24: "Más de 24 h", all: "Todos",
+      reset: "Restablecer", done: "Listo", savedTitle: "Filtros guardados",
+      applySaved: "Aplicar filtro {{name}}", removeSaved: "Eliminar filtro",
+      removeSavedAria: "Eliminar filtro {{name}}", empty: "No hay filtros guardados",
+      nameLabel: "Nombre del filtro", namePlaceholder: "Nombre del filtro",
+      save: "Guardar", saved: "Filtro guardado", removed: "Filtro eliminado",
+    },
+    tags: {
+      group: "Etiquetas de la cuenta", remove: "Quitar etiqueta", removeAria: "Quitar etiqueta {{tag}}",
+      inputAria: "Nueva etiqueta", placeholder: "Etiqueta", add: "Añadir etiqueta",
+      tooLong: "La etiqueta supera los {{max}} caracteres.", tooMany: "Puedes indicar hasta {{limit}} etiquetas.",
+    },
+    favorite: { add: "Añadir a favoritos", remove: "Quitar de favoritos" },
   },
   api: {
     settingsTitle: "Ajustes de la API de Telegram", saved: "Ajustes guardados", save: "Guardar ajustes",
@@ -1007,6 +1076,7 @@ const es = {
 const zhCN = {
   common: {
     cancel: "取消", delete: "删除", close: "关闭", unavailable: "不可用", preparing: "正在准备…",
+    languageSwitcher: "界面语言",
   },
   startup: { retry: "连接错误 · 重试" },
   accounts: {
@@ -1039,6 +1109,28 @@ const zhCN = {
     removeInactiveTitle: "删除失效会话？", removeTitle: "删除资料？",
     removeInactiveBody: "将从 Plane 删除失效会话及其资料（{{count}}）。",
     removeBody: "将从 Plane 删除资料 {{name}} 及其会话。",
+    filters: {
+      title: "筛选", favorite: "收藏", favoriteAria: "按收藏筛选",
+      twoFactor: "2FA", twoFactorAria: "按 2FA 筛选", stars: "Stars", starsAria: "按 Stars 筛选",
+      session: "会话", sessionAria: "按会话状态筛选",
+      freshness: "检查", freshnessAria: "按检查时间筛选",
+      attention: "需要关注", attentionAria: "筛选：需要关注",
+      tag: "标签", tagAria: "按标签筛选",
+      any: "全部", yes: "是", no: "否", unknown: "未知",
+      sessionActive: "活跃", sessionInactive: "不活跃",
+      fresh24: "24 小时内", stale24: "超过 24 小时", all: "全部",
+      reset: "重置", done: "完成", savedTitle: "已保存的筛选",
+      applySaved: "应用筛选 {{name}}", removeSaved: "删除筛选",
+      removeSavedAria: "删除筛选 {{name}}", empty: "没有已保存的筛选",
+      nameLabel: "筛选名称", namePlaceholder: "筛选名称",
+      save: "保存", saved: "筛选已保存", removed: "筛选已删除",
+    },
+    tags: {
+      group: "账号标签", remove: "移除标签", removeAria: "移除标签 {{tag}}",
+      inputAria: "新标签", placeholder: "标签", add: "添加标签",
+      tooLong: "标签超过 {{max}} 个字符。", tooMany: "最多可添加 {{limit}} 个标签。",
+    },
+    favorite: { add: "添加到收藏", remove: "从收藏中移除" },
   },
   api: {
     settingsTitle: "Telegram API 设置", saved: "设置已保存", save: "保存设置",

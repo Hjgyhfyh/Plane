@@ -32,7 +32,9 @@ import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
 import { applyLocale, failureMessage, hasTextKey } from "./i18n.js";
-import { languages, validLanguage } from "./language.js";
+import { validLanguage } from "./language.js";
+import { changeLanguage } from "./language-change.js";
+import { LanguageMenu } from "./LanguageMenu.jsx";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
@@ -73,9 +75,9 @@ function Username({ user }) {
 
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
-const triOptions = [["any", "Все"], ["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]];
-const sessionOptions = [["any", "Все"], ["active", "Активна"], ["inactive", "Неактивна"], ["unknown", "Нет данных"]];
-const freshnessOptions = [["any", "Все"], ["fresh", "За 24 ч"], ["stale", "Более 24 ч"], ["unknown", "Нет данных"]];
+const triOptions = [["any", "accounts.filters.any"], ["yes", "accounts.filters.yes"], ["no", "accounts.filters.no"], ["unknown", "accounts.filters.unknown"]];
+const sessionOptions = [["any", "accounts.filters.any"], ["active", "accounts.filters.sessionActive"], ["inactive", "accounts.filters.sessionInactive"], ["unknown", "accounts.filters.unknown"]];
+const freshnessOptions = [["any", "accounts.filters.any"], ["fresh", "accounts.filters.fresh24"], ["stale", "accounts.filters.stale24"], ["unknown", "accounts.filters.unknown"]];
 
 function sessionIssue(health, t) {
   if (!health) return "";
@@ -115,6 +117,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
   const [savingLanguage, setSavingLanguage] = useState(false);
+  const [languageError, setLanguageError] = useState(false);
+  const languageBusy = useRef(false);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -369,12 +373,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     }
     if (await persistFilterList(next)) {
       setFilterName("");
-      toast("Фильтр сохранён");
+      toast(t("accounts.filters.saved"));
     }
   }
   async function removeSavedFilter(filterId) {
     if (savingFilter) return;
-    if (await persistFilterList(savedFilters.filter((item) => item.id !== filterId))) toast("Фильтр удалён");
+    if (await persistFilterList(savedFilters.filter((item) => item.id !== filterId))) toast(t("accounts.filters.removed"));
   }
   function applySavedFilter(saved) {
     search(typeof saved.query === "string" ? saved.query : "");
@@ -422,11 +426,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       return;
     }
     if (tag.length > TAG_MAX_LENGTH) {
-      toast(`Тег длиннее ${TAG_MAX_LENGTH} символов.`);
+      toast(t("accounts.tags.tooLong", { max: TAG_MAX_LENGTH }));
       return;
     }
     if (current.length >= TAG_LIMIT) {
-      toast(`Можно указать не более ${TAG_LIMIT} тегов.`);
+      toast(t("accounts.tags.tooMany", { limit: TAG_LIMIT }));
       return;
     }
     if (await updateTags([...current, tag])) setTagInput("");
@@ -436,25 +440,29 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     const current = Array.isArray(user.tags) ? user.tags : [];
     await updateTags(current.filter((item) => item !== tag));
   }
-  async function changeLanguage(event) {
-    const next = event.target.value;
+  async function selectLanguage(next) {
+    if (languageBusy.current) return;
+    languageBusy.current = true;
     setSavingLanguage(true);
+    setLanguageError(false);
     try {
-      await post("preferences/language", { locale: next });
-      setLocale(next);
-      await applyLocale(next);
-    } catch {
-      toast(t("language.saveError"));
+      const status = await changeLanguage(next, {
+        current: locale,
+        saving: savingLanguage,
+        save: (value) => post("preferences/language", { locale: value }),
+        change: setLocale,
+        apply: applyLocale,
+      });
+      if (status === "failed") setLanguageError(true);
     } finally {
+      languageBusy.current = false;
       setSavingLanguage(false);
     }
   }
   const settings = (
     <div className="app-tools">
-      <select className="app-language" lang={locale} aria-label={t("language.label")} title={t("language.label")}
-        value={locale} onChange={changeLanguage} disabled={savingLanguage}>
-        {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
-      </select>
+      <LanguageMenu locale={locale} saving={savingLanguage} error={languageError ? t("language.saveError") : ""}
+        onSelect={selectLanguage} />
       {configured && (
         <button type="button" className="api-settings-button" aria-label={t("api.settingsTitle")}
           title={t("api.settingsTitle")} onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -585,81 +593,83 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 requestAnimationFrame(fitFiltersPanel);
               }}>
                 <summary>
-                  <SlidersHorizontal aria-hidden="true" />Фильтры{activeFilterCount ? ` · ${activeFilterCount}` : ""}
+                  <SlidersHorizontal aria-hidden="true" />{t("accounts.filters.title")}{activeFilterCount ? ` · ${activeFilterCount}` : ""}
                 </summary>
                 <div className="account-filters-body">
                   <div className="account-filter-grid">
-                    <label>Избранное
-                      <select aria-label="Фильтр по избранному" value={filters.favorite}
+                    <label>{t("accounts.filters.favorite")}
+                      <select aria-label={t("accounts.filters.favoriteAria")} value={filters.favorite}
                         onChange={(event) => updateFilter("favorite", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>2FA
-                      <select aria-label="Фильтр по 2FA" value={filters.twoFactor}
+                    <label>{t("accounts.filters.twoFactor")}
+                      <select aria-label={t("accounts.filters.twoFactorAria")} value={filters.twoFactor}
                         onChange={(event) => updateFilter("twoFactor", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Stars
-                      <select aria-label="Фильтр по Stars" value={filters.stars}
+                    <label>{t("accounts.filters.stars")}
+                      <select aria-label={t("accounts.filters.starsAria")} value={filters.stars}
                         onChange={(event) => updateFilter("stars", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Сессия
-                      <select aria-label="Фильтр по состоянию сессии" value={filters.session}
+                    <label>{t("accounts.filters.session")}
+                      <select aria-label={t("accounts.filters.sessionAria")} value={filters.session}
                         onChange={(event) => updateFilter("session", event.target.value)}>
-                        {sessionOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {sessionOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Проверка
-                      <select aria-label="Фильтр по давности проверки" value={filters.freshness}
+                    <label>{t("accounts.filters.freshness")}
+                      <select aria-label={t("accounts.filters.freshnessAria")} value={filters.freshness}
                         onChange={(event) => updateFilter("freshness", event.target.value)}>
-                        {freshnessOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {freshnessOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Нужно внимание
-                      <select aria-label="Фильтр «Нужно внимание»" value={filters.attention}
+                    <label>{t("accounts.filters.attention")}
+                      <select aria-label={t("accounts.filters.attentionAria")} value={filters.attention}
                         onChange={(event) => updateFilter("attention", event.target.value)}>
-                        {triOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {triOptions.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                       </select>
                     </label>
-                    <label>Тег
-                      <select aria-label="Фильтр по тегу" value={filters.tag}
+                    <label>{t("accounts.filters.tag")}
+                      <select aria-label={t("accounts.filters.tagAria")} value={filters.tag}
                         onChange={(event) => updateFilter("tag", event.target.value)}>
-                        <option value="">Все</option>
+                        <option value="">{t("accounts.filters.all")}</option>
                         {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
                       </select>
                     </label>
                   </div>
                   <div className="filters-actions">
                     <button type="button" className="filters-reset" disabled={!activeFilterCount} onClick={resetFilters}>
-                      Сбросить
+                      {t("accounts.filters.reset")}
                     </button>
                     <button type="button" className="filters-done" onClick={() => { filtersPanel.current.open = false; }}>
-                      Готово
+                      {t("accounts.filters.done")}
                     </button>
                   </div>
                   <div className="saved-filters">
-                    <h3>Сохранённые фильтры</h3>
+                    <h3>{t("accounts.filters.savedTitle")}</h3>
                     {savedFilters.length ? (
                       <div className="saved-filter-list">
                         {savedFilters.map((saved) => (
                           <div className="saved-filter" key={saved.id}>
-                            <button type="button" className="saved-filter-apply" title={`Применить фильтр ${saved.name}`}
+                            <button type="button" className="saved-filter-apply"
+                              title={t("accounts.filters.applySaved", { name: saved.name })}
                               onClick={() => applySavedFilter(saved)}>{saved.name}</button>
                             <button type="button" className="saved-filter-remove" disabled={savingFilter}
-                              aria-label={`Удалить фильтр ${saved.name}`} title="Удалить фильтр"
+                              aria-label={t("accounts.filters.removeSavedAria", { name: saved.name })}
+                              title={t("accounts.filters.removeSaved")}
                               onClick={() => removeSavedFilter(saved.id)}><X aria-hidden="true" /></button>
                           </div>
                         ))}
                       </div>
-                    ) : <p className="saved-filters-empty">Сохранённых фильтров нет</p>}
+                    ) : <p className="saved-filters-empty">{t("accounts.filters.empty")}</p>}
                     <form className="saved-filter-form" onSubmit={saveCurrentFilter}>
-                      <input aria-label="Название фильтра" placeholder="Название фильтра" maxLength={40}
+                      <input aria-label={t("accounts.filters.nameLabel")} placeholder={t("accounts.filters.namePlaceholder")} maxLength={40}
                         value={filterName} onChange={(event) => setFilterName(event.target.value)} />
-                      <button type="submit" disabled={savingFilter || !filterName.trim()}>Сохранить</button>
+                      <button type="submit" disabled={savingFilter || !filterName.trim()}>{t("accounts.filters.save")}</button>
                     </form>
                   </div>
                 </div>
@@ -723,8 +733,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   type="button"
                   className="favorite-toggle"
                   aria-pressed={Boolean(user.favorite)}
-                  aria-label={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
-                  title={user.favorite ? "Убрать из избранного" : "Добавить в избранное"}
+                  aria-label={user.favorite ? t("accounts.favorite.remove") : t("accounts.favorite.add")}
+                  title={user.favorite ? t("accounts.favorite.remove") : t("accounts.favorite.add")}
                   disabled={savingFavorite}
                   onClick={toggleFavorite}
                 >
@@ -741,19 +751,20 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   ID <b>{id}</b>
                   <Copy />
                 </button>
-                <div className="account-tags" role="group" aria-label="Теги аккаунта">
+                <div className="account-tags" role="group" aria-label={t("accounts.tags.group")}>
                   {(Array.isArray(user.tags) ? user.tags : []).map((tag) => (
                     <span className="account-tag" key={tag}>
                       <Tag aria-hidden="true" />{tag}
-                      <button type="button" disabled={savingTags} aria-label={`Убрать тег ${tag}`} title="Убрать тег"
+                      <button type="button" disabled={savingTags} aria-label={t("accounts.tags.removeAria", { tag })}
+                        title={t("accounts.tags.remove")}
                         onClick={() => removeTag(tag)}><X aria-hidden="true" /></button>
                     </span>
                   ))}
                   <form className="tag-form" onSubmit={addTag}>
-                    <input aria-label="Новый тег" placeholder="Тег" maxLength={TAG_MAX_LENGTH} value={tagInput}
+                    <input aria-label={t("accounts.tags.inputAria")} placeholder={t("accounts.tags.placeholder")} maxLength={TAG_MAX_LENGTH} value={tagInput}
                       onChange={(event) => setTagInput(event.target.value)} />
                     <button type="submit" disabled={savingTags || !tagInput.trim()}
-                      aria-label="Добавить тег" title="Добавить тег"><Plus aria-hidden="true" /></button>
+                      aria-label={t("accounts.tags.add")} title={t("accounts.tags.add")}><Plus aria-hidden="true" /></button>
                   </form>
                 </div>
               </div>
