@@ -41,3 +41,5 @@ Plane сохраняет профили, сессии и настройки в �
 ## Разработка
 
 Выполните `npm ci` и `npm run dev` с Node.js 26 и npm. Режим разработки использует отдельный каталог `Plane-dev`. Для установщика Windows x64 нужны Git, Python и Visual Studio Build Tools с C++ и Windows SDK. Выполните `npm ci --prefix desktop` и `npm run desktop:build`. Файлы сборки появятся в `release/`. Для проверок запустите `npm test` и после сборки `npm run test:desktop`.
+
+`Start Plane.cmd` запускает исходники из распакованного архива. Для перехода на другую версию скачайте её вручную. Защищённое хранилище открывается в установленном приложении Plane.
