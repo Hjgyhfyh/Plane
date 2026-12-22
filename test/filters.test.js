@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { compareStars, formatStars, starsTotal } from "../catalog-values.js";
+import {
+  applyLocalProfileChange,
+  countActiveFilters,
+  createRequestGuard,
+  defaultFilters,
+  filterAccounts,
+  mergeImported,
+  normalizeFilters,
+  readSavedFilters,
+  validateSavedFilters,
+  validateTags,
+} from "../filters.js";
+
+const now = 1_800_000_000_000;
+const hour = 60 * 60_000;
+const day = 24 * hour;
+
+function sampleAccounts() {
+  return [
+    {
+      id: "1", name: "Alpha", username: "alpha_nick", premium: true,
+      twoFactor: true, stars: { amount: "9007199254740993", nanos: 1 }, favorite: true,
+      tags: ["vip", "work"],
+      sessionHealth: { state: "active", checkedAt: now - 1_000, lastSuccessAt: now - 1_000 },
+      freshness: { profile: now - 1_000 },
+    },
+    {
+      id: "2", name: "Beta", premium: false,
+      twoFactor: false, stars: { amount: "0", nanos: 0 }, favorite: false, tags: ["vip"],
+      sessionHealth: { state: "inactive", code: "SESSION_REVOKED", reason: "revoked", checkedAt: now - 2_000 },
+      freshness: { profile: now - 2_000 },
+    },
+    {
+      id: "3", name: "Gamma", premium: false,
+      stars: { amount: "0", nanos: 1 }, favorite: false, tags: [],
+      sessionHealth: null, freshness: {},
+    },
+    {
+      id: "4", name: "Delta", premium: true,
+      twoFactor: null, stars: { amount: "bad", nanos: 0 }, favorite: false, tags: [],
+      sessionHealth: { state: "active", checkedAt: now - 2 * day },
+      freshness: { profile: now - 2 * day },
+    },
+    {
+      id: "5", name: "Epsilon", premium: false,
+      twoFactor: true, favorite: false, tags: ["work"],
+      sessionHealth: { state: "unknown", code: "CHECK_FAILED", reason: "failed", checkedAt: now },
+      freshness: {},
+    },
+  ];
+}
+
+const ids = (rows) => rows.map(({ id }) => id).join(",");
+
+test("filters accounts by the yes, no and unknown states without network data", () => {
+  const rows = sampleAccounts();
+  const select = (filters, options = {}) => ids(filterAccounts(rows, { filters, now, ...options }));
+
+  assert.equal(select({ twoFactor: "yes" }), "1,5");
+  assert.equal(select({ twoFactor: "no" }), "2");
+  assert.equal(select({ twoFactor: "unknown" }), "3,4");
+
+  assert.equal(select({ stars: "yes" }), "1,3");
+  assert.equal(select({ stars: "no" }), "2");
+  assert.equal(select({ stars: "unknown" }), "4,5");
+
+  assert.equal(select({ session: "active" }), "1,4");
+  assert.equal(select({ session: "inactive" }), "2");
+  assert.equal(select({ session: "unknown" }), "3,5");
+
+  assert.equal(select({ freshness: "fresh" }), "1,2");
+  assert.equal(select({ freshness: "stale" }), "4");
+  assert.equal(select({ freshness: "unknown" }), "3,5");
+
+  assert.equal(select({ attention: "yes" }), "2,4,5");
+  assert.equal(select({ attention: "no" }), "1");
+  assert.equal(select({ attention: "unknown" }), "3");
+
+  assert.equal(select({ favorite: "yes" }), "1");
+  assert.equal(select({ favorite: "no" }), "2,3,4,5");
+  assert.equal(select({ favorite: "unknown" }), "");
+
+  assert.equal(select({ tag: "vip" }), "1,2");
+  assert.equal(select({ tag: "work" }), "1,5");
+  assert.equal(select({ tag: "missing" }), "");
+
+  assert.equal(select({}, { premiumOnly: true }), "1,4");
+  assert.equal(select({}, { query: "ALPHA" }), "1");
+  assert.equal(select({}, { query: "@alpha_nick" }), "1");
+  assert.equal(select({}, { query: "2" }), "2");
+
+  assert.equal(select({ favorite: "yes", stars: "yes" }), "1");
+  assert.equal(select({ session: "unknown", stars: "yes" }), "3");
+  assert.equal(select({}), "1,2,3,4,5");
+});
+
+test("normalizes damaged or unknown filter values to neutral defaults", () => {
+  assert.deepEqual(normalizeFilters(undefined), defaultFilters);
+  assert.deepEqual(normalizeFilters(null), defaultFilters);
+  assert.deepEqual(normalizeFilters({ favorite: "maybe", stars: true, session: "yes", freshness: 1, tag: 42, extra: "x" }), defaultFilters);
+  const tagged = normalizeFilters({ favorite: "yes", stars: "unknown", session: "inactive", freshness: "stale", attention: "no", tag: "  vip  " });
+  assert.deepEqual(tagged, {
+    favorite: "yes", tag: "vip", twoFactor: "any", stars: "unknown",
+    session: "inactive", freshness: "stale", attention: "no",
+  });
+  assert.equal(countActiveFilters({ filters: defaultFilters }), 0);
+  assert.equal(countActiveFilters({ query: " alpha ", premiumOnly: true, filters: tagged }), 7);
+});
+
+test("keeps exact Stars values through BigInt nanos, filtering and sorting", () => {
+  assert.equal(starsTotal({ amount: "9223372036854775807", nanos: 999999999 }), 9223372036854775807n * 1_000_000_000n + 999999999n);
+  for (const bad of [null, undefined, {}, { amount: 5, nanos: 0 }, { amount: "5.5", nanos: 0 }, { amount: "5", nanos: 1.2 }]) {
+    assert.equal(starsTotal(bad), null);
+  }
+  const lower = { stars: { amount: "9223372036854775807", nanos: 1 } };
+  const higher = { stars: { amount: "9223372036854775807", nanos: 2 } };
+  assert.equal(compareStars(lower, higher), 1);
+  assert.equal(compareStars(higher, lower), -1);
+  assert.equal(compareStars(lower, { stars: { amount: "bad", nanos: 0 } }), -1);
+  assert.equal(compareStars({ stars: { amount: "bad", nanos: 0 } }, lower), 1);
+  assert.equal(compareStars({}, {}), 0);
+  assert.equal(formatStars(lower.stars).replace(/\s/gu, ""), "9223372036854775807,000000001");
+  assert.equal(formatStars({ amount: "bad", nanos: 0 }), "Недоступно");
+
+  const rows = sampleAccounts();
+  assert.equal(ids(filterAccounts(rows, { sort: "stars", now })), "1,3,2,4,5");
+  assert.equal(ids(filterAccounts(rows, { sort: "oldest", now })), "5,4,3,2,1");
+  assert.equal(ids(filterAccounts(rows, { sort: "az", now })).split(",")[0], "1");
+});
+
+test("validates local tags and saved filters and drops damaged stored settings", () => {
+  assert.deepEqual(validateTags(["  work ", "vip", "work"]), ["work", "vip"]);
+  assert.deepEqual(validateTags([]), []);
+  for (const bad of [null, "vip", [1], [{}], ["x".repeat(33)], Array.from({ length: 21 }, (_, index) => "t" + index), ["bad\u0000tag"]]) {
+    assert.throws(() => validateTags(bad), TypeError);
+  }
+
+  const saved = [{
+    id: "filter-0001", name: "  Работа  ", query: " alpha ", premiumOnly: true,
+    filters: { favorite: "yes", tag: " work ", twoFactor: "unknown", stars: "yes", bad: 1 },
+  }];
+  assert.deepEqual(validateSavedFilters(saved), [{
+    id: "filter-0001", name: "Работа", query: "alpha", premiumOnly: true,
+    filters: { ...defaultFilters, favorite: "yes", tag: "work", twoFactor: "unknown", stars: "yes" },
+  }]);
+  const invalid = [
+    null, {}, [], Array.from({ length: 21 }, (_, index) => ({ ...saved[0], id: `filter-000${index}`, name: "N" + index })),
+    [{ ...saved[0], id: "short" }],
+    [saved[0], { ...saved[0] }],
+    [saved[0], { ...saved[0], id: "filter-0002", name: "работа" }],
+    [{ ...saved[0], name: "  " }],
+    [{ ...saved[0], name: "x".repeat(41) }],
+    [{ ...saved[0], premiumOnly: "yes" }],
+    [{ ...saved[0], query: 5 }],
+    [{ ...saved[0], filters: [] }],
+  ];
+  for (const bad of invalid) assert.throws(() => validateSavedFilters(bad), TypeError);
+
+  assert.deepEqual(readSavedFilters(undefined), []);
+  assert.deepEqual(readSavedFilters("{broken"), []);
+  assert.deepEqual(readSavedFilters(JSON.stringify([{ bad: true }])), []);
+  assert.deepEqual(readSavedFilters(JSON.stringify(saved)), validateSavedFilters(saved));
+});
+
+test("keeps re-imported profiles in place and matches backend order for equal added_at", () => {
+  const rows = [
+    { id: "3", name: "Newest", addedAt: 300 },
+    { id: "2", name: "Middle", addedAt: 200 },
+    { id: "1", name: "Oldest", addedAt: 100 },
+  ];
+  const reimported = mergeImported(rows, [{ id: "1", name: "Oldest refreshed", addedAt: 100 }]);
+  assert.equal(ids(reimported), "3,2,1");
+  assert.equal(reimported[2].name, "Oldest refreshed");
+  assert.equal(ids(rows), "3,2,1");
+
+  assert.equal(ids(mergeImported(rows, [{ id: "4", addedAt: 400 }])), "4,3,2,1");
+  assert.equal(ids(mergeImported(rows, [{ id: "5", addedAt: 250 }])), "3,5,2,1");
+  assert.equal(ids(mergeImported(rows, [{ id: "1", addedAt: 100 }, { id: "4", addedAt: 400 }])), "4,3,2,1");
+
+  const tied = [{ id: "B", addedAt: 500 }, { id: "A", addedAt: 500 }];
+  assert.equal(ids(mergeImported(tied, [{ id: "A", addedAt: 500, name: "A again" }])), "B,A");
+  assert.equal(ids(mergeImported(tied, [{ id: "C", addedAt: 500 }])), "C,B,A");
+  assert.equal(ids(mergeImported(tied, [{ id: "D", addedAt: 500 }, { id: "C", addedAt: 500 }])), "C,D,B,A");
+  assert.equal(ids(filterAccounts(mergeImported(tied, [{ id: "C", addedAt: 500 }]), { sort: "recent" })), "C,B,A");
+  assert.equal(ids(filterAccounts(mergeImported(tied, [{ id: "C", addedAt: 500 }]), { sort: "oldest" })), "A,B,C");
+
+  const local = applyLocalProfileChange(tied, "A", "favorite", true);
+  assert.equal(local[1].favorite, true);
+  assert.equal(tied[1].favorite, undefined);
+  assert.equal(applyLocalProfileChange(local, "A", "favorite", true)[1], local[1]);
+});
+
+test("discards late list responses after local edits, newer reloads and selection changes", async () => {
+  const guard = createRequestGuard();
+  let releaseInitial;
+  const initial = guard.run(() => new Promise((resolve) => { releaseInitial = resolve; }));
+  let rows = [{ id: "101", favorite: false, tags: [] }, { id: "102", favorite: false, tags: [] }];
+  let selected = "102";
+  rows = applyLocalProfileChange(rows, "102", "favorite", true);
+  let local = false;
+  const edit = guard.run(async () => {
+    local = true;
+    return [{ id: "101", favorite: false, tags: [] }, { id: "102", favorite: true, tags: [] }];
+  });
+  assert.deepEqual(await edit, { ok: true, value: rows });
+  releaseInitial([{ id: "101", favorite: false, tags: [] }]);
+  assert.deepEqual(await initial, { ok: false, stale: true });
+  assert.equal(selected, "102");
+  assert.equal(local, true);
+  assert.equal(rows.find(({ id }) => id === "102").favorite, true);
+
+  const guard2 = createRequestGuard();
+  let releaseOld;
+  let releaseNew;
+  const oldRequest = guard2.run(() => new Promise((resolve) => { releaseOld = resolve; }));
+  const newRequest = guard2.run(() => new Promise((resolve) => { releaseNew = resolve; }));
+  releaseOld([{ id: "old" }]);
+  assert.deepEqual(await oldRequest, { ok: false, stale: true });
+  releaseNew([{ id: "new" }]);
+  assert.deepEqual(await newRequest, { ok: true, value: [{ id: "new" }] });
+
+  const guard3 = createRequestGuard();
+  let rejectOld;
+  const failingOld = guard3.run(() => new Promise((_, reject) => { rejectOld = reject; }));
+  guard3.invalidate();
+  rejectOld(new Error("synthetic late failure"));
+  assert.deepEqual(await failingOld, { ok: false, stale: true });
+  assert.deepEqual(await guard3.run(async () => { throw new Error("current failure"); }),
+    { ok: false, stale: false, error: new Error("current failure") });
+});
