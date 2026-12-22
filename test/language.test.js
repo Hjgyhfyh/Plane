@@ -138,6 +138,7 @@ test("the main window has no untranslated Russian literals and every text key ex
   const mainFiles = [
     "Accounts.jsx", "AccountRefresh.jsx", "LoginMessages.jsx", "PhoneFlag.jsx",
     "PremiumDetails.jsx", "WindowControls.jsx", "ReleaseUpdates.jsx", "LanguageMenu.jsx",
+    "filters.js", "profiles.js", "telegram.js",
   ];
   const keys = new Set();
   for (const file of mainFiles) {

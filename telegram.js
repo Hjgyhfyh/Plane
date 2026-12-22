@@ -56,6 +56,17 @@ function telegramError(error) {
   return new RequestError(502, "TELEGRAM_FAILED");
 }
 
+/**
+ * @param {any} error
+ * @param {string} fallback
+ * @returns {RequestError}
+ */
+function localValidationError(error, fallback) {
+  const code = typeof error?.code === "string" && error.code ? error.code : fallback;
+  const params = error?.params && typeof error.params === "object" && !Array.isArray(error.params) ? error.params : {};
+  return new RequestError(400, code, params);
+}
+
 /** @param {{apiId?: any, apiHash?: any}} [credentials] */
 function validCredentials({ apiId, apiHash } = {}) {
   return Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash);
@@ -172,7 +183,7 @@ export function telegramRoutes({
     try {
       filters = validateSavedFilters(req.body?.filters);
     } catch (error) {
-      throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список сохранённых фильтров.");
+      throw localValidationError(error, "FILTERS_INVALID");
     }
     backups.saveSetting("saved-filters", JSON.stringify(filters));
     res.json({ filters });
@@ -267,47 +278,47 @@ export function telegramRoutes({
   });
   api.post("/accounts/:id/favorite", json({ limit: "1kb" }), (req, res) => {
     const { id } = req.params;
-    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
-    if (typeof req.body?.favorite !== "boolean") throw new RequestError(400, "Укажите состояние избранного.");
+    if (!accountId(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
+    if (typeof req.body?.favorite !== "boolean") throw new RequestError(400, "FAVORITE_STATE_INVALID");
     const profile = backups.setFavorite(id, req.body.favorite);
-    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    if (!profile) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     res.json({ profile });
   });
   api.post("/accounts/:id/tags", json({ limit: "4kb" }), (req, res) => {
     const { id } = req.params;
-    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     let tags;
     try {
       tags = validateTags(req.body?.tags);
     } catch (error) {
-      throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список тегов.");
+      throw localValidationError(error, "TAGS_INVALID");
     }
     const profile = backups.setTags(id, tags);
-    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    if (!profile) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     res.json({ profile });
   });
   api.patch("/accounts/:id/local", json({ limit: "4kb" }), (req, res) => {
     const { id } = req.params;
-    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!accountId(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
     /** @type {{favorite?: boolean, tags?: string[]}} */
     const changes = {};
     if (Object.hasOwn(body, "favorite")) {
-      if (typeof body.favorite !== "boolean") throw new RequestError(400, "Укажите состояние избранного.");
+      if (typeof body.favorite !== "boolean") throw new RequestError(400, "FAVORITE_STATE_INVALID");
       changes.favorite = body.favorite;
     }
     if (Object.hasOwn(body, "tags")) {
       try {
         changes.tags = validateTags(body.tags);
       } catch (error) {
-        throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список тегов.");
+        throw localValidationError(error, "TAGS_INVALID");
       }
     }
     if (changes.favorite === undefined && changes.tags === undefined) {
-      throw new RequestError(400, "Укажите избранное или теги.");
+      throw new RequestError(400, "LOCAL_CHANGES_REQUIRED");
     }
     const profile = backups.setLocal(id, changes);
-    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    if (!profile) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     res.json({ profile });
   });
 

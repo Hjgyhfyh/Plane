@@ -101,10 +101,10 @@ export function hasTextKey(t, key) {
  */
 export function failureMessage(failure, t) {
   if (!failure) return "";
-  if (failure instanceof TypeError || failure.name === "TypeError") return t("errors.PLANE_UNREACHABLE");
   if (typeof failure.code === "string" && failure.code && hasTextKey(t, `errors.${failure.code}`)) {
     return t(`errors.${failure.code}`, failure.params || {});
   }
+  if (failure instanceof TypeError || failure.name === "TypeError") return t("errors.PLANE_UNREACHABLE");
   if (typeof failure.message === "string" && failure.message) return failure.message;
   return t("errors.UNKNOWN_ERROR");
 }

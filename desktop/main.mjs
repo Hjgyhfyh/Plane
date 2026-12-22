@@ -94,6 +94,16 @@ const loginWatcher = createLoginWatcher({
   show: showLoginNotification,
 });
 
+function buildTrayMenu() {
+  const trayText = texts().desktopSettings;
+  return Menu.buildFromTemplate(trayMenuTemplate({
+    onOpen: showWindow,
+    onLock: () => { void lockAndShow(); },
+    onQuit: () => app.quit(),
+    labels: { open: trayText.trayOpen, lock: trayText.trayLock, quit: trayText.trayQuit },
+  }));
+}
+
 function syncTray(enabled) {
   if (!enabled) {
     if (tray) {
@@ -102,21 +112,19 @@ function syncTray(enabled) {
     }
     return true;
   }
-  if (tray) return true;
   try {
-    tray = new Tray(icon);
-    tray.setToolTip("Plane");
-    const trayText = texts().desktopSettings;
-    tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate({
-      onOpen: showWindow,
-      onLock: () => { void lockAndShow(); },
-      onQuit: () => app.quit(),
-      labels: { open: trayText.trayOpen, lock: trayText.trayLock, quit: trayText.trayQuit },
-    })));
-    tray.on("click", showWindow);
-    tray.on("double-click", showWindow);
+    if (!tray) {
+      tray = new Tray(icon);
+      tray.setToolTip("Plane");
+      tray.on("click", showWindow);
+      tray.on("double-click", showWindow);
+    }
+    tray.setContextMenu(buildTrayMenu());
     return true;
   } catch {
+    if (tray) {
+      try { tray.destroy(); } catch { /* Ignore a tray that is already gone. */ }
+    }
     tray = null;
     return false;
   }
@@ -440,6 +448,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!trustedFrame(event, isAppPage) || !validLanguage(locale)) return false;
     uiLocale = locale;
     localeChosen = true;
+    if (tray) syncTray(true);
     return true;
   });
   ipcMain.handle("plane:unlock", (event, password) => unlock(event, password));

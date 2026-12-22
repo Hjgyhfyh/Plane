@@ -25,10 +25,10 @@ export function compareStars(first, second) {
   return left > right ? -1 : left < right ? 1 : 0;
 }
 
-/** @param {Stars | null | undefined} balance @param {string} [locale] */
+/** @param {Stars | null | undefined} balance @param {string} [locale] @returns {string | null} */
 export function formatStars(balance, locale = "ru") {
   const total = starsTotal(balance);
-  if (total === null) return "Недоступно";
+  if (total === null) return null;
   const absolute = total < 0n ? -total : total;
   const whole = absolute / 1_000_000_000n;
   const fraction = String(absolute % 1_000_000_000n).padStart(9, "0").replace(/0+$/, "");

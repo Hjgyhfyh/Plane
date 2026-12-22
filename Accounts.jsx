@@ -51,6 +51,7 @@ import {
   mergeImported,
   normalizeFilters,
   selectedProfile,
+  sortTags,
   TAG_LIMIT,
   TAG_MAX_LENGTH,
   validateSavedFilters,
@@ -161,10 +162,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   }, [locale, i18n.resolvedLanguage]);
   const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
-  const tagOptions = Array.from(new Set([
+  const tagOptions = sortTags([
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
     ...(filters.tag ? [filters.tag] : []),
-  ])).sort((first, second) => first.localeCompare(second, "ru"));
+  ], locale);
   const nav = useRef(null);
   const filtersPanel = useRef(null);
   const fitFiltersPanel = useCallback(() => {
@@ -369,7 +370,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         ...savedFilters,
       ]);
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
       return;
     }
     if (await persistFilterList(next)) {
@@ -817,7 +818,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     </div>
                     <div>
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
-                      <dd>{user.stars ? formatStars(user.stars, locale) : t("common.unavailable")}</dd>
+                      <dd>{formatStars(user.stars, locale) ?? t("common.unavailable")}</dd>
                     </div>
                     {!isInactive(user) && <PremiumDetails user={user} onProfileChange={changeProfile} />}
                   </dl>

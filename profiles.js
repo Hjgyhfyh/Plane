@@ -1,6 +1,6 @@
-function requestError(result, status) {
+function requestError(result, status, fallback = "UNKNOWN_ERROR") {
   const raw = result?.code ?? result?.error;
-  const code = typeof raw === "string" && raw ? raw : "UNKNOWN_ERROR";
+  const code = typeof raw === "string" && raw ? raw : fallback;
   const error = new Error(code);
   return Object.assign(error, {
     status, code, params: result?.params, retryAt: result?.retryAt, scope: result?.scope,
@@ -64,7 +64,10 @@ export async function setTags(id, tags) {
 
 export async function listSavedFilters() {
   const response = await fetch("/api/preferences/filters");
-  if (!response.ok) throw new Error("Не удалось загрузить сохранённые фильтры.");
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw requestError(body, response.status, "FILTERS_LOAD_FAILED");
+  }
   const body = await response.json();
   return Array.isArray(body?.filters) ? body.filters : [];
 }
@@ -76,7 +79,7 @@ export async function saveSavedFilters(filters) {
     body: JSON.stringify({ filters }),
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || "Не удалось сохранить фильтры.");
+  if (!response.ok) throw requestError(body, response.status, "FILTERS_SAVE_FAILED");
   return Array.isArray(body.filters) ? body.filters : [];
 }
 

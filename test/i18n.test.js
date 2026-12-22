@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { i18next, applyLocale, buildResources, failureMessage, localeFromLanguage, normalizeLocale, refreshResultDetail, resources } from "../i18n.js";
 import { languages } from "../language.js";
 import { loginEventText, loginEventTemplates } from "../login-event-text.js";
-import { post } from "../profiles.js";
+import { listSavedFilters, post, saveSavedFilters } from "../profiles.js";
 import { releaseText } from "../release-text.js";
 import { uiText } from "../ui-text.js";
 
@@ -128,6 +128,52 @@ test("successful refresh rows hide OK and non-JSON API errors translate UNKNOWN_
   assert.equal(failureMessage(failed, i18next.getFixedT("en")), "Something went wrong.");
 });
 
+test("coded filter validation and client errors translate for every locale", async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response("<html>Bad Gateway</html>", {
+      status: 503, headers: { "Content-Type": "text/html" },
+    });
+    /** @type {[() => Promise<unknown>, string][]} */
+    const calls = [
+      [() => listSavedFilters(), "FILTERS_LOAD_FAILED"],
+      [() => saveSavedFilters([]), "FILTERS_SAVE_FAILED"],
+    ];
+    for (const [call, code] of calls) {
+      let caught;
+      try {
+        await call();
+      } catch (error) {
+        caught = error;
+      }
+      assert.equal(caught?.code, code);
+      for (const locale of ["ru", "en", "es", "zh-CN"]) {
+        const message = failureMessage(caught, i18next.getFixedT(locale));
+        assert.equal(message, i18next.t(`errors.${code}`, { lng: locale }), locale);
+        if (locale !== "ru") assert.doesNotMatch(message, /[А-Яа-яЁё]/);
+      }
+    }
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      error: "FILTER_NAME_DUPLICATE", code: "FILTER_NAME_DUPLICATE", params: {},
+    }), { status: 400, headers: { "Content-Type": "application/json" } });
+    let coded;
+    try {
+      await saveSavedFilters([]);
+    } catch (error) {
+      coded = error;
+    }
+    assert.equal(coded?.code, "FILTER_NAME_DUPLICATE");
+    assert.equal(failureMessage(coded, i18next.getFixedT("en")), "This filter name is already in use.");
+    const validation = Object.assign(new TypeError("TAG_TOO_LONG"), { code: "TAG_TOO_LONG", params: { max: 32 } });
+    assert.equal(failureMessage(validation, i18next.getFixedT("en")), "Tag is longer than 32 characters.");
+    assert.equal(failureMessage(validation, i18next.getFixedT("es")), "La etiqueta supera los 32 caracteres.");
+    assert.equal(failureMessage(validation, i18next.getFixedT("zh-CN")), "标签超过 32 个字符。");
+    assert.equal(failureMessage(new TypeError("Failed to fetch"), i18next.getFixedT("en")), "Could not connect to Plane.");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("every required server, import and vault code has a translation and the lock bundle stays complete", () => {
   const codes = [
     "LOCAL_ORIGIN_REQUIRED", "STORAGE_CLOSING", "LANGUAGE_UNSUPPORTED", "ACCOUNT_NOT_FOUND", "HISTORY_DESKTOP_ONLY",
@@ -153,6 +199,11 @@ test("every required server, import and vault code has a translation and the loc
     "VAULT_PASSWORD_SHORT", "VAULT_RECOVERY_MISSING", "VAULT_UNLOCK_BUSY", "VAULT_OPEN_FAILED",
     "VAULT_SERVICE_UNAVAILABLE", "VAULT_SERVICE_TIMEOUT", "VAULT_SERVICE_STOPPED", "VAULT_SERVICE_START_FAILED",
     "VAULT_KEY_NOT_RECEIVED", "SQLITE_NOTADB", "SQLITE_CORRUPT", "SQLITE_BUSY", "SQLITE_FULL", "ENOSPC", "EBUSY", "EPERM",
+    "FAVORITE_STATE_INVALID", "LOCAL_CHANGES_REQUIRED", "TAGS_INVALID", "TAGS_LIST_REQUIRED", "TAGS_LIMIT",
+    "TAG_INVALID", "TAG_TOO_LONG", "TAG_CHARACTERS_INVALID", "FILTERS_INVALID", "FILTERS_LIST_INVALID",
+    "FILTERS_LIMIT", "FILTER_INVALID", "FILTER_ID_INVALID", "FILTER_NAME_INVALID", "FILTER_NAME_DUPLICATE",
+    "FILTER_QUERY_INVALID", "FILTER_PREMIUM_INVALID", "FILTER_CONDITIONS_INVALID", "FILTERS_LOAD_FAILED",
+    "FILTERS_SAVE_FAILED",
   ];
   const lockKeys = flatten(uiText.ru.lock).map(([key]) => key).sort();
   for (const locale of ["ru", "en", "es", "zh-CN"]) {

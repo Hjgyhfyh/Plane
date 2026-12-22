@@ -95,4 +95,7 @@ test("tray menu exposes the lock, open and quit commands", () => {
   assert.equal(menu.filter((item) => item.type === "separator").length, 1);
   for (const item of menu) item.click?.();
   assert.deepEqual(called, ["open", "lock", "quit"]);
+  const localized = trayMenuTemplate({ labels: { open: "Open Plane", lock: "Lock vault", quit: "Quit" } });
+  assert.deepEqual(localized.filter((item) => item.type !== "separator").map((item) => item.label),
+    ["Open Plane", "Lock vault", "Quit"]);
 });
