@@ -1,0 +1,204 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync,
+  statfsSync, statSync, writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import Database from "better-sqlite3";
+import { bindBackups } from "./backups.js";
+import { schemaVersion } from "./migrations.js";
+import { databaseKind, vaultPaths } from "./vault-paths.js";
+
+const cipherVersion = "4.22.0 community";
+
+function rawKey(key) {
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("Ключ хранилища Plane отсутствует или повреждён.");
+  return "x'" + key.toString("hex") + "'";
+}
+
+export function openCipher(path, nativeBinding, key, fileMustExist = true) {
+  if (!nativeBinding) throw new Error("Не найден модуль SQLCipher для Plane.");
+  const db = new Database(path, { nativeBinding, fileMustExist });
+  try {
+    db.pragma(`key = "${rawKey(key)}"`);
+    if (db.pragma("cipher_version", { simple: true }) !== cipherVersion) {
+      throw new Error("Установлен несовместимый модуль SQLCipher.");
+    }
+    db.pragma("cipher_memory_security = ON");
+    db.pragma("temp_store = MEMORY");
+    db.pragma("synchronous = FULL");
+    db.prepare("SELECT count(*) FROM sqlite_schema").get();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function validate(db) {
+  if (db.pragma("cipher_integrity_check").length || db.pragma("integrity_check", { simple: true }) !== "ok" ||
+      db.pragma("foreign_key_check").length) {
+    throw new Error("Проверка целостности зашифрованной базы Plane не пройдена.");
+  }
+}
+
+function checkSpace(directory, database) {
+  const size = [database, database + "-wal", database + "-journal"].reduce((total, path) => {
+    return total + (existsSync(path) ? statSync(path, { bigint: true }).size : 0n);
+  }, 0n);
+  const space = statfsSync(directory, { bigint: true });
+  if (space.bavail * space.bsize < size * 3n + 1024n * 1024n) {
+    throw new Error("Освободите место для переноса базы и зашифрованной копии.");
+  }
+}
+
+function legacyExport(database, destination, nativeBinding, key) {
+  const db = new Database(database, { nativeBinding, fileMustExist: true, timeout: 1_000 });
+  try {
+    db.pragma("temp_store = MEMORY");
+    db.pragma("trusted_schema = OFF");
+    db.pragma("locking_mode = EXCLUSIVE");
+    // Closing a WAL database after a successful checkpoint leaves a self-contained source file.
+    if (db.pragma("journal_mode", { simple: true }) === "wal" && db.pragma("wal_checkpoint(TRUNCATE)")[0].busy) {
+      throw new Error("Закройте другой экземпляр Plane перед переносом базы.");
+    }
+    db.pragma("journal_mode = DELETE");
+    if (db.pragma("integrity_check", { simple: true }) !== "ok") {
+      throw new Error("Проверка целостности прежней базы Plane не пройдена.");
+    }
+    closeSync(openSync(destination, "wx", 0o600));
+    db.prepare("ATTACH DATABASE ? AS secured KEY ?").run(destination, rawKey(key));
+    db.transaction(() => {
+      const version = db.pragma("user_version", { simple: true });
+      db.prepare("SELECT sqlcipher_export('secured')").get();
+      db.pragma(`secured.user_version = ${version}`);
+      const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'accounts' AND type = 'table'").get();
+      if (table) {
+        const different = db.prepare(`SELECT EXISTS (SELECT id FROM main.accounts EXCEPT SELECT id FROM secured.accounts)
+          OR EXISTS (SELECT id FROM secured.accounts EXCEPT SELECT id FROM main.accounts)`).pluck().get();
+        if (different) throw new Error("Список аккаунтов в перенесённой базе отличается от исходного.");
+      }
+    }).exclusive();
+    db.exec("DETACH DATABASE secured");
+  } finally {
+    db.close();
+  }
+}
+
+function durableCopy(source, destination) {
+  copyFileSync(source, destination, constants.COPYFILE_EXCL);
+  const fd = openSync(destination, "r+");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function legacyState(database) {
+  const stat = statSync(database, { bigint: true });
+  if (existsSync(database + "-wal") || existsSync(database + "-journal")) {
+    throw new Error("Прежняя база Plane открыта для записи. Закройте другой экземпляр приложения.");
+  }
+  return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
+}
+
+function ensureRestorable(database, nativeBinding, key) {
+  let db;
+  try {
+    db = openCipher(database, nativeBinding, key);
+    const version = db.pragma("user_version", { simple: true });
+    if (version < 0 || version > schemaVersion) {
+      throw new Error(`Версия базы Plane ${version} несовместима с приложением.`);
+    }
+  } catch (error) {
+    if (!["SQLITE_NOTADB", "SQLITE_CORRUPT"].includes(error.code)) throw error;
+  } finally {
+    db?.close();
+  }
+}
+
+function prepareDatabase({ directory, paths, nativeBinding, key, settings, recover, publish }) {
+  const kind = databaseKind(paths.database);
+  if (!recover && kind === "protected") return;
+  if (!recover && existsSync(paths.marker)) throw new Error("Рабочая база Plane отсутствует или повреждена.");
+  if (!recover && kind === "missing" && existsSync(paths.recovery)) {
+    throw new Error("Рабочая база Plane отсутствует. Доступна копия миграции.");
+  }
+  checkSpace(directory, recover ? paths.recovery : paths.database);
+  const work = mkdtempSync(join(directory, ".plane-migration-"));
+  const candidate = join(work, "accounts.sqlite");
+  let sourceState;
+  try {
+    if (recover) {
+      if (kind === "legacy" || !existsSync(paths.recovery)) throw new Error("Восстановление из копии недоступно.");
+      if (kind === "protected") ensureRestorable(paths.database, nativeBinding, key);
+      durableCopy(paths.recovery, candidate);
+    } else if (kind === "legacy") {
+      legacyExport(paths.database, candidate, nativeBinding, key);
+      sourceState = legacyState(paths.database);
+    }
+
+    const db = openCipher(candidate, nativeBinding, key, recover || kind === "legacy");
+    const store = bindBackups(db);
+    try {
+      store.importSettings(settings);
+      validate(db);
+    } finally {
+      store.close();
+    }
+    const reopened = openCipher(candidate, nativeBinding, key);
+    try {
+      validate(reopened);
+    } finally {
+      reopened.close();
+    }
+
+    if (!recover && kind === "legacy") {
+      const snapshot = join(work, "verified-snapshot.sqlite");
+      durableCopy(candidate, snapshot);
+      renameSync(snapshot, paths.recovery);
+    }
+    if (recover && kind === "protected") {
+      durableCopy(paths.database, join(directory, `accounts-before-restore-${randomUUID()}.sqlite`));
+    }
+    if (sourceState && sourceState !== legacyState(paths.database)) {
+      throw new Error("Прежняя база Plane изменилась во время переноса. Закройте другой экземпляр приложения.");
+    }
+    // The original path is replaced only after the new database and recovery copy were closed.
+    publish(candidate, paths.database);
+  } finally {
+    if (dirname(work) === directory) rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+export function openProtectedBackups({
+  directory: path, nativeBinding, key, settings = {}, recover = false, publish = renameSync,
+}) {
+  const directory = resolve(path);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const paths = vaultPaths(directory);
+  const lock = new Database(join(directory, "vault-lock.sqlite"), { timeout: 1_000 });
+  let store;
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    prepareDatabase({ directory, paths, nativeBinding, key, settings, recover, publish });
+    const db = openCipher(paths.database, nativeBinding, key);
+    store = bindBackups(db);
+    if (!existsSync(paths.marker)) writeFileSync(paths.marker, "1\n", { flag: "wx", mode: 0o600, flush: true });
+    return {
+      ...store,
+      close() {
+        try {
+          store.close();
+        } finally {
+          lock.close();
+        }
+      },
+    };
+  } catch (error) {
+    store?.close();
+    lock.close();
+    throw error;
+  }
+}

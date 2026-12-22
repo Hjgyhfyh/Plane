@@ -91,7 +91,9 @@ function splitAccountData(db) {
   db.exec("ALTER TABLE accounts DROP COLUMN session");
 }
 
-const migrations = [splitAccountData];
+const migrations = [splitAccountData, (db) => {
+  db.exec("CREATE TABLE app_settings (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)");
+}];
 export const schemaVersion = migrations.length;
 
 export function migrateAccounts(db) {

@@ -1,19 +1,27 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import Database from "better-sqlite3";
 import { convertToTdata } from "@mtcute/convert";
 import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 import { migrateAccounts } from "./migrations.js";
+import { vaultPaths } from "./vault-paths.js";
 
 export function openBackups(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const db = new Database(join(directory, "accounts.sqlite"));
+  const paths = vaultPaths(directory);
+  if (existsSync(paths.key) || existsSync(paths.marker) || existsSync(paths.recovery)) {
+    throw new Error("Это хранилище защищено. Откройте его в приложении Plane для Windows.");
+  }
+  return bindBackups(new Database(paths.database));
+}
+
+export function bindBackups(db) {
   try {
     db.pragma("foreign_keys = ON");
     db.pragma("secure_delete = ON");
+    db.pragma("trusted_schema = OFF");
     migrateAccounts(db);
     return accountStore(db);
   } catch (error) {
@@ -35,6 +43,19 @@ function accountStore(db) {
   const credentials = db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1");
   const saveCredentials = db.prepare(`INSERT INTO telegram_credentials (id, apiId, apiHash) VALUES (1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET apiId = excluded.apiId, apiHash = excluded.apiHash`);
+  const readSetting = db.prepare("SELECT value FROM app_settings WHERE name = ?").pluck();
+  const insertSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
+    ON CONFLICT(name) DO NOTHING`);
+  const importSettings = db.transaction((settings) => {
+    if (readSetting.get("legacy-settings-imported")) return;
+    const apiId = Number(settings.TELEGRAM_API_ID);
+    const apiHash = settings.TELEGRAM_API_HASH;
+    if (!credentials.get() && Number.isInteger(apiId) && apiId > 0 && apiId <= 0x7fffffff && /^[a-f\d]{32}$/i.test(apiHash)) {
+      saveCredentials.run(apiId, apiHash);
+    }
+    if (settings.PLANE_TELEGRAM_PROXY) insertSetting.run("telegram-proxy", settings.PLANE_TELEGRAM_PROXY);
+    insertSetting.run("legacy-settings-imported", "1");
+  }).immediate;
 
   const writeAccount = db.prepare(`INSERT INTO accounts (id, profile, updated) VALUES (?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET profile = excluded.profile, updated = excluded.updated`);
@@ -109,6 +130,8 @@ function accountStore(db) {
     close: () => db.close(),
     credentials: () => credentials.get(),
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
+    setting: (name) => readSetting.get(name),
+    importSettings,
     save,
     updateProfile,
     setPremiumEnd: (id, date) => setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0,
