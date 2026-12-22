@@ -10,5 +10,8 @@
     "maxNodeModuleJsDepth": 0,
     "types": ["node"]
   },
-  "include": ["catalog-values.js", "plane-paths.js", "premium.js"]
+  "include": [
+    "catalog-values.js", "plane-paths.js", "premium.js",
+    "language.js", "login-event-text.js", "release-text.js", "ui-text.js", "i18n.js"
+  ]
 }
