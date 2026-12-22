@@ -3,10 +3,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerMonitor, safeStorage, session, shell, Tray } from "electron";
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
+import { applyAutoStart, isAutoStartLaunch, loadAppSettings, saveAppSettings } from "./app-settings.mjs";
+import { createLoginWatcher } from "./login-notify.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
+import { trayMenuTemplate } from "./tray.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
 
 const data = planeDataDirectory(true);
@@ -15,9 +18,20 @@ const desktopData = join(data, "desktop");
 mkdirSync(desktopData, { recursive: true, mode: 0o700 });
 app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
+if (process.platform === "win32") {
+  try {
+    app.setToastActivatorCLSID("{7E6B58C4-3B1D-4F2A-9A7E-6D2C4B8F1A20}");
+  } catch {
+    // Electron keeps its generated toast activator when the platform rejects a fixed CLSID.
+  }
+}
 app.setName("Plane");
+const settingsFile = join(desktopData, "settings.json");
+let appSettings = loadAppSettings(settingsFile);
+const autoStartLaunch = isAutoStartLaunch(process.argv);
 
 let window;
+let tray = null;
 let service;
 let stopping = Promise.resolve();
 let origin;
@@ -42,6 +56,58 @@ function trustedFrame(event, page) {
   const contents = window?.webContents;
   return Boolean(contents && event.sender === contents && event.senderFrame &&
     event.senderFrame === contents.mainFrame && page(event.senderFrame.url));
+}
+
+function showWindow() {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  if (!window.isVisible()) window.show();
+  window.focus();
+}
+
+function showLoginNotification({ title, body }) {
+  if (!Notification.isSupported()) return false;
+  const notification = new Notification({ title, body });
+  notification.on("click", showWindow);
+  notification.show();
+  return true;
+}
+
+const loginWatcher = createLoginWatcher({
+  isEnabled: () => appSettings.loginNotifications,
+  show: showLoginNotification,
+});
+
+function syncTray(enabled) {
+  if (!enabled) {
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+    return true;
+  }
+  if (tray) return true;
+  try {
+    tray = new Tray(icon);
+    tray.setToolTip("Plane");
+    tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate({
+      onOpen: showWindow,
+      onLock: () => { void lockAndShow(); },
+      onQuit: () => app.quit(),
+    })));
+    tray.on("click", showWindow);
+    tray.on("double-click", showWindow);
+    return true;
+  } catch {
+    tray = null;
+    return false;
+  }
+}
+
+async function lockAndShow() {
+  loginWatcher.stop();
+  await lockVault().catch(() => {});
+  showWindow();
 }
 
 function startService(desktopToken, key, recover) {
@@ -113,6 +179,7 @@ async function lockVault(navigate = true) {
   generation++;
   origin = null;
   token = null;
+  loginWatcher.stop();
   const closed = stopService();
   if (navigate && window && !window.isDestroyed()) {
     await window.loadURL(lockedPage).catch(() => {});
@@ -204,7 +271,26 @@ async function openWindow() {
   const notifyState = () => contents.send("plane:maximized", window.isMaximized());
   window.on("maximize", notifyState);
   window.on("unmaximize", notifyState);
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (!(autoStartLaunch && appSettings.trayEnabled)) window.show();
+  });
+  window.on("close", (event) => {
+    if (quitting || !appSettings.trayEnabled) return;
+    event.preventDefault();
+    loginWatcher.stop();
+    window.hide();
+    void lockVault().catch(() => {});
+  });
+  window.on("closed", () => loginWatcher.stop());
+  contents.on("render-process-gone", () => loginWatcher.stop());
+  if (!syncTray(appSettings.trayEnabled) && appSettings.trayEnabled) {
+    appSettings = { ...appSettings, trayEnabled: false };
+    try {
+      saveAppSettings(settingsFile, appSettings);
+    } catch {
+      // The next start will retry the disabled default.
+    }
+  }
   contents.on("will-attach-webview", (event) => event.preventDefault());
   for (const eventName of ["will-navigate", "will-redirect"]) {
     contents.on(eventName, (event, url) => { if (!isAppPage(url) && url !== lockedPage) event.preventDefault(); });
@@ -225,10 +311,9 @@ async function openWindow() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (!window || window.isDestroyed()) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+  app.on("second-instance", (_, argv) => {
+    if (isAutoStartLaunch(argv)) return;
+    showWindow();
   });
   ipcMain.on("plane:window", (event, action) => {
     if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return;
@@ -256,6 +341,69 @@ if (!app.requestSingleInstanceLock()) {
     window.setContentProtection(protect);
     return window.isContentProtected() === protect;
   });
+  const settingsSnapshot = () => ({ ...appSettings });
+  const broadcastSettings = () => {
+    if (window && !window.isDestroyed()) window.webContents.send("plane:desktop-settings-changed", settingsSnapshot());
+  };
+  ipcMain.handle("plane:desktop-settings", (event) => {
+    if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return null;
+    return settingsSnapshot();
+  });
+  ipcMain.handle("plane:set-desktop-setting", (event, key, value) => {
+    if (!trustedFrame(event, isAppPage)) {
+      return { settings: settingsSnapshot(), error: "Настройки доступны только в разблокированном Plane." };
+    }
+    if (typeof key !== "string" || !Object.hasOwn(appSettings, key) || typeof value !== "boolean") {
+      return { settings: settingsSnapshot(), error: "Недопустимая настройка." };
+    }
+    if (appSettings[key] === value) return { settings: settingsSnapshot() };
+    const previous = appSettings;
+    const next = { ...appSettings, [key]: value };
+    if (key === "trayEnabled" && !syncTray(value)) {
+      return { settings: settingsSnapshot(), error: "Не удалось добавить значок Plane в область уведомлений." };
+    }
+    if (key === "autoStart") {
+      const applied = applyAutoStart(value, {
+        platform: process.platform,
+        executablePath: process.execPath,
+        setLoginItemSettings: (options) => app.setLoginItemSettings(options),
+      });
+      if (!applied) {
+        return { settings: settingsSnapshot(), error: "Не удалось изменить автозапуск Plane." };
+      }
+    }
+    try {
+      saveAppSettings(settingsFile, next);
+    } catch {
+      if (key === "trayEnabled") syncTray(previous.trayEnabled);
+      if (key === "autoStart") {
+        applyAutoStart(previous.autoStart, {
+          platform: process.platform,
+          executablePath: process.execPath,
+          setLoginItemSettings: (options) => app.setLoginItemSettings(options),
+        });
+      }
+      return { settings: settingsSnapshot(), error: "Не удалось сохранить настройку." };
+    }
+    appSettings = next;
+    broadcastSettings();
+    return { settings: settingsSnapshot() };
+  });
+  ipcMain.on("plane:quit", (event) => {
+    if (trustedFrame(event, isAppPage)) app.quit();
+  });
+  ipcMain.handle("plane:login-watch-start", (event, accountId, locale) => {
+    if (!trustedFrame(event, isAppPage)) return null;
+    return loginWatcher.start(accountId, locale);
+  });
+  ipcMain.on("plane:login-watch-stop", (event, sessionToken) => {
+    if (!trustedFrame(event, (url) => isAppPage(url) || url === lockedPage)) return;
+    loginWatcher.stop(Number.isInteger(sessionToken) ? sessionToken : undefined);
+  });
+  ipcMain.on("plane:login-event", (event, accountId, id) => {
+    if (!trustedFrame(event, isAppPage)) return;
+    loginWatcher.notify(accountId, id);
+  });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;
     return {
@@ -276,6 +424,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    loginWatcher.stop();
     void lockVault(false).finally(() => app.quit());
   });
 }

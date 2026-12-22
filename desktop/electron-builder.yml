@@ -17,4 +17,5 @@ nsis:
   oneClick: true
   perMachine: false
   createDesktopShortcut: true
+  createStartMenuShortcut: true
 publish: null
