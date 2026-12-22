@@ -32,10 +32,11 @@ export function pauseFailure(pause) {
 
 export function floodWait(error, now) {
   const text = error?.text || error?.message || "";
-  const typed = tl.RpcError.is(error, "FLOOD_WAIT_%d") || tl.RpcError.is(error, "FLOOD_PREMIUM_WAIT_%d");
+  const typed = tl.RpcError.is(error, "FLOOD_WAIT_%d") ? "FLOOD_WAIT"
+    : tl.RpcError.is(error, "FLOOD_PREMIUM_WAIT_%d") ? "FLOOD_PREMIUM_WAIT" : null;
   const match = /\b(FLOOD_(?:PREMIUM_)?WAIT)(?:_(\d+))?\b/.exec(text);
   if (!typed && !match && error?.code !== 420) return null;
-  const code = match?.[1] || "FLOOD_WAIT";
+  const code = typed || match?.[1] || "FLOOD_WAIT";
   const seconds = typed ? error.seconds : Number(match?.[2]);
   const deadline = now + Math.max(1, seconds) * 1000;
   const known = Number.isSafeInteger(seconds) && seconds >= 0 && deadline <= 8.64e15;

@@ -66,11 +66,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
       }
       const chosen = [...new Set(["profile", ...fields])].sort();
       const selected = ids && new Set(ids);
-      const signature = JSON.stringify([selected ? [...selected].sort() : null, chosen, stale]);
-      if (active && !active.done) {
-        if (active.signature === signature) return view(active);
-        throw new RequestError(409, "Дождитесь завершения текущей проверки.");
-      }
+      const requestedIds = selected ? [...selected].sort() : null;
       const now = queue.now();
       const accounts = [];
       const results = [];
@@ -88,8 +84,19 @@ export function createRefreshJobs({ backups, queue, refresh }) {
         }
       }
       for (const id of selected ?? []) results.push({ id, state: "skipped", code: "SESSION_CHANGED" });
+      const snapshot = JSON.stringify([
+        requestedIds, chosen, stale,
+        accounts.map(({ id, version, fields: due }) => ({ id, version, fields: due }))
+          .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        results.map(({ id, state, code }) => ({ id, state, code: code ?? null }))
+          .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      ]);
+      if (active && !active.done) {
+        if (active.signature === snapshot) return view(active);
+        throw new RequestError(409, "Состав, версии сессий или поля проверки изменились. Дождитесь завершения текущей проверки и повторите.");
+      }
       const job = {
-        id: randomUUID(), signature, controller: new AbortController(), total: accounts.length + results.length,
+        id: randomUUID(), signature: snapshot, controller: new AbortController(), total: accounts.length + results.length,
         current: null, etaMs: accounts.length * (queue.interval + 1_000), results, done: !accounts.length,
       };
       active = job;

@@ -530,6 +530,73 @@ test("idle catalogue reads are local and an auxiliary FLOOD_WAIT preserves 2FA a
   assert.deepEqual(updated.stars, { amount: "20", nanos: 1 });
 });
 
+test("does not merge a refresh batch after an account session version changes", async (t) => {
+  const calls = [];
+  let release;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method, _, id) => {
+    if (method === "getMe" && id === 101 && !release) {
+      return new Promise((resolve) => {
+        release = () => resolve({ id: 101, firstName: "Old version", raw: {} });
+      });
+    }
+  }));
+  const job = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  try {
+    await eventually(() => release);
+    const db = new Database(join(plane.directory, "accounts.sqlite"));
+    try {
+      db.prepare("UPDATE account_sessions SET version = 'synthetic-version-2' WHERE account_id = ?").run("101");
+    } finally { db.close(); }
+    const conflict = await plane.api("accounts/refresh", {
+      method: "POST", data: { ids: ["101"], fields: ["profile"] },
+    });
+    assert.equal(conflict.status, 409);
+    assert.notEqual(conflict.body.id, job.id);
+  } finally { release?.(); }
+  const first = await plane.done(job.id);
+  assert.equal(first.results[0].code, "SESSION_CHANGED");
+  const retry = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  assert.notEqual(retry.id, job.id);
+  const second = await plane.done(retry.id);
+  assert.equal(second.results[0].state, "updated");
+  assert.equal((await plane.api("accounts")).body.find(({ id }) => id === "101").name, "Checked 101");
+});
+
+test("does not merge refresh-all when an account is added while the batch is active", async (t) => {
+  const calls = [];
+  let release;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method, _, id) => {
+    if (method === "getMe" && id === 101 && !release) {
+      return new Promise((resolve) => {
+        release = () => resolve({ id: 101, firstName: "First", raw: {} });
+      });
+    }
+  }));
+  const job = await plane.refresh({});
+  assert.equal(job.total, 1);
+  try {
+    await eventually(() => release);
+    const store = openBackups(plane.directory);
+    try {
+      store.save({
+        id: "102", name: "Added meanwhile", twoFactor: true, sessionHealth: { state: "active", checkedAt: 123 },
+      }, writeStringSession(fixtureSession(2)), { twoFactor: 123 });
+    } finally { store.close(); }
+    const conflict = await plane.api("accounts/refresh", { method: "POST", data: {} });
+    assert.equal(conflict.status, 409);
+    assert.notEqual(conflict.body.id, job.id);
+  } finally { release?.(); }
+  const first = await plane.done(job.id);
+  assert.equal(first.total, 1);
+  assert.deepEqual(first.results.map(({ id, state }) => [id, state]), [["101", "updated"]]);
+  const retry = await plane.refresh({});
+  assert.notEqual(retry.id, job.id);
+  assert.equal(retry.total, 2);
+  const second = await plane.done(retry.id);
+  assert.deepEqual(second.results.map(({ id, state }) => [id, state]).sort(),
+    [["101", "updated"], ["102", "updated"]]);
+});
+
 test("deduplicates batches and aborts active SDK work when the account is deleted", async (t) => {
   const calls = [];
   let sdkSignal;
@@ -837,6 +904,17 @@ test("renews leases past 120 seconds and releases only the owner's lock", async 
     first.close();
     second.close();
   }
+});
+
+test("reads seconds and keeps the code of normalized typed Telegram flood errors", () => {
+  const normal = tl.RpcError.fromTl({ errorCode: 420, errorMessage: "FLOOD_WAIT_12" });
+  const premium = tl.RpcError.fromTl({ errorCode: 420, errorMessage: "FLOOD_PREMIUM_WAIT_7" });
+  assert.equal(normal.text, "FLOOD_WAIT_%d");
+  assert.equal(premium.text, "FLOOD_PREMIUM_WAIT_%d");
+  assert.deepEqual(floodWait(normal, 100), { code: "FLOOD_WAIT", retryAt: 12_100, scope: "global" });
+  assert.deepEqual(floodWait(premium, 100), { code: "FLOOD_PREMIUM_WAIT", retryAt: 7_100, scope: "global" });
+  const unknown = tl.RpcError.fromTl({ errorCode: 420, errorMessage: "FLOOD_WAIT" });
+  assert.deepEqual(floodWait(unknown, 100), { code: "FLOOD_WAIT_UNKNOWN", retryAt: null, scope: "global" });
 });
 
 test("shares identical SDK work until the last subscriber cancels", async (t) => {
