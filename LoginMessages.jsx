@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Copy, Eye, EyeOff } from "lucide-react";
 import { loginEventAge, loginEventText } from "./login-event-text.js";
 
 const pollInterval = 10_000;
@@ -104,8 +104,11 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
   const [protectedWindow, setProtectedWindow] = useState(null);
   const [opening, setOpening] = useState(null);
   const [revealed, setRevealed] = useState(null);
+  const [desktopSettings, setDesktopSettings] = useState(null);
+  const [copied, setCopied] = useState(null);
   const poll = useRef(null);
   const disclosure = useRef(null);
+  const knownEvents = useRef(null);
 
   const hideCode = useCallback((update = true) => {
     const current = disclosure.current;
@@ -115,17 +118,35 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
     if (update) {
       setOpening(null);
       setRevealed(null);
+      setCopied(null);
     }
   }, []);
 
   const stop = useCallback((update = true) => {
     const current = poll.current;
     poll.current = null;
+    knownEvents.current = null;
     current?.controller.abort();
     clearTimeout(current?.timer);
+    if (desktop && current?.session != null) desktop.stopLoginWatch?.(current.session);
     hideCode(update);
     if (update) setRunning(false);
-  }, [hideCode]);
+  }, [desktop, hideCode]);
+
+  useEffect(() => {
+    let active = true;
+    if (!desktop?.desktopSettings) return;
+    desktop.desktopSettings().then((settings) => {
+      if (active) setDesktopSettings(settings);
+    }).catch(() => {});
+    const unsubscribe = desktop.onDesktopSettings?.((settings) => {
+      if (active) setDesktopSettings(settings);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [desktop]);
 
   useEffect(() => {
     let active = true;
@@ -167,11 +188,18 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
 
   function start() {
     if (poll.current || pause || inactive || !foreground()) return;
-    const current = { controller: new AbortController(), timer: undefined };
+    const current = { controller: new AbortController(), timer: undefined, session: null };
     poll.current = current;
+    knownEvents.current = null;
     setRunning(true);
     setIssue(null);
     setEvents(null);
+    const watching = desktop?.startLoginWatch
+      ? Promise.resolve().then(() => desktop.startLoginWatch(accountId, locale)).then((session) => {
+          if (poll.current === current) current.session = session;
+          else if (session != null) desktop.stopLoginWatch?.(session);
+        }).catch(() => {})
+      : Promise.resolve();
     async function read() {
       if (poll.current !== current) return;
       if (!foreground()) {
@@ -190,6 +218,13 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
           return;
         }
         const rows = safeMetadata(result.events);
+        const known = knownEvents.current;
+        if (known) {
+          for (const { id } of rows) {
+            if (!known.has(id)) desktop?.notifyLoginEvent?.(accountId, id);
+          }
+        }
+        knownEvents.current = new Set(rows.map(({ id }) => id));
         if (disclosure.current && !rows.some(({ id, canReveal }) => id === disclosure.current.id && canReveal)) hideCode();
         setEvents(rows);
         setNow(Date.now());
@@ -200,7 +235,17 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
         setIssue(pollingIssue(error));
       }
     }
-    void read();
+    void watching.then(read);
+  }
+
+  async function copyRevealedCode() {
+    if (!revealed?.code || desktopSettings?.copyLoginCode !== true) return;
+    try {
+      await navigator.clipboard.writeText(revealed.code);
+      setCopied(revealed.id);
+    } catch {
+      // Keep the code hidden from error output.
+    }
   }
 
   async function reveal(id) {
@@ -265,6 +310,11 @@ export function LoginMessages({ accountId, locale, pause, inactive }) {
                 )}
                 {showSecret && <span className="login-secret" onCopy={(event) => event.preventDefault()}
                   onContextMenu={(event) => event.preventDefault()}>{revealed.code}</span>}
+                {showSecret && desktopSettings?.copyLoginCode === true && (
+                  <button type="button" className="login-message-code login-code-copy" onClick={() => void copyRevealedCode()}>
+                    <Copy aria-hidden="true" />{copied === revealed.id ? text.copied : text.copyCode}
+                  </button>
+                )}
               </li>
             );
           })}

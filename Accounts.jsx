@@ -20,6 +20,7 @@ import {
   UploadCloud,
   Ghost,
   CircleAlert,
+  SlidersHorizontal,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
@@ -28,6 +29,7 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
+import { DesktopSettings } from "./DesktopSettings.jsx";
 import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
@@ -279,6 +281,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         onChange={changeLanguage} disabled={savingLanguage}>
         {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
       </select>
+      {desktop && (
+        <button type="button" className="api-settings-button desktop-settings-button" aria-label="Настройки приложения"
+          title="Настройки приложения" onClick={() => modal("desktop-settings")}><SlidersHorizontal aria-hidden="true" /></button>
+      )}
       {configured && (
         <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
           title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -579,6 +585,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               dialog.current.close();
               toast("Настройки сохранены");
             }} />
+          </>
+        )}
+        {mode === "desktop-settings" && (
+          <>
+            <h2 id="account-dialog-title">Настройки приложения</h2>
+            <DesktopSettings />
           </>
         )}
         <div role="status">{note}</div>

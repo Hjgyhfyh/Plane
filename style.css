@@ -723,6 +723,9 @@ nav .account-item {
 .login-message-code:hover {
   background: #ffffff30;
 }
+.login-code-copy {
+  letter-spacing: normal;
+}
 .login-message-code svg {
   width: 14px;
   height: 14px;
@@ -1431,4 +1434,79 @@ nav button:focus-visible {
   font: inherit;
   font-size: 12px;
   -webkit-app-region: no-drag;
+}
+.desktop-settings {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  text-align: left;
+}
+.desktop-settings > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.desktop-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass-clear);
+  cursor: pointer;
+}
+.desktop-setting:hover {
+  border-color: var(--glass-edge-hover);
+}
+.desktop-setting:has(input:focus-visible) {
+  outline: 2px solid #c9c1ff;
+  outline-offset: -2px;
+}
+.desktop-setting input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 2px 0 0;
+  accent-color: #c9c1ff;
+}
+.desktop-setting input[aria-busy="true"] {
+  opacity: 0.6;
+}
+.desktop-setting-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.desktop-setting-label {
+  color: #f1eef8;
+  font-size: 13px;
+  font-weight: 500;
+}
+.desktop-setting-hint {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.desktop-settings .desktop-quit {
+  justify-self: start;
+  min-height: 36px;
+  margin-top: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-clear);
+  box-shadow: var(--glass-light);
+  color: #e6e2f0;
+  font-size: 13px;
+}
+.desktop-settings .desktop-quit:hover {
+  border-color: var(--glass-edge-hover);
+  background: var(--glass-control);
+}
+.desktop-settings .form-error {
+  margin: 0;
+  color: #ffb3c1;
+  font-size: 13px;
 }
