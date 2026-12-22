@@ -74,9 +74,18 @@ async function readBundledSources() {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
+  let desktopNames = [];
+  try {
+    desktopNames = (await readdir(join(source, "desktop"), { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /^[\w-]+\.(?:jsx?|css|html)$/.test(entry.name))
+      .map((entry) => entry.name).sort();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const files = await Promise.all([
     ...names.map(async (name) => [name, await readFile(join(source, name))]),
     ...publicNames.map(async (name) => [`public/${name}`, await readFile(join(source, "public", name))]),
+    ...desktopNames.map(async (name) => [`desktop/${name}`, await readFile(join(source, "desktop", name))]),
   ]);
   const hash = createHash("sha256");
   for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);

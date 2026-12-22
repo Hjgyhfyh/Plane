@@ -38,12 +38,12 @@
   background: var(--glass-clear, linear-gradient(155deg, #f8f2ff16, #f5eeff06 55%, #c3baff0d));
 }
 .window-controls button:last-child:hover {
-  border-color: #ffc0ca43;
-  background: #ff6c8230;
-  color: #ffe4e8;
+  border-color: var(--danger-border, #ffc0ca43);
+  background: var(--danger-bg, #ff6c8230);
+  color: var(--danger, #ffe4e8);
 }
 .window-controls button:focus-visible {
-  outline: 2px solid #c9c1ff;
+  outline: 2px solid var(--focus-ring, #c9c1ff);
   outline-offset: -2px;
 }
 .window-controls button:active {

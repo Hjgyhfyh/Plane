@@ -93,8 +93,8 @@ test("the locked desktop header reuses the main window controls within strict CS
     "transition: transform 0.18s, background-color 0.18s, border-color 0.18s",
   ]);
   includesAll(rule(sharedCss, ".window-controls button:hover"), ["background: var(--glass-clear, linear-gradient(155deg, #f8f2ff16, #f5eeff06 55%, #c3baff0d))"]);
-  includesAll(rule(sharedCss, ".window-controls button:last-child:hover"), ["border-color: #ffc0ca43", "background: #ff6c8230", "color: #ffe4e8"]);
-  includesAll(rule(sharedCss, ".window-controls button:focus-visible"), ["outline: 2px solid #c9c1ff", "outline-offset: -2px"]);
+  includesAll(rule(sharedCss, ".window-controls button:last-child:hover"), ["border-color: var(--danger-border, #ffc0ca43)", "background: var(--danger-bg, #ff6c8230)", "color: var(--danger, #ffe4e8)"]);
+  includesAll(rule(sharedCss, ".window-controls button:focus-visible"), ["outline: 2px solid var(--focus-ring, #c9c1ff)", "outline-offset: -2px"]);
   includesAll(rule(sharedCss, ".window-controls button:active"), ["transform: scale(0.97)"]);
   includesAll(rule(sharedCss, ".window-controls svg"), ["width: 13px", "height: 13px", "flex: none", "stroke-width: 1.7"]);
   assert.match(sharedCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.window-controls button\s*\{\s*transition:\s*none;/);

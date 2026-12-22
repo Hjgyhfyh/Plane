@@ -21,7 +21,6 @@ function helloError(code, message) {
 }
 
 /** @param {unknown} value @param {number} length @returns {Buffer | null} */
-/** @param {unknown} value @param {number} length @returns {Buffer | null} */
 function decodeBase64(value, length) {
   if (typeof value !== "string") return null;
   const buffer = Buffer.from(value, "base64");
@@ -103,10 +102,6 @@ async function availability() {
 }
 
 /**
- * @param {Buffer} secret
- * @returns {Promise<{ keyName: string, wrapped: string }>}
- */
-/**
  * @param {unknown} secret
  * @returns {Promise<{ keyName: string, wrapped: string }>}
  */
@@ -122,10 +117,6 @@ async function protectSecret(secret) {
   return { keyName: result.keyName, wrapped: result.ciphertext };
 }
 
-/**
- * @param {{ keyName?: unknown, wrapped?: unknown }} [secret]
- * @returns {Promise<Buffer>}
- */
 /**
  * @param {{ keyName?: unknown, wrapped?: unknown }} [secret]
  * @returns {Promise<Buffer>}

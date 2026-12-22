@@ -712,7 +712,7 @@ test("the installed application persists the appearance theme on the lock screen
     await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
     await page.waitForURL(/\/locked\.html$/);
     assert.equal(await pageTheme(page), "violet");
-    assert.equal(await pageColor(page), "rgb(17, 18, 30)");
+    assert.equal(await pageColor(page), "rgb(12, 13, 22)");
   } finally {
     await app.close();
   }
@@ -722,7 +722,7 @@ test("the installed application persists the appearance theme on the lock screen
     let page = await app.firstWindow();
     await page.waitForURL(/\/locked\.html$/);
     assert.equal(await pageTheme(page), "violet");
-    assert.equal(await pageColor(page), "rgb(17, 18, 30)");
+    assert.equal(await pageColor(page), "rgb(12, 13, 22)");
     assert.match(await windowColor(app), /11121e/);
     await unlock(page, false);
     await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
