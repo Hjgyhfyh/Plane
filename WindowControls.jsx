@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, LockKeyhole, Minus, Square, X } from "lucide-react";
 
 export function WindowControls() {
   const [maximized, setMaximized] = useState(false);
@@ -10,6 +10,9 @@ export function WindowControls() {
     <>
       <div className="desktop-drag" aria-hidden="true" />
       <div className="window-controls" role="group" aria-label="Управление окном">
+        <button type="button" onClick={controls.lock} aria-label="Заблокировать хранилище" title="Заблокировать хранилище">
+          <LockKeyhole aria-hidden="true" />
+        </button>
         <button type="button" onClick={controls.minimize} aria-label="Свернуть" title="Свернуть">
           <Minus aria-hidden="true" />
         </button>

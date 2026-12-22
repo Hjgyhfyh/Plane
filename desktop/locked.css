@@ -1,0 +1,69 @@
+:root {
+  color-scheme: dark;
+  font: 15px "Segoe UI", sans-serif;
+  color: #f0eef7;
+  background: #11121e;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 18px;
+  -webkit-app-region: drag;
+}
+header button {
+  min-width: 35px;
+  font-size: 19px;
+  -webkit-app-region: no-drag;
+}
+main {
+  width: min(390px, calc(100vw - 64px));
+  align-self: center;
+  justify-self: center;
+  padding: 0 0 28px;
+}
+h1 {
+  font-size: 26px;
+  margin: 0 0 18px;
+}
+form {
+  display: grid;
+  gap: 8px;
+}
+p {
+  margin: 0 0 8px;
+  color: #c4bfd7;
+}
+#error {
+  color: #ffb1bf;
+}
+input, button {
+  border: 1px solid #49445c;
+  border-radius: 9px;
+  padding: 8px 10px;
+  color: inherit;
+  font: inherit;
+  background: #242236;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+button#submit {
+  background: #66569c;
+}

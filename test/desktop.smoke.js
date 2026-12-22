@@ -1,26 +1,55 @@
 import assert from "node:assert/strict";
 import { access, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
 import { _electron as electron } from "playwright";
 import { openBackups } from "../backups.js";
-import { fixtureCredentials, temporaryDirectory } from "./fixtures.js";
+import { databaseKind, vaultPaths } from "../vault-paths.js";
+import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
+import { writeStringSession } from "@mtcute/core/utils.js";
+
+const masterPassword = "Synthetic Windows test password";
+
+async function unlock(page, setup) {
+  await page.waitForURL(/\/locked\.html$/);
+  await page.getByLabel("Мастер-пароль", { exact: true }).fill(masterPassword);
+  if (setup) await page.getByLabel("Повторите мастер-пароль").fill(masterPassword);
+  await page.getByRole("button", { name: setup ? "Создать хранилище" : "Разблокировать" }).click();
+  await page.waitForURL(/^http:\/\/127\.0\.0\.1:/, { timeout: 15_000 }).catch(async (error) => {
+    const text = await page.locator("#error").textContent().catch(() => "");
+    throw new Error(text ? "Desktop unlock failed: " + text : error.message);
+  });
+}
+
+async function disconnected(url) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      await fetch(url, { signal: AbortSignal.timeout(300) });
+    } catch (error) {
+      if (error.cause?.code === "ECONNREFUSED" || error.cause?.code === "ECONNRESET") return;
+    }
+    await wait(100);
+  }
+  assert.fail("The locked desktop service still accepts HTTP connections");
+}
 
 test("packaged Windows application opens an isolated catalogue at 125% and 150%", {
   skip: process.platform !== "win32",
   timeout: 90_000,
 }, async (t) => {
   assert.ok((await readdir("release")).some((file) => /^Plane-Setup-.*-x64\.exe$/i.test(file)));
-  const executablePath = resolve("release/win-unpacked/Plane.exe");
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
   await access(executablePath);
   const directory = await temporaryDirectory(t);
   const backups = openBackups(directory);
   try {
     backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
-    for (const [id, name] of [["101", "Первый тестовый"], ["102", "Второй тестовый"]]) {
+    for (const [index, name] of ["Первый тестовый", "Второй тестовый"].entries()) {
+      const id = String(101 + index);
       backups.save({
-        id, name, premium: false, sessionHealth: { state: "inactive", reason: "Синтетическая запись" },
-      }, "synthetic-session-" + id);
+        id, name, premium: false, sessionHealth: { state: "active", checkedAt: 123 },
+      }, writeStringSession(fixtureSession(index + 1)));
     }
   } finally {
     backups.close();
@@ -34,7 +63,8 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
     });
     try {
       const page = await app.firstWindow();
-      assert.match(page.url(), /^http:\/\/127\.0\.0\.1:/);
+      await unlock(page, scale === 1.25);
+      assert.equal(databaseKind(vaultPaths(directory).database), "protected");
       const second = page.getByRole("button", { name: /Второй тестовый/ }).first();
       await second.focus();
       await second.press("End");
@@ -44,6 +74,40 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
       assert.equal(await page.evaluate(() => window.devicePixelRatio), scale);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       await access(join(directory, "desktop"));
+      if (scale === 1.25) {
+        let finish;
+        const resume = new Promise((resolve) => { finish = resolve; });
+        const job = { id: "synthetic-refresh", total: 1, current: { id: "102", name: "Второй тестовый" }, results: [], done: false };
+        await page.route("**/api/accounts/refresh", (route) => route.fulfill({ json: job, status: 202 }));
+        await page.route("**/api/accounts/refresh/synthetic-refresh", async (route) => {
+          await resume;
+          await route.fulfill({ json: { ...job, current: null, results: [{ id: "102", state: "updated" }], done: true } });
+        });
+        try {
+          await page.getByRole("button", { name: "Обновить все", exact: true }).click();
+          await page.getByRole("button", { name: "Остановить" }).waitFor();
+          await page.getByRole("button", { name: /Первый тестовый/ }).first().click();
+          finish();
+          await page.getByText("Результаты (1)").waitFor();
+          await page.getByRole("heading", { name: "Первый тестовый" }).waitFor();
+        } finally {
+          finish();
+        }
+      }
+
+      const prior = new URL("/api/accounts", page.url()).href;
+      const exportUrl = new URL("/api/accounts/101/backup/session", page.url()).href;
+      if (scale === 1.25) await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+      else await app.evaluate(({ powerMonitor }) => powerMonitor.emit("suspend"));
+      await page.waitForURL(/\/locked\.html$/);
+      await disconnected(prior);
+      await assert.rejects(() => fetch(exportUrl, { method: "POST", signal: AbortSignal.timeout(500) }));
+
+      await page.getByLabel("Мастер-пароль", { exact: true }).fill("Wrong synthetic password");
+      await page.getByRole("button", { name: "Разблокировать" }).click();
+      await page.getByText(/Неверный мастер-пароль/).waitFor();
+      await unlock(page, false);
+      await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
     } finally {
       await app.close();
     }

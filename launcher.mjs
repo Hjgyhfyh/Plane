@@ -1,7 +1,7 @@
 import { execFile, fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants, createWriteStream } from "node:fs";
+import { constants, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
+import { vaultPaths } from "./vault-paths.js";
 
 const repository = "Hjgyhfyh/Plane";
 const branch = "main";
@@ -263,6 +264,10 @@ function openBrowser(url) {
 }
 
 async function main() {
+  const { key, marker, recovery } = vaultPaths(data);
+  if ([key, marker, recovery].some((file) => existsSync(file))) {
+    throw new Error("Это хранилище защищено. Запустите установленное приложение Plane для Windows.");
+  }
   const lock = createServer((socket) => socket.end(address && server ? address : ""));
   lock.listen(pipePath);
   try {

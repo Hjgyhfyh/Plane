@@ -16,16 +16,16 @@ export async function readSettings(file) {
 }
 
 export async function startPlane({
-  directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions,
+  directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions, protectedStore,
 } = {}) {
   const settings = await readSettings(settingsFile);
-  const backups = openBackups(directory);
+  const backups = protectedStore ?? openBackups(directory);
   let vite;
   const telegram = telegramRoutes({
     backups,
     clientFactory,
     queueOptions,
-    proxyUrl: settings.PLANE_TELEGRAM_PROXY,
+    proxyUrl: backups.setting("telegram-proxy") ?? settings.PLANE_TELEGRAM_PROXY,
     environmentCredentials: {
       apiId: Number(settings.TELEGRAM_API_ID),
       apiHash: settings.TELEGRAM_API_HASH || "",

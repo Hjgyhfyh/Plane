@@ -1,7 +1,10 @@
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { planeDataDirectory } from "../plane-paths.js";
-import { startPlane } from "../plane-server.js";
+import { readSettings, startPlane } from "../plane-server.js";
+import { openProtectedBackups } from "../vault-storage.js";
+import { vaultPaths } from "../vault-paths.js";
 
 const data = planeDataDirectory(true);
 let server;
@@ -11,17 +14,48 @@ process.once("disconnect", () => {
   else process.exit(0);
 });
 
-process.once("message", async ({ token }) => {
+process.once("message", async ({ token, keyBytes, recover }) => {
+  let key;
   try {
+    if (typeof token !== "string" || !Array.isArray(keyBytes) || keyBytes.length !== 32 ||
+        keyBytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+      throw new Error("Служба Plane не получила ключ хранилища.");
+    }
+    key = Buffer.from(keyBytes);
+    keyBytes.fill(0);
+    const settings = existsSync(vaultPaths(data).marker) ? {} : await readSettings(join(data, ".env"));
+    let protectedStore;
+    try {
+      protectedStore = openProtectedBackups({
+        directory: data, nativeBinding: join(dirname(process.execPath), "sqlcipher.node"), key, settings, recover,
+      });
+    } finally {
+      key.fill(0);
+    }
     server = await startPlane({
       directory: data,
-      settingsFile: join(data, ".env"),
+      protectedStore,
       assets: fileURLToPath(new URL("../dist", import.meta.url)),
       port: 0,
       desktopToken: token,
     });
     process.send({ port: server.address().port });
   } catch (error) {
-    process.send({ error: error.message }, () => process.exit(1));
+    const errors = {
+      SQLITE_NOTADB: "Не удалось открыть зашифрованную базу. Проверьте ключ или восстановите копию миграции.",
+      SQLITE_CORRUPT: "База Plane повреждена. Восстановите копию миграции.",
+      SQLITE_BUSY: "Хранилище Plane занято. Закройте другой экземпляр приложения.",
+      SQLITE_FULL: "На диске недостаточно места для базы Plane.",
+      ENOSPC: "На диске недостаточно места для базы Plane.",
+      EBUSY: "Файл базы занят. Закройте другой экземпляр Plane.",
+      EPERM: "Plane не удалось заменить файл базы. Проверьте, закрыт ли другой экземпляр приложения.",
+    };
+    const message = errors[error.code] || (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message);
+    if (process.connected) process.send({ error: message }, () => process.exit(1));
+    else process.exit(1);
+  } finally {
+    key?.fill(0);
   }
 });
+
+process.send?.({ ready: true });

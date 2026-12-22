@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>Хранилище Plane</title>
+    <link rel="stylesheet" href="locked.css">
+    <script defer src="locked.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Plane</strong>
+      <div>
+        <button type="button" id="minimize" aria-label="Свернуть">−</button>
+        <button type="button" id="close" aria-label="Закрыть Plane">×</button>
+      </div>
+    </header>
+    <main>
+      <h1 id="title">Хранилище заблокировано</h1>
+      <form id="unlock">
+        <p id="setup" hidden>Создайте мастер-пароль из 12 или более символов. Plane не сможет восстановить пароль.</p>
+        <label for="password">Мастер-пароль</label>
+        <input id="password" type="password" maxlength="1024" autocomplete="current-password" required autofocus>
+        <label id="confirm-label" for="confirm" hidden>Повторите мастер-пароль</label>
+        <input id="confirm" type="password" maxlength="1024" autocomplete="new-password" hidden>
+        <p id="legacy" hidden>В старом файле .env могут оставаться реквизиты Telegram и прокси.</p>
+        <div class="actions">
+          <button type="submit" id="submit" disabled>Разблокировать</button>
+          <button type="submit" id="recover" hidden>Восстановить копию миграции</button>
+        </div>
+        <p id="error" role="alert"></p>
+      </form>
+    </main>
+  </body>
+</html>

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { buildSqlCipher } from "./build-sqlcipher.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const project = resolve(tools, "..");
@@ -17,9 +18,9 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 const electron = createRequire(import.meta.url)("electron");
 const env = { ...process.env };
 
-function run(node, script, args, cwd) {
+function run(node, script, args, cwd, overrides = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(node, [script, ...args], { cwd, env, stdio: "inherit", windowsHide: true });
+    const child = spawn(node, [script, ...args], { cwd, env: { ...env, ...overrides }, stdio: "inherit", windowsHide: true });
     child.once("error", reject);
     child.once("close", (code) => {
       if (code === 0) resolve();
@@ -56,12 +57,15 @@ try {
     "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js", "migrations.js",
     "backup-import.js", "import-formats.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
     "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
+    "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
+    "desktop/locked.html", "desktop/locked.css", "desktop/locked.js",
     "desktop/main.mjs", "desktop/preload.cjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];
   await Promise.all(files.map((file) => copyFile(join(project, file), join(stage, file))));
   await cp(join(project, "dist"), join(stage, "dist"), { recursive: true });
   await run(runtimeNode, npm, ["ci", "--omit=dev", "--no-audit", "--no-fund"], stage);
+  await buildSqlCipher({ work: workspace, stage, node: runtimeNode, npm, run });
   await run(process.execPath, builder, [
     "--win", "--x64", "--publish", "never", "--config", "desktop/electron-builder.yml",
     `--config.electronVersion=${devDependencies.electron}`,
