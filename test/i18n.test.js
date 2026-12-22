@@ -95,6 +95,39 @@ test("the shared error table translates server codes in all four locales", () =>
   }
 });
 
+test("folder and note validation codes translate with params for every locale", () => {
+  const locales = ["ru", "en", "es", "zh-CN"];
+  /** @type {[string, Record<string, unknown>][]} */
+  const cases = [
+    ["FOLDER_NAME_REQUIRED", {}],
+    ["FOLDER_NAME_INVALID", {}],
+    ["FOLDER_NAME_TOO_LONG", { max: 60 }],
+    ["FOLDER_NAME_DUPLICATE", {}],
+    ["FOLDER_NOT_FOUND", {}],
+    ["NOTES_INVALID", {}],
+    ["NOTES_INVALID_CHARACTERS", {}],
+    ["NOTES_TOO_LONG", { max: 4000 }],
+    ["ACCOUNT_NOT_FOUND", {}],
+    ["ACCOUNT_FOLDER_INVALID", {}],
+  ];
+  for (const locale of locales) {
+    const t = i18next.getFixedT(locale);
+    for (const [code, params] of cases) {
+      const failure = Object.assign(new Error(code), { status: 400, code, params });
+      const message = failureMessage(failure, t);
+      assert.equal(message, t(`errors.${code}`, params), `${locale}:${code}`);
+      assert.equal(message.includes("{{"), false, `${locale}:${code}`);
+      if (locale !== "ru") assert.doesNotMatch(message, /[А-Яа-яЁё]/, `${locale}:${code}`);
+    }
+  }
+  assert.notEqual(
+    failureMessage(Object.assign(new Error("FOLDER_NAME_TOO_LONG"), { code: "FOLDER_NAME_TOO_LONG", params: { max: 60 } }),
+      i18next.getFixedT("en")),
+    failureMessage(Object.assign(new Error("FOLDER_NAME_TOO_LONG"), { code: "FOLDER_NAME_TOO_LONG", params: { max: 60 } }),
+      i18next.getFixedT("ru")),
+  );
+});
+
 test("successful refresh rows hide OK and non-JSON API errors translate UNKNOWN_ERROR", async () => {
   for (const locale of ["ru", "en", "es", "zh-CN"]) {
     const t = i18next.getFixedT(locale);
@@ -203,7 +236,9 @@ test("every required server, import and vault code has a translation and the loc
     "TAG_INVALID", "TAG_TOO_LONG", "TAG_CHARACTERS_INVALID", "FILTERS_INVALID", "FILTERS_LIST_INVALID",
     "FILTERS_LIMIT", "FILTER_INVALID", "FILTER_ID_INVALID", "FILTER_NAME_INVALID", "FILTER_NAME_DUPLICATE",
     "FILTER_QUERY_INVALID", "FILTER_PREMIUM_INVALID", "FILTER_CONDITIONS_INVALID", "FILTERS_LOAD_FAILED",
-    "FILTERS_SAVE_FAILED",
+    "FILTERS_SAVE_FAILED", "FOLDER_NAME_REQUIRED", "FOLDER_NAME_INVALID", "FOLDER_NAME_TOO_LONG",
+    "FOLDER_NAME_DUPLICATE", "FOLDER_NOT_FOUND", "NOTES_INVALID", "NOTES_INVALID_CHARACTERS", "NOTES_TOO_LONG",
+    "ACCOUNT_FOLDER_INVALID",
   ];
   const lockKeys = flatten(uiText.ru.lock).map(([key]) => key).sort();
   for (const locale of ["ru", "en", "es", "zh-CN"]) {

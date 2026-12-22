@@ -326,19 +326,23 @@ function accountStore(db) {
     return row ? decode(row) : null;
   }).immediate;
 
+  const FOLDER_NAME_MAX_LENGTH = 60;
+  const NOTES_MAX_LENGTH = 4000;
   function cleanFolderName(value) {
-    if (typeof value !== "string") throw new RequestError(400, "Введите название папки.");
+    if (typeof value !== "string") throw new RequestError(400, "FOLDER_NAME_REQUIRED");
     const name = value.trim().normalize("NFC");
-    if (!name) throw new RequestError(400, "Введите название папки.");
-    if (/[\u0000-\u001f\u007f]/.test(name)) throw new RequestError(400, "Название папки не должно содержать переводы строк.");
-    if (Array.from(name).length > 60) throw new RequestError(400, "Название папки может быть до 60 символов.");
+    if (!name) throw new RequestError(400, "FOLDER_NAME_REQUIRED");
+    if (/[\u0000-\u001f\u007f]/.test(name)) throw new RequestError(400, "FOLDER_NAME_INVALID");
+    if (Array.from(name).length > FOLDER_NAME_MAX_LENGTH) {
+      throw new RequestError(400, "FOLDER_NAME_TOO_LONG", { max: FOLDER_NAME_MAX_LENGTH });
+    }
     return name;
   }
   function assertUniqueFolder(name, exceptId = null) {
     const key = name.toLowerCase();
     for (const folder of folderNames.all()) {
       if (folder.id !== exceptId && folder.name.trim().normalize("NFC").toLowerCase() === key) {
-        throw new RequestError(409, "Папка с таким названием уже есть.");
+        throw new RequestError(409, "FOLDER_NAME_DUPLICATE");
       }
     }
   }
@@ -355,7 +359,7 @@ function accountStore(db) {
     return createFolderTx(cleanFolderName(value));
   }
   const renameFolderTx = db.transaction((id, name) => {
-    if (typeof id !== "string" || !getFolder.get(id)) throw new RequestError(404, "Папка не найдена.");
+    if (typeof id !== "string" || !getFolder.get(id)) throw new RequestError(404, "FOLDER_NOT_FOUND");
     assertUniqueFolder(name, id);
     renameFolderRow.run(name, id);
     return { ...getFolder.get(id) };
@@ -366,30 +370,32 @@ function accountStore(db) {
   }
   function deleteFolder(id) {
     if (typeof id !== "string" || removeFolderRow.run(id).changes === 0) {
-      throw new RequestError(404, "Папка не найдена.");
+      throw new RequestError(404, "FOLDER_NOT_FOUND");
     }
   }
   function setNotes(id, value) {
-    if (typeof value !== "string") throw new RequestError(400, "Заметка должна быть текстом.");
+    if (typeof value !== "string") throw new RequestError(400, "NOTES_INVALID");
     const note = value.replace(/\r\n?/g, "\n").trim();
-    if (note.includes("\u0000")) throw new RequestError(400, "Заметка содержит недопустимые символы.");
-    if (Array.from(note).length > 4000) throw new RequestError(400, "Заметка может быть до 4000 символов.");
-    if (updateNotes.run(note, id).changes === 0) throw new RequestError(404, "Аккаунт не найден.");
+    if (note.includes("\u0000")) throw new RequestError(400, "NOTES_INVALID_CHARACTERS");
+    if (Array.from(note).length > NOTES_MAX_LENGTH) {
+      throw new RequestError(400, "NOTES_TOO_LONG", { max: NOTES_MAX_LENGTH });
+    }
+    if (updateNotes.run(note, id).changes === 0) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     return { id, notes: note };
   }
   const moveAccountTx = db.transaction((id, folderId) => {
-    if (!getAccount.get(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (!getAccount.get(id)) throw new RequestError(404, "ACCOUNT_NOT_FOUND");
     if (folderId === null) {
       unassignFolder.run(id);
       return { id, folderId: null };
     }
-    if (typeof folderId !== "string" || !getFolder.get(folderId)) throw new RequestError(404, "Папка не найдена.");
+    if (typeof folderId !== "string" || !getFolder.get(folderId)) throw new RequestError(404, "FOLDER_NOT_FOUND");
     assignFolder.run(id, folderId);
     return { id, folderId };
   }).immediate;
   function moveAccount(id, folderId) {
     if (folderId !== null && typeof folderId !== "string") {
-      throw new RequestError(400, "Укажите папку или снимите привязку.");
+      throw new RequestError(400, "ACCOUNT_FOLDER_INVALID");
     }
     return moveAccountTx(id, folderId);
   }

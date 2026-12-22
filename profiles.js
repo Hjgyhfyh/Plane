@@ -179,7 +179,7 @@ async function localRequest(path, { method = "GET", body, signal } = {}) {
     const result = await response.json().catch(() => ({}));
     const code = typeof result.code === "string" && result.code ? result.code : "LOCAL_SAVE_FAILED";
     throw Object.assign(new Error(result.error || code), {
-      status: response.status, code, retryAt: result.retryAt, scope: result.scope,
+      status: response.status, code, params: result.params, retryAt: result.retryAt, scope: result.scope,
     });
   }
   return response;
