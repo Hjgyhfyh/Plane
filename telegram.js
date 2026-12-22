@@ -67,9 +67,12 @@ export function telegramRoutes({
   queueOptions,
 }) {
   const api = Router();
-  const queue = createTelegramQueue({ ...queueOptions, backups });
   let credentials = backups.credentials() ?? environmentCredentials;
   const flows = new Map();
+  const queue = createTelegramQueue({
+    ...queueOptions, backups,
+    onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
+  });
   const lifetime = 5 * 60_000;
   let activeImports = 0;
   let closing = false;
@@ -440,7 +443,7 @@ export function telegramRoutes({
         return { id, stage: flow.stage };
       }
       const failure = telegramError(error);
-      if (failure.status === 410 || flow.attempts >= 5 || flow.closed) {
+      if (failure.status === 410 || failure.scope === "global" || flow.attempts >= 5 || flow.closed) {
         await closeFlow(id);
         if (flow.attempts >= 5 && failure.status === 400) {
           throw new RequestError(410, "Слишком много попыток. Запросите новый код.");

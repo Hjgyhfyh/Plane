@@ -49,6 +49,7 @@ export function temporaryFailure(error) {
 export function createTelegramQueue({
   backups, now = Date.now, interval = 3_500, jitter = () => Math.floor(Math.random() * 1_000),
   wait = (ms, signal) => delay(ms, undefined, { signal }),
+  onPause,
 }) {
   const jobs = new Map();
   let tail = Promise.resolve();
@@ -57,7 +58,7 @@ export function createTelegramQueue({
   const pause = () => backups.pause("global", now());
 
   function guard(key) {
-    const active = pause() ?? (key && backups.pause(key, now()));
+    const active = pause() ?? (key && backups.pause("key:" + key, now()));
     if (active) throw pauseFailure(active);
   }
 
@@ -78,11 +79,13 @@ export function createTelegramQueue({
         const flood = floodWait(error, now());
         if (flood) {
           backups.setPause(flood.scope, flood.code, flood.retryAt);
+          await onPause?.();
           throw pauseFailure(pause() ?? flood);
         }
         if (lease?.key && /\bAUTH_KEY_DUPLICATED\b/.test(error?.text || error?.message || "")) {
-          backups.setPause(lease.key, "AUTH_KEY_DUPLICATED", null);
-          throw pauseFailure({ code: "AUTH_KEY_DUPLICATED", scope: lease.key, retryAt: null });
+          const scope = "key:" + lease.key;
+          backups.setPause(scope, "AUTH_KEY_DUPLICATED", null);
+          throw pauseFailure({ code: "AUTH_KEY_DUPLICATED", scope, retryAt: null });
         }
         signal.throwIfAborted();
         const failure = requestSignal.aborted ? requestSignal.reason : error;

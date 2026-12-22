@@ -5,7 +5,7 @@ import { TelegramFailure } from "./telegram-queue.js";
 
 export function sessionKey(session) {
   const data = typeof session === "string" ? readStringSession(session) : session;
-  return "key:" + createHash("sha256").update(data.authKey).digest("hex");
+  return createHash("sha256").update(data.authKey).digest("hex");
 }
 
 export async function withOwnedSession({ backups, makeClient, session, key, context }, work) {
