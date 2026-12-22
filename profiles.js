@@ -41,13 +41,34 @@ export async function cancelRefresh(id) {
   return (await accountRequest(`/refresh/${id}`, { method: "DELETE" })).json();
 }
 
-export async function deleteInactive(id) {
-  const path = id ? `/${id}/inactive` : "/inactive";
-  return (await accountRequest(path, { method: "DELETE" })).json();
+export async function deleteInactiveAccount(id, version) {
+  return (await accountRequest(`/${id}/inactive`, {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version }),
+  })).json();
 }
 
-export async function deleteProfile(id) {
-  await accountRequest("/" + id, { method: "DELETE" });
+export async function deleteInactiveAccounts(accounts) {
+  return (await accountRequest("/inactive", {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accounts }),
+  })).json();
+}
+
+export async function deleteProfiles(accounts) {
+  return (await accountRequest("", {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accounts }),
+  })).json();
+}
+
+export async function deleteProfile(id, version) {
+  await accountRequest("/" + id, {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version }),
+  });
+}
+
+export async function updateAccountLocal(id, version, changes) {
+  return (await accountRequest(`/${id}/local`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version, ...changes }),
+  })).json();
 }
 
 export async function downloadBackup(id, format) {

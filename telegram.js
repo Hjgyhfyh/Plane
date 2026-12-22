@@ -67,6 +67,63 @@ function requestSignal(res) {
 const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
 const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
 const loginSnapshotLifetime = 90_000;
+const maxLocalTags = 50;
+
+function confirmedAccounts(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 1000) {
+    throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+  }
+  const seen = new Set();
+  return value.map((entry) => {
+    const id = entry?.id;
+    const version = entry?.version;
+    if (!accountId(id) || typeof version !== "string" || !version || version.length > 100 || seen.has(id)) {
+      throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+    }
+    seen.add(id);
+    return { id, version };
+  });
+}
+
+function confirmedVersion(value) {
+  if (typeof value !== "string" || !value || value.length > 100) {
+    throw new RequestError(400, "Подтвердите выбранный аккаунт.");
+  }
+  return value;
+}
+
+function localTagList(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 20) throw new RequestError(400, "Проверьте список тегов.");
+  const tags = [];
+  for (const raw of value) {
+    const tag = typeof raw === "string" ? raw.trim() : "";
+    if (!tag || tag.length > 40 || /[\u0000-\u001f\u007f]/.test(tag)) {
+      throw new RequestError(400, "Проверьте название тега.");
+    }
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  return tags;
+}
+
+function localChanges(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RequestError(400, "Укажите локальные изменения.");
+  }
+  const changes = {};
+  if (body.favorite !== undefined) {
+    if (typeof body.favorite !== "boolean") throw new RequestError(400, "Укажите состояние избранного.");
+    changes.favorite = body.favorite;
+  }
+  const addTags = localTagList(body.addTags);
+  const removeTags = localTagList(body.removeTags);
+  if (addTags !== undefined) changes.addTags = addTags;
+  if (removeTags !== undefined) changes.removeTags = removeTags;
+  if (changes.favorite === undefined && !addTags?.length && !removeTags?.length) {
+    throw new RequestError(400, "Укажите локальные изменения.");
+  }
+  return changes;
+}
 
 export function telegramRoutes({
   backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
@@ -199,22 +256,54 @@ export function telegramRoutes({
   api.get("/accounts", (_, res) => res.json(backups.list()));
   api.get("/accounts/health", (_, res) => res.json(backups.health()));
 
-  api.delete("/accounts/inactive", (_, res) => {
-    const removed = backups.removeInactive();
-    removed.forEach((id) => queue.cancelAccount(id));
-    res.json({ removed });
+  api.delete("/accounts", json({ limit: "64kb" }), (req, res) => {
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeConfirmed(confirmed);
+    result.removed.forEach((id) => {
+      queue.cancelAccount(id);
+      loginSnapshots.delete(id);
+    });
+    res.json(result);
   });
-  api.delete("/accounts/:id/inactive", (req, res) => {
-    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
-    const removed = backups.removeInactive(req.params.id);
-    if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
-    queue.cancelAccount(req.params.id);
-    res.json({ removed });
+  api.delete("/accounts/inactive", json({ limit: "64kb" }), (req, res) => {
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeInactive(confirmed);
+    result.removed.forEach((id) => queue.cancelAccount(id));
+    res.json(result);
   });
-  api.delete("/accounts/:id", (req, res) => {
+  api.delete("/accounts/:id/inactive", json({ limit: "4kb" }), (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const version = confirmedVersion(req.body?.version);
+    const result = backups.removeInactive([{ id: req.params.id, version }]);
+    if (!result.removed.length) {
+      const active = result.skipped[0]?.reason === "active";
+      throw new RequestError(409, active ? "Сессия снова активна." : "Сессия уже отсутствует или изменена.");
+    }
     queue.cancelAccount(req.params.id);
-    backups.remove(req.params.id);
+    res.json({ removed: result.removed });
+  });
+  api.patch("/accounts/:id/local", json({ limit: "4kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const version = confirmedVersion(req.body?.version);
+    const changes = localChanges(req.body);
+    const current = backups.profile(req.params.id);
+    if (!current) throw new RequestError(404, "Аккаунт не найден.");
+    if (current.sessionVersion !== version) throw new RequestError(409, "Аккаунт уже изменён. Обновите список.");
+    const removeTags = new Set(changes.removeTags ?? []);
+    const tags = new Set(current.tags.filter((tag) => !removeTags.has(tag)));
+    for (const tag of changes.addTags ?? []) tags.add(tag);
+    if (tags.size > maxLocalTags) throw new RequestError(400, `У одного аккаунта не может быть больше ${maxLocalTags} тегов.`);
+    const profile = backups.updateLocal(req.params.id, version, changes);
+    if (!profile) throw new RequestError(409, "Аккаунт уже изменён. Обновите список.");
+    res.json({ profile });
+  });
+  api.delete("/accounts/:id", json({ limit: "4kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const version = confirmedVersion(req.body?.version);
+    if (!backups.remove(req.params.id, version).changes) {
+      throw new RequestError(409, "Профиль уже изменён или удалён. Обновите список.");
+    }
+    queue.cancelAccount(req.params.id);
     loginSnapshots.delete(req.params.id);
     res.sendStatus(204);
   });

@@ -187,7 +187,8 @@ test("guarded account writes preserve replacements and allow a fresh add after d
     assert.equal(backups.session("101"), "fixture-current");
 
     backups.save({ id: "102", name: "Added meanwhile", sessionHealth: { state: "inactive" } }, "fixture-session");
-    assert.deepEqual(backups.removeInactive(), ["102"]);
+    const version = backups.sessionEntry("102").version;
+    assert.deepEqual(backups.removeInactive([{ id: "102", version }]), { removed: ["102"], skipped: [] });
     assert.equal(pending.save({ id: "102", name: "Late" }, "fixture-session"), null);
     const fresh = backups.beginAccountWrite();
     try {
