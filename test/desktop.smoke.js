@@ -410,7 +410,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
 
     const process = app.process();
     const closed = new Promise((resolve) => process.once("exit", resolve));
-    await page.locator("#close").click();
+    await page.locator("#close").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click()).catch(() => {});
     await Promise.race([closed, wait(5_000)]);
     assert.notEqual(process.exitCode, null, "Clicking the locked close button did not close the real window");
     exited = true;
