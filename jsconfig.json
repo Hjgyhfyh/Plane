@@ -11,6 +11,6 @@
     "types": ["node"],
     "jsx": "preserve"
   },
-  "include": ["*.js", "*.jsx", "desktop/*.mjs", "desktop/*.cjs", "test/*.js", "launcher.mjs", "types/*.d.ts"],
+  "include": ["*.js", "*.jsx", "desktop/*.mjs", "desktop/*.cjs", "desktop/*.js", "test/*.js", "launcher.mjs", "types/*.d.ts"],
   "exclude": ["node_modules", "desktop/node_modules", "release", "dist", "test/dpapi-app"]
 }

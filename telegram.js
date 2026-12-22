@@ -94,8 +94,7 @@ export function telegramRoutes({
   let closing = false;
   const makeClient = () => clientFactory({
     ...credentials,
-    // @ts-expect-error @mtcute/node accepts URL at runtime; issue #14 verifies the factory contract.
-    ...(proxyUrl ? { transport: proxyTransportFromUrl(new URL(proxyUrl)) } : {}),
+    ...(proxyUrl ? { transport: proxyTransportFromUrl(proxyUrl) } : {}),
     storage: new MemoryStorage(),
     disableUpdates: true,
     logLevel: 0,
