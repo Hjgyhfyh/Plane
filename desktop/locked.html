@@ -25,8 +25,8 @@
     <main>
       <h1 id="title">Хранилище заблокировано</h1>
       <form id="unlock">
-        <p id="setup" hidden>Создайте мастер-пароль из 12 или более символов. Plane не сможет восстановить пароль.</p>
-        <label for="password">Мастер-пароль</label>
+        <p id="setup" hidden>Рекомендуется мастер-пароль из 12 или более символов. Plane не сможет восстановить пароль.</p>
+        <label id="password-label" for="password">Мастер-пароль</label>
         <input id="password" type="password" maxlength="1024" autocomplete="current-password" required autofocus>
         <label id="confirm-label" for="confirm" hidden>Повторите мастер-пароль</label>
         <input id="confirm" type="password" maxlength="1024" autocomplete="new-password" hidden>
@@ -35,6 +35,12 @@
           <button type="submit" id="submit" disabled>Разблокировать</button>
           <button type="submit" id="recover" hidden>Восстановить копию миграции</button>
         </div>
+        <section id="hello" class="hello" aria-labelledby="hello-title" hidden>
+          <h2 id="hello-title" hidden>Вход через Windows Hello</h2>
+          <p id="hello-text" hidden></p>
+          <button type="button" id="hello-submit" hidden>Разблокировать с Windows Hello</button>
+          <p id="hello-note" class="note" hidden></p>
+        </section>
         <p id="error" role="alert"></p>
       </form>
     </main>

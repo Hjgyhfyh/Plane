@@ -13,7 +13,9 @@ contextBridge.exposeInMainWorld("planeDesktop", {
   vaultState: () => ipcRenderer.invoke("plane:vault-state"),
   getTheme: () => ipcRenderer.sendSync("plane:theme-get"),
   setTheme: (theme) => ipcRenderer.invoke("plane:theme-set", theme),
+  helloAvailability: () => ipcRenderer.invoke("plane:hello-availability"),
   unlock: (password) => ipcRenderer.invoke("plane:unlock", password),
+  unlockHello: () => ipcRenderer.invoke("plane:unlock-hello"),
   recover: (password) => ipcRenderer.invoke("plane:recover", password),
   onMaximized(callback) {
     const listener = (_, maximized) => callback(maximized);
