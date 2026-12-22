@@ -12,6 +12,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
   const [feedback, setFeedback] = useState(null);
   const submitting = useRef(false);
   const batch = useRef(0);
+  const filePicker = useRef(null);
 
   async function submit(inputs, password) {
     if (submitting.current) return;
@@ -55,8 +56,13 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
   }
 
   function pick(event) {
-    append(selectedBackups(event.target.files));
+    if (!busy) append(selectedBackups(event.target.files));
     event.target.value = "";
+  }
+
+  function openFilePicker() {
+    if (busy || submitting.current) return;
+    filePicker.current?.click();
   }
 
   return (
@@ -65,14 +71,25 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
       void submit(files, passcode);
     }}>
       <fieldset disabled={busy}>
-        <div className="backup-drop-area" data-importing={busy}>
+        <button
+          type="button"
+          className="backup-drop-area"
+          data-importing={busy}
+          disabled={busy}
+          aria-label={t("import.dropTitle")}
+          aria-describedby="backup-drop-hint"
+          onClick={openFilePicker}
+        >
           <UploadCloud aria-hidden="true" />
-          <p>{t("import.dropHint")}</p>
-        </div>
+          <span className="backup-drop-title">{t("import.dropTitle")}</span>
+          <span id="backup-drop-hint" className="backup-drop-hint">
+            {busy ? t("import.importing") : t("import.dropHint")}
+          </span>
+        </button>
         <div className="backup-pickers">
           <label className="file-picker">
             <UploadCloud aria-hidden="true" />{t("import.chooseFiles")}
-            <input type="file" aria-label={t("import.chooseFiles")} accept=".session,.zip" multiple onChange={pick} />
+            <input ref={filePicker} type="file" aria-label={t("import.chooseFiles")} accept=".session,.zip" multiple onChange={pick} />
           </label>
           <label className="file-picker">
             <FolderOpen aria-hidden="true" />{t("import.chooseFolder")}

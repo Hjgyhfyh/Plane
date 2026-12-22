@@ -784,6 +784,7 @@ const ru = {
     confirm: "Подтвердить", getCode: "Получить код", wait: "Подождите…", changePhone: "Изменить номер",
   },
   import: {
+    dropTitle: "Выберите файлы .session или ZIP", importing: "Идёт импорт, дождитесь завершения",
     dropHint: "Перетащите .session, ZIP или папки tdata", chooseFiles: "Выбрать файлы",
     chooseFolder: "Выбрать папку", passcodeLabel: "Локальный пароль tdata, если задан",
     filesSelected_one: "Выбран {{count}} файл", filesSelected_few: "Выбрано {{count}} файла",
@@ -923,6 +924,7 @@ const en = {
     confirm: "Confirm", getCode: "Get code", wait: "Please wait…", changePhone: "Change number",
   },
   import: {
+    dropTitle: "Choose .session files or ZIP", importing: "Import in progress, wait for it to finish",
     dropHint: "Drop .session files, ZIP archives or tdata folders", chooseFiles: "Choose files",
     chooseFolder: "Choose folder", passcodeLabel: "Local tdata password, if set",
     filesSelected_one: "{{count}} file selected", filesSelected_few: "{{count}} files selected",
@@ -1063,6 +1065,7 @@ const es = {
     wait: "Espera…", changePhone: "Cambiar número",
   },
   import: {
+    dropTitle: "Elige archivos .session o ZIP", importing: "Importación en curso, espera a que termine",
     dropHint: "Arrastra archivos .session, ZIP o carpetas tdata", chooseFiles: "Elegir archivos",
     chooseFolder: "Elegir carpeta", passcodeLabel: "Contraseña local de tdata, si existe",
     filesSelected_one: "{{count}} archivo seleccionado", filesSelected_few: "{{count}} archivos seleccionados",
@@ -1202,6 +1205,7 @@ const zhCN = {
     confirm: "确认", getCode: "获取验证码", wait: "请稍候…", changePhone: "更改手机号",
   },
   import: {
+    dropTitle: "选择 .session 文件或 ZIP", importing: "正在导入，请等待完成",
     dropHint: "拖入 .session 文件、ZIP 压缩包或 tdata 文件夹", chooseFiles: "选择文件",
     chooseFolder: "选择文件夹", passcodeLabel: "tdata 本地密码（如有）",
     filesSelected_one: "已选择 {{count}} 个文件", filesSelected_few: "已选择 {{count}} 个文件",
