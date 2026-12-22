@@ -152,7 +152,7 @@ test("the packaged empty catalogue can acknowledge an unknown Telegram pause wit
   }
 });
 
-test("the installed application shows plain release history only after a manual check", {
+test("the installed application shows formatted inert release history only after a manual check", {
   skip: process.platform !== "win32",
   timeout: 55_000,
 }, async (t) => {
@@ -166,12 +166,33 @@ test("the installed application shows plain release history only after a manual 
     const page = await app.firstWindow();
     await app.evaluate(({ session, shell }) => {
       const observed = globalThis.releaseSmoke = { requests: [], opened: [] };
+      const longCode = `const value = "${"x".repeat(240)} **not bold** ## not heading";`;
+      const notes = [
+        "## Changes",
+        "",
+        "A **safe** release with `## literal` and *emphasis*.",
+        "",
+        "- First item",
+        "- Second item with **bold**",
+        "",
+        "```js",
+        longCode,
+        "<img src=\"https://example.invalid/code\">",
+        "```",
+        "",
+        "<img src=\"https://example.invalid/release\">",
+        "[Link](https://example.invalid/)",
+        "",
+        `Long word ${"W".repeat(200)}`,
+        "",
+        ...Array.from({ length: 40 }, (_, index) => `- Filler line ${index} for scrolling`),
+      ].join("\n");
       session.defaultSession.protocol.handle("https", (request) => {
         observed.requests.push(request.url);
         if (observed.requests.length > 1) return new Response(null, { status: 503 });
         return Response.json([
           { tag_name: "v90.0.0", draft: false, prerelease: false, published_at: "2026-01-02T10:00:00Z",
-            body: '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)' },
+            body: notes },
           { tag_name: "v1.0.0", draft: false, prerelease: false, published_at: "2026-01-01T10:00:00Z",
             body: "Earlier release" },
         ]);
@@ -182,15 +203,63 @@ test("the installed application shows plain release history only after a manual 
     await unlock(page, true);
     const language = page.getByRole("combobox");
     await language.selectOption("en");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(700, 535));
     await page.getByRole("button", { name: "Plane updates", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Plane updates" });
     await modal.getByText("Never checked").waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke.requests), []);
+    assert.equal(await modal.getByRole("button", { name: "Close" })
+      .evaluate((button) => button === document.activeElement), true);
     await modal.getByRole("button", { name: "Check for updates" }).click();
     await modal.getByRole("heading", { name: "Version history" }).waitFor();
-    assert.equal(await modal.locator(".release-history p").first().textContent(),
-      '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)');
-    assert.equal(await modal.locator(".release-history img, .release-history a").count(), 0);
+    await modal.getByRole("heading", { name: "Changes" }).waitFor();
+    assert.equal(await modal.locator(".release-notes strong").first().textContent(), "safe");
+    assert.equal(await modal.locator(".release-notes em").first().textContent(), "emphasis");
+    assert.equal(await modal.locator(".release-notes p code").first().textContent(), "## literal");
+    assert.match(await modal.locator(".release-notes pre code").first().textContent(),
+      /^const value = "x{240} \*\*not bold\*\* ## not heading";\n<img src="https:\/\/example\.invalid\/code">$/);
+    const renderedNotes = await modal.locator(".release-notes").first().textContent();
+    assert.match(renderedNotes, /<img src="https:\/\/example\.invalid\/release">/);
+    assert.match(renderedNotes, /\[Link\]\(https:\/\/example\.invalid\/\)/);
+    assert.ok(await modal.locator(".release-notes ul > li").count() >= 40);
+    assert.equal(await modal.locator(".release-history img, .release-history a, .release-history script").count(), 0);
+    assert.equal(await modal.getByRole("button", { name: "Open GitHub Releases" }).count(), 1);
+    const metrics = await modal.evaluate((dialog) => {
+      const style = getComputedStyle(dialog);
+      const pre = dialog.querySelector(".release-notes pre");
+      return {
+        scrollbarColor: style.scrollbarColor,
+        scrollbarWidth: style.scrollbarWidth,
+        clientHeight: dialog.clientHeight,
+        scrollHeight: dialog.scrollHeight,
+        clientWidth: dialog.clientWidth,
+        scrollWidth: dialog.scrollWidth,
+        preClientWidth: pre.clientWidth,
+        preScrollWidth: pre.scrollWidth,
+        preOverflowX: getComputedStyle(pre).overflowX,
+      };
+    });
+    assert.notEqual(metrics.scrollbarColor, "auto");
+    assert.equal(metrics.scrollbarWidth, "thin");
+    assert.ok(metrics.clientHeight <= 535, JSON.stringify(metrics));
+    assert.ok(metrics.scrollHeight > metrics.clientHeight + 100, JSON.stringify(metrics));
+    assert.ok(metrics.scrollWidth <= metrics.clientWidth, JSON.stringify(metrics));
+    assert.equal(metrics.preOverflowX, "auto");
+    assert.ok(metrics.preScrollWidth > metrics.preClientWidth, JSON.stringify(metrics));
+    await page.keyboard.press("PageDown");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop > 0));
+    await page.keyboard.press("End");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop + 1 >= dialog.scrollHeight - dialog.clientHeight));
+    await page.keyboard.press("Home");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop <= 1));
+    const box = await modal.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 240);
+    await wait(200);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop > 0));
     await modal.getByText("1.0.0", { exact: true }).click();
     await modal.getByText("Earlier release").waitFor();
     const checkedAt = await modal.locator(".release-status dd").last().textContent();
@@ -199,6 +268,7 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
     await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
     await modal.getByRole("button", { name: "Close" }).click();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(970, 714));
     await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
     await unlock(page, false);
     await page.getByRole("button", { name: "Update available" }).waitFor();
