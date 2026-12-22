@@ -38,16 +38,14 @@ body {
   color: var(--text-primary);
 }
 header {
+  position: relative;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  box-sizing: border-box;
+  min-height: 50px;
   padding: 12px 18px;
   -webkit-app-region: drag;
-}
-header button {
-  min-width: 35px;
-  font-size: 19px;
-  -webkit-app-region: no-drag;
 }
 main {
   width: min(390px, calc(100vw - 64px));

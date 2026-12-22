@@ -60,7 +60,7 @@ try {
     "login-events.js", "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
     "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
     "theme-settings.js", "theme-values.js",
-    "desktop/locked.html", "desktop/locked.css", "desktop/locked.js", "desktop/locked-theme.js",
+    "desktop/locked.html", "desktop/locked.css", "desktop/window-controls.css", "desktop/locked.js", "desktop/locked-theme.js",
     "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];

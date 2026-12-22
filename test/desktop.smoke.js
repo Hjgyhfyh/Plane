@@ -71,6 +71,80 @@ async function disconnected(url) {
   assert.fail("The locked desktop service still accepts HTTP connections");
 }
 
+async function eventually(check, message, attempts = 50) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (await check()) return;
+    await wait(100);
+  }
+  assert.fail(message);
+}
+
+async function controlSnapshot(page) {
+  return page.evaluate(() => {
+    const group = document.querySelector(".window-controls");
+    const find = (label) => [...group.querySelectorAll("button")]
+      .find((button) => button.getAttribute("aria-label") === label);
+    const read = (element, properties) => {
+      const style = getComputedStyle(element);
+      return Object.fromEntries(properties.map((property) => [property, style.getPropertyValue(property)]));
+    };
+    const readButton = (button) => {
+      const rect = button.getBoundingClientRect();
+      return {
+        ...read(button, [
+          "display", "align-items", "justify-items", "width", "height", "padding-top", "padding-left",
+          "border-top-width", "border-top-style", "border-top-color", "border-radius", "background-color",
+          "background-image", "color", "cursor", "font-weight", "transition-property", "outline-style",
+          "outline-width", "outline-color", "outline-offset", "-webkit-app-region",
+        ]),
+        rect: [rect.width, rect.height],
+        svg: read(button.querySelector("svg"), ["width", "height", "stroke-width", "stroke", "fill", "flex-shrink"]),
+      };
+    };
+    const rect = group.getBoundingClientRect();
+    const active = document.activeElement;
+    const activeStyle = getComputedStyle(active);
+    return {
+      group: {
+        ...read(group, [
+          "position", "display", "gap", "padding-top", "padding-left", "border-top-width", "border-top-color",
+          "border-radius", "background-color", "background-image", "box-shadow", "color", "z-index", "-webkit-app-region",
+        ]),
+        top: rect.top,
+        right: window.innerWidth - rect.right,
+        rect: [rect.width, rect.height],
+      },
+      minimize: readButton(find("Свернуть")),
+      close: readButton(find("Закрыть Plane")),
+      active: active?.id || active?.tagName,
+      focus: {
+        visible: Boolean(active?.matches?.(":focus-visible")),
+        outline: activeStyle.outline,
+        offset: activeStyle.outlineOffset,
+      },
+    };
+  });
+}
+
+async function hoverControl(page, label) {
+  const control = page.locator(`.window-controls button[aria-label="${label}"]`);
+  await control.hover();
+  await wait(250);
+  return control.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.background, border: style.borderColor, color: style.color };
+  });
+}
+
+async function windowMinimized(app) {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMinimized() ?? false);
+}
+
+async function restoreWindow(app) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+  await eventually(async () => !(await windowMinimized(app)), "The desktop window did not restore");
+}
+
 test("packaged Windows application opens an isolated catalogue at 125% and 150%", {
   skip: process.platform !== "win32",
   timeout: 90_000,
@@ -152,6 +226,162 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
     } finally {
       await app.close();
     }
+  }
+});
+
+test("the locked screen reuses the main window controls and only minimizes or closes the real window", {
+  skip: process.platform !== "win32",
+  timeout: 65_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  await access(executablePath);
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({
+    executablePath, args: ["--force-device-scale-factor=1"],
+    env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  let exited = false;
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    const controls = page.locator(".window-controls");
+    await controls.waitFor();
+    assert.equal(await page.getByRole("group", { name: "Управление окном" }).count(), 1);
+    assert.deepEqual(
+      await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
+      ["Свернуть", "Закрыть Plane"],
+    );
+    assert.equal(await page.locator("header button").count(), 2);
+    assert.equal(await page.locator("header").getByRole("button", { name: /Заблокировать|Развернуть|Восстановить|обновлен|Plane updates/ }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({
+      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
+      inline: document.querySelectorAll("style,[style],script:not([src])").length,
+      sheets: [...document.styleSheets].map((sheet) => new URL(sheet.href).pathname.split("/").pop()),
+    })), {
+      csp: "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'",
+      inline: 0,
+      sheets: ["window-controls.css", "locked.css"],
+    });
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll("[src],link[href]")]
+      .every((element) => (element.src || element.href).startsWith("file://"))), true);
+
+    const freeHeader = await page.evaluate(() => {
+      const element = document.elementFromPoint(300, 25);
+      return {
+        region: getComputedStyle(document.querySelector("header")).getPropertyValue("-webkit-app-region"),
+        free: element === document.querySelector("header") && getComputedStyle(element).getPropertyValue("-webkit-app-region") === "drag",
+        group: getComputedStyle(document.querySelector(".window-controls")).getPropertyValue("-webkit-app-region"),
+        buttons: [...document.querySelectorAll(".window-controls button")]
+          .map((button) => getComputedStyle(button).getPropertyValue("-webkit-app-region")),
+      };
+    });
+    assert.deepEqual(freeHeader, { region: "drag", free: true, group: "no-drag", buttons: ["no-drag", "no-drag"] });
+
+    const firstLock = await controlSnapshot(page);
+    assert.deepEqual(firstLock.minimize.rect, [30, 27]);
+    assert.deepEqual(firstLock.close.rect, [30, 27]);
+    assert.deepEqual(firstLock.group.rect, [70, 35]);
+    assert.equal(firstLock.group.top, 15);
+    assert.equal(firstLock.group.right, 17);
+    assert.equal(firstLock.group["-webkit-app-region"], "no-drag");
+    assert.equal(firstLock.minimize["background-color"], "rgba(0, 0, 0, 0)");
+    assert.equal(firstLock.minimize["background-image"], "none");
+    assert.equal(firstLock.minimize["border-radius"], "10px");
+    assert.equal(firstLock.minimize.svg.width, "13px");
+    assert.equal(firstLock.minimize.svg["stroke-width"], "1.7px");
+
+    const lockHover = {
+      close: await hoverControl(page, "Закрыть Plane"),
+      minimize: await hoverControl(page, "Свернуть"),
+    };
+    assert.equal(lockHover.close.background, "rgba(255, 108, 130, 0.19) none repeat scroll 0% 0% / auto padding-box border-box");
+    assert.equal(lockHover.close.border, "rgba(255, 192, 202, 0.263)");
+    assert.equal(lockHover.close.color, "rgb(255, 228, 232)");
+    assert.notDeepEqual(lockHover.close, lockHover.minimize);
+
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      globalThis.planeMinimizeCalls = 0;
+      const minimize = window.minimize.bind(window);
+      window.minimize = () => {
+        globalThis.planeMinimizeCalls += 1;
+        return minimize();
+      };
+    });
+    await page.waitForFunction(() => document.activeElement?.id === "password");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "close");
+    const lockCloseFocus = (await controlSnapshot(page)).focus;
+    assert.equal(lockCloseFocus.visible, true);
+    assert.equal(lockCloseFocus.outline, "rgb(201, 193, 255) solid 2px");
+    assert.equal(lockCloseFocus.offset, "-2px");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "minimize");
+    const lockMinimizeFocus = (await controlSnapshot(page)).focus;
+    assert.deepEqual(lockMinimizeFocus, lockCloseFocus);
+
+    await page.keyboard.press("Enter");
+    await eventually(() => windowMinimized(app), "Enter on the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 1);
+    await restoreWindow(app);
+    await page.locator("#minimize").focus();
+    await page.keyboard.press("Space");
+    await eventually(() => windowMinimized(app), "Space on the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 2);
+    await restoreWindow(app);
+    await page.locator("#minimize").click();
+    await eventually(() => windowMinimized(app), "Clicking the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 3);
+    await restoreWindow(app);
+
+    await unlock(page, true);
+    await page.locator(".window-controls").waitFor();
+    await wait(300);
+    const main = await controlSnapshot(page);
+    const withoutFocus = ({ active, focus, ...snapshot }) => snapshot;
+    const { group: firstGroup, ...firstButtons } = withoutFocus(firstLock);
+    const { group: mainGroup, ...mainButtons } = withoutFocus(main);
+    assert.deepEqual(firstButtons, mainButtons);
+    assert.deepEqual(
+      { ...firstGroup, rect: firstGroup.rect[1] },
+      { ...mainGroup, rect: mainGroup.rect[1] },
+    );
+    const mainHover = {
+      close: await hoverControl(page, "Закрыть Plane"),
+      minimize: await hoverControl(page, "Свернуть"),
+    };
+    assert.deepEqual(lockHover, mainHover);
+
+    await page.evaluate(() => document.activeElement?.blur());
+    let focused = "";
+    for (let index = 0; index < 10 && focused !== "Свернуть"; index++) {
+      await page.keyboard.press("Tab");
+      focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || "");
+    }
+    assert.equal(focused, "Свернуть");
+    assert.deepEqual((await controlSnapshot(page)).focus, lockMinimizeFocus);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Закрыть Plane");
+    assert.deepEqual((await controlSnapshot(page)).focus, lockCloseFocus);
+
+    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    await page.locator(".window-controls").waitFor();
+    assert.deepEqual(
+      await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
+      ["Свернуть", "Закрыть Plane"],
+    );
+    assert.deepEqual(withoutFocus(await controlSnapshot(page)), withoutFocus(firstLock));
+
+    const process = app.process();
+    const closed = new Promise((resolve) => process.once("exit", resolve));
+    await page.locator("#close").click();
+    await Promise.race([closed, wait(5_000)]);
+    assert.notEqual(process.exitCode, null, "Clicking the locked close button did not close the real window");
+    exited = true;
+  } finally {
+    if (!exited) await app.close();
   }
 });
 

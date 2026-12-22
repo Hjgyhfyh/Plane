@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./theme.css";
 import { Accounts } from "./Accounts.jsx";
 import "./desktop.css";
+import "./desktop/window-controls.css";
 if (window.planeDesktop) {
   document.documentElement.classList.add("plane-desktop");
   for (const event of ["pointerdown", "keydown", "wheel"]) {
