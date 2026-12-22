@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { convertToTdata } from "@mtcute/convert";
 import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
+import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
 import { vaultPaths } from "./vault-paths.js";
 
@@ -49,6 +50,18 @@ function accountStore(db) {
     ON CONFLICT(name) DO NOTHING`);
   const writeSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
+  const deleteSetting = db.prepare("DELETE FROM app_settings WHERE name = ?");
+  const loginHistoryKey = "login-event-history";
+  const loginHistory = db.transaction((now, extra = []) => {
+    const saved = readSetting.get(loginHistoryKey);
+    if (saved === undefined) return { enabled: false, events: [] };
+    let rows;
+    try { rows = JSON.parse(saved); } catch { rows = []; }
+    const events = trimLoginHistory([...(Array.isArray(rows) ? rows : []), ...extra], now);
+    const next = JSON.stringify(events);
+    if (next !== saved) writeSetting.run(loginHistoryKey, next);
+    return { enabled: true, events };
+  }).immediate;
   const importSettings = db.transaction((settings) => {
     if (readSetting.get("legacy-settings-imported")) return;
     const apiId = Number(settings.TELEGRAM_API_ID);
@@ -177,6 +190,8 @@ function accountStore(db) {
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
     setting: (name) => readSetting.get(name),
     saveSetting: (name, value) => writeSetting.run(name, value),
+    loginHistory,
+    setLoginHistory: (enabled) => enabled ? insertSetting.run(loginHistoryKey, "[]") : deleteSetting.run(loginHistoryKey),
     importSettings,
     save: (data, session, freshness) => save(data, session, freshness).profile,
     beginAccountWrite,

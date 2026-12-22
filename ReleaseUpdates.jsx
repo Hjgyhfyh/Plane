@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowUpRight, CircleArrowUp, X } from "lucide-react";
 import { releaseText } from "./release-text.js";
 
-export function ReleaseUpdates({ locale, controls }) {
+export function ReleaseUpdates({ locale, controls, onOpen }) {
   const [result, setResult] = useState(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState(null);
@@ -45,7 +45,7 @@ export function ReleaseUpdates({ locale, controls }) {
   return (
     <>
       <button type="button" className="release-trigger" data-available={Boolean(available)} aria-label={buttonTitle}
-        title={buttonTitle} onClick={() => dialog.current.showModal()}>
+        title={buttonTitle} onClick={() => { onOpen(); dialog.current.showModal(); }}>
         <CircleArrowUp aria-hidden="true" />
       </button>
       {createPortal(

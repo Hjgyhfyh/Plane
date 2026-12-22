@@ -210,3 +210,138 @@ test("the installed application shows plain release history only after a manual 
     await app.close();
   }
 });
+
+test("the packaged sign-in tab only reveals a selected code briefly and cancels hidden work", {
+  skip: process.platform !== "win32",
+  timeout: 55_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  try {
+    backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    backups.save({ id: "101", name: "Synthetic sign-in profile" }, writeStringSession(fixtureSession()));
+  } finally { backups.close(); }
+  const app = await electron.launch({
+    executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  let releaseLate;
+  let markLateStarted;
+  const lateStarted = new Promise((resolve) => { markLateStarted = resolve; });
+  try {
+    const page = await app.firstWindow();
+    const time = Date.now();
+    await page.clock.install({ time });
+    let checks = 0;
+    let reveals = 0;
+    let flooded = false;
+    await page.route("**/api/accounts/*/login-messages", (route) => {
+      checks++;
+      return flooded ? route.fulfill({ status: 429, json: { code: "FLOOD_WAIT", retryAt: time + 300_000 } })
+        : route.fulfill({ json: { events: [{ id: 17, type: "login_code", receivedAt: time - 42_000, canReveal: true }] } });
+    });
+    await page.route("**/api/accounts/*/login-messages/reveal", async (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { id: 17 });
+      reveals++;
+      if (reveals === 2) await new Promise((resolve) => { releaseLate = resolve; markLateStarted(); });
+      await route.fulfill({ json: { code: "12345" } }).catch(() => {});
+    });
+
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Synthetic sign-in profile" }).waitFor();
+    const language = page.locator(".app-language");
+    for (const [locale, title] of [["es", "Eventos de inicio de sesión"], ["zh-CN", "登录事件"], ["en", "Sign-in events"]]) {
+      await language.selectOption(locale);
+      await page.getByRole("button", { name: title, exact: true }).waitFor();
+    }
+    await page.getByRole("button", { name: "Sign-in events" }).click();
+    await page.getByRole("button", { name: "Start checking" }).waitFor();
+    assert.equal(checks, 0);
+    assert.equal(reveals, 0);
+    await page.getByText("Local sign-in history", { exact: true }).click();
+    const optIn = page.getByRole("checkbox", { name: "Keep history" });
+    assert.equal(await optIn.isChecked(), false);
+    await optIn.click();
+    await page.getByText("The history is empty.").waitFor();
+    assert.equal(await optIn.isChecked(), true);
+    await optIn.click();
+    await page.getByText("The history is empty.").waitFor({ state: "hidden" });
+    await page.getByText("Local sign-in history", { exact: true }).click();
+
+    await page.getByRole("button", { name: "Start checking" }).click();
+    const show = page.getByRole("button", { name: "Show code", exact: true });
+    await show.waitFor();
+    assert.match(await page.locator(".login-message time").textContent(), /^Received .+ ago$/);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isContentProtected()), true);
+    assert.equal(await page.locator(".login-secret").count(), 0);
+    await show.click();
+    const secret = page.locator(".login-secret");
+    await secret.waitFor();
+    assert.equal(await secret.textContent(), "12345");
+    assert.equal(await secret.evaluate((node) => getComputedStyle(node).userSelect), "none");
+    assert.equal(await secret.evaluate((node) => node.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true }))), false);
+    await page.clock.fastForward(15_100);
+    await secret.waitFor({ state: "detached" });
+
+    await show.click();
+    await lateStarted;
+    await page.getByRole("button", { name: "Retrieving code…" }).waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.getByText("Checking stopped when the window was hidden.").waitFor();
+    const prior = checks;
+    releaseLate?.();
+    await page.clock.fastForward(30_000);
+    assert.equal(await secret.count(), 0);
+    assert.equal(checks, prior);
+    await page.evaluate(() => { delete document.hidden; });
+    flooded = true;
+    await page.getByRole("button", { name: "Start checking" }).click();
+    await page.getByText(/^Telegram has paused requests until/).waitFor();
+    await page.clock.fastForward(20_000);
+    assert.equal(checks, prior + 1);
+    await page.getByRole("button", { name: "Profile", exact: true }).click();
+    assert.equal(await page.locator(".login-messages").count(), 0);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isContentProtected()), false);
+  } finally {
+    releaseLate?.();
+    await app.close();
+  }
+});
+
+test("failed desktop phone authorization and backup import clear entered secrets", {
+  skip: process.platform !== "win32", timeout: 45_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  try { backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash); } finally { backups.close(); }
+  const app = await electron.launch({ executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000 });
+  try {
+    const page = await app.firstWindow();
+    await page.route("**/api/phone/start", (route) => route.fulfill({ json: { id: "synthetic-flow", stage: "password" } }));
+    await page.route("**/api/phone/verify", (route) => route.fulfill({ status: 401, json: { error: "Synthetic password error" } }));
+    await page.route("**/api/phone/cancel", (route) => route.fulfill({ status: 204 }));
+    await page.route("**/api/import/backups", (route) => route.fulfill({ status: 400, json: { error: "Synthetic tdata error" } }));
+    await unlock(page, true);
+    await page.getByRole("button", { name: "Добавить аккаунт" }).click();
+    await page.getByLabel("Номер телефона").fill("+12025550123");
+    await page.getByRole("button", { name: "Получить код" }).click();
+    const password = page.getByLabel("Пароль двухэтапной проверки");
+    await password.fill("synthetic-2fa");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByRole("alert").getByText("Synthetic password error").waitFor();
+    assert.equal(await password.inputValue(), "");
+    await page.getByRole("button", { name: "Файлы и папки" }).click();
+    await page.getByLabel("Выбрать файлы").setInputFiles({
+      name: "synthetic.session", mimeType: "application/octet-stream", buffer: Buffer.from("synthetic fixture"),
+    });
+    const passcode = page.getByLabel("Локальный пароль tdata, если задан");
+    await passcode.fill("synthetic-tdata");
+    await page.getByRole("dialog").getByRole("button", { name: "Добавить аккаунты" }).click();
+    await page.getByRole("alert").getByText("Synthetic tdata error").waitFor();
+    assert.equal(await passcode.inputValue(), "");
+  } finally { await app.close(); }
+});

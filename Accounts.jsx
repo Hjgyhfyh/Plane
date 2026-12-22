@@ -29,6 +29,7 @@ import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
 import { languages, validLanguage } from "./language.js";
+import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
@@ -129,12 +130,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [selected, select] = useState(null);
   const user = visible.find((u) => u.id === selected) || visible[0];
   const id = user?.id;
-  const tab = !pause && codesFor === id ? "codes" : "profile";
+  const tab = codesFor === id ? "codes" : "profile";
+  const loginText = loginEventText[locale];
   const lastSuccess = user?.sessionHealth?.lastSuccessAt ??
     (user?.sessionHealth?.state === "active" ? user.sessionHealth.checkedAt : null);
   useEffect(() => {
-    if (codesFor !== null && (codesFor !== id || pause)) setCodesFor(null);
-  }, [codesFor, id, pause]);
+    if (codesFor !== null && codesFor !== id) setCodesFor(null);
+  }, [codesFor, id]);
   const checkedIds = list.filter((row) => marked.has(row.id)).map((row) => row.id);
   const reload = useCallback(async () => {
     const version = ++catalogueVersion.current;
@@ -186,6 +188,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   }, []);
   function modal(m, files = null) {
     say("");
+    setCodesFor(null);
     setInitialFiles(files);
     show(m);
     dialog.current.showModal();
@@ -302,7 +305,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           if (dragDepth.current > 0 && --dragDepth.current === 0) setDragging(false);
         }}
         onDrop={(event) => dropFiles(event)}>
-        {desktop ? <WindowControls locale={locale} /> : <header className="plane-header"><PlaneBrand />{settings}</header>}
+        {desktop ? <WindowControls locale={locale} onReleaseOpen={() => setCodesFor(null)} />
+          : <header className="plane-header"><PlaneBrand />{settings}</header>}
         {desktop && (!configured || loading || !list.length) && (
           <div className="desktop-empty-brand"><PlaneBrand />{settings}</div>
         )}
@@ -455,10 +459,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                 ID <b>{id}</b>
                 <Copy />
               </button>
-              <div className="account-tabs segmented" role="group" aria-label="Раздел аккаунта">
-                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>Профиль</button>
-                <button type="button" disabled={Boolean(pause)} aria-pressed={tab === "codes"}
-                  onClick={() => setCodesFor(id)}>Коды входа</button>
+              <div className="account-tabs segmented" role="group" lang={locale} aria-label={loginText.group}>
+                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{loginText.profile}</button>
+                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{loginText.tab}</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
@@ -512,9 +515,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </div>
                 </div>
                 <div className="account-panel account-panel-codes" inert={tab !== "codes"}>
-                  {isInactive(user)
-                    ? <div className="login-messages"><p>{user.sessionHealth.reason}</p></div>
-                    : tab === "codes" && <LoginMessages accountId={id} />}
+                  {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
                 </div>
               </div>
             </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}

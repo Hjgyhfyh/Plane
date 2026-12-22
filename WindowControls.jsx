@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Copy, LockKeyhole, Minus, Square, X } from "lucide-react";
 import { ReleaseUpdates } from "./ReleaseUpdates.jsx";
 
-export function WindowControls({ locale }) {
+export function WindowControls({ locale, onReleaseOpen }) {
   const [maximized, setMaximized] = useState(false);
   const controls = window.planeDesktop;
   useEffect(() => controls.onMaximized(setMaximized), [controls]);
@@ -11,7 +11,7 @@ export function WindowControls({ locale }) {
     <>
       <div className="desktop-drag" aria-hidden="true" />
       <div className="window-controls" role="group" aria-label="Управление окном">
-        <ReleaseUpdates locale={locale} controls={controls} />
+        <ReleaseUpdates locale={locale} controls={controls} onOpen={onReleaseOpen} />
         <button type="button" onClick={controls.lock} aria-label="Заблокировать хранилище" title="Заблокировать хранилище">
           <LockKeyhole aria-hidden="true" />
         </button>

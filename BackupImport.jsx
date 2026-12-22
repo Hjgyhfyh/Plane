@@ -15,6 +15,7 @@ export function BackupImport({ incomingFiles, onDropHandled, busy, setBusy, onAd
     submitting.current = true;
     setBusy(true);
     setFeedback(null);
+    setPasscode("");
     try {
       const result = await post("import/backups", batchForm(inputs, password));
       onAdded(result, Boolean(result.skipped));

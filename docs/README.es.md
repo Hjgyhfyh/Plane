@@ -20,7 +20,7 @@ El instalador incluye todas las dependencias. Abre el cuadro de actualizaciones 
 - Inicia sesión con un código de Telegram o arrastra archivos `.session`, carpetas `tdata` y archivos ZIP a la ventana. Puedes mezclar formatos en una sola importación.
 - Busca por nombre, usuario o ID, ordena por nombre, orden de importación o saldo de Stars, y filtra las cuentas con Premium.
 - Consulta el número, la verificación en dos pasos, el saldo de Stars y el período de Premium. Plane muestra las fechas disponibles en Telegram. También puedes registrar una fecha de vencimiento para ver los días restantes.
-- Abre la pestaña de códigos de inicio de sesión para ver los códigos recientes con su fecha y hora. La lista se actualiza cada 10 segundos mientras está abierta. Pulsa un código para copiarlo.
+- Abre Eventos de inicio de sesión e inicia la comprobación de tu propia cuenta. Plane muestra el tipo de evento y cuándo se recibió. La comprobación se detiene al ocultar la ventana, cerrar la pestaña o recibir un error o una pausa de Telegram. En Plane para Windows puedes mostrar el código elegido durante 15 segundos con protección de la ventana. El historial local opcional guarda solo la hora y el tipo de hasta 100 eventos durante 7 días y se borra al desactivarlo.
 - Usa los controles de actualización para comprobar las sesiones guardadas. La lista y las fichas muestran datos locales. Plane conserva las pausas de Telegram tras reiniciar.
 - Exporta una sesión de Telethon `.session` o un archivo ZIP con la carpeta `tdata` de Telegram Desktop.
 

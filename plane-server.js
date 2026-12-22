@@ -25,6 +25,7 @@ export async function startPlane({
     backups,
     clientFactory,
     queueOptions,
+    allowCodeReveal: Boolean(desktopToken),
     proxyUrl: backups.setting("telegram-proxy") ?? settings.PLANE_TELEGRAM_PROXY,
     environmentCredentials: {
       apiId: Number(settings.TELEGRAM_API_ID),

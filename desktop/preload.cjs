@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("planeDesktop", {
   releaseStatus: () => ipcRenderer.invoke("plane:release-status"),
   checkReleases: () => ipcRenderer.invoke("plane:check-releases"),
   openReleases: () => ipcRenderer.invoke("plane:open-releases"),
+  protectLoginCodes: (enabled) => ipcRenderer.invoke("plane:protect-login-codes", enabled),
   vaultState: () => ipcRenderer.invoke("plane:vault-state"),
   unlock: (password) => ipcRenderer.invoke("plane:unlock", password),
   recover: (password) => ipcRenderer.invoke("plane:recover", password),

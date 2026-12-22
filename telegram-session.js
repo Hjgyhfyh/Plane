@@ -52,13 +52,15 @@ export async function withOwnedSession({ backups, makeClient, session, key, cont
     client = makeClient();
     await client.importSession(session);
     lease.renew();
+    const withLease = (send, action) => send((options) => action({
+      ...options,
+      abortSignal: AbortSignal.any([signal, options.abortSignal]),
+    }), lease);
     return await work(client, {
       ...context,
       signal,
-      read: (action) => context.read((options) => action({
-        ...options,
-        abortSignal: AbortSignal.any([signal, options.abortSignal]),
-      }), lease),
+      read: (action) => withLease(context.read, action),
+      call: (action) => withLease(context.call, action),
       assertCurrent: lease.renew,
     });
   } finally {

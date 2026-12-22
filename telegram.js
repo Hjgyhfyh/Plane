@@ -6,6 +6,7 @@ import { Long } from "@mtcute/core";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
 import { validLanguage } from "./language.js";
+import { canRevealLoginCode, loginServiceId, messageId, recognizeLoginEvent } from "./login-events.js";
 import { isCalendarDate } from "./premium.js";
 import { inactiveSession } from "./session-health.js";
 import { RequestError } from "./request-error.js";
@@ -64,10 +65,12 @@ function requestSignal(res) {
 }
 
 const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
+const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
+const loginSnapshotLifetime = 90_000;
 
 export function telegramRoutes({
   backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
-  queueOptions,
+  queueOptions, allowCodeReveal = false,
 }) {
   const api = Router();
   let credentials = backups.credentials() ?? environmentCredentials;
@@ -76,6 +79,11 @@ export function telegramRoutes({
     ...queueOptions, backups,
     onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
   });
+  const loginSnapshots = new Map();
+  if (allowCodeReveal) backups.loginHistory(queue.now());
+  const historyCleanup = allowCodeReveal && setInterval(() => {
+    try { backups.loginHistory(queue.now()); } catch { /* Retry cleanup on the next access. */ }
+  }, 60 * 60_000).unref();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
   let closing = false;
@@ -148,6 +156,15 @@ export function telegramRoutes({
     backups.saveSetting("language", locale);
     res.sendStatus(204);
   });
+  api.get("/login-history", (_, res) => {
+    res.json(allowCodeReveal ? backups.loginHistory(queue.now()) : { enabled: false, events: [] });
+  });
+  api.post("/login-history", json({ limit: "1kb" }), (req, res) => {
+    if (!allowCodeReveal) throw new RequestError(403, "История входов доступна в приложении Plane для Windows.");
+    if (typeof req.body?.enabled !== "boolean") throw new RequestError(400, "Укажите состояние истории входов.");
+    backups.setLoginHistory(req.body.enabled);
+    res.json(backups.loginHistory(queue.now()));
+  });
   api.post("/telegram/pause/acknowledge", json({ limit: "4kb" }), (req, res) => {
     if (req.body?.confirm !== true) throw new RequestError(400, "Подтвердите ручное возобновление запросов.");
     const now = queue.now();
@@ -194,6 +211,7 @@ export function telegramRoutes({
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
     queue.cancelAccount(req.params.id);
     backups.remove(req.params.id);
+    loginSnapshots.delete(req.params.id);
     res.sendStatus(204);
   });
   api.post("/accounts/:id/backup/:format", async (req, res) => {
@@ -237,24 +255,21 @@ export function telegramRoutes({
     next();
   }, json({ limit: "4kb" }));
 
-  api.post("/accounts/:id/login-messages", async (req, res) => {
-    const { id } = req.params;
+  function loginSession(id) {
     if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
     const stored = backups.sessionEntry(id);
     if (!stored) throw new RequestError(404, "Локальная сессия не найдена.");
+    return stored;
+  }
+
+  async function readLoginEvents(id, stored, res, operation, work) {
     const key = sessionKey(stored.session);
-    const messages = await queue.run({
-      key: JSON.stringify(["codes", id, stored.version]), target: key, accountId: id, signal: requestSignal(res),
+    const result = await queue.run({
+      key: JSON.stringify(["login-events", id, stored.version, operation]), target: key, accountId: id, signal: requestSignal(res),
     }, async (ctx) => {
       if (backups.sessionVersion(id) !== stored.version) throw staleSession();
       try {
-        return await owned(stored.session, key, ctx, async (client, context) => {
-          const rows = await context.read((options) => client.withParams(options).getHistory(
-            { _: "inputPeerUser", userId: Long.fromNumber(777000), accessHash: Long.ZERO }, { limit: 10 },
-          ));
-          context.assertCurrent();
-          return rows;
-        });
+        return await owned(stored.session, key, ctx, work);
       } catch (error) {
         const inactive = inactiveSession(error);
         if (inactive && !ctx.signal.aborted) {
@@ -265,16 +280,57 @@ export function telegramRoutes({
         throw error;
       }
     });
-    if (backups.sessionVersion(id) !== stored.version) throw staleSession();
-    res.json(messages.filter((message) => message.text).map((message) => ({
-      id: message.id,
-      text: message.text,
-      date: message.date.toISOString(),
-      code: (message.raw.entities || [])
-        .filter((entity) => entity._ === "messageEntityBold")
-        .map((entity) => message.text.slice(entity.offset, entity.offset + entity.length))
-        .find((value) => /^\d{5,6}$/.test(value)) || null,
-    })));
+    if (closing || backups.sessionVersion(id) !== stored.version) throw staleSession();
+    return result;
+  }
+
+  api.post("/accounts/:id/login-messages", async (req, res) => {
+    const { id } = req.params;
+    const stored = loginSession(id);
+    const events = await readLoginEvents(id, stored, res, "metadata", async (client, ctx) => {
+      const rows = await ctx.call((options) => client.withParams(options).getHistory(loginService, { limit: 10 }));
+      const now = ctx.now();
+      return rows.slice(0, 10).flatMap(({ raw }) => {
+        const event = recognizeLoginEvent(raw, now);
+        if (!event) return [];
+        const { id, type, receivedAt } = event;
+        return [{ id, type, receivedAt, canReveal: allowCodeReveal && canRevealLoginCode(event, now) }];
+      });
+    });
+    if (res.destroyed) return;
+    if (allowCodeReveal) {
+      const now = queue.now();
+      loginSnapshots.delete(id);
+      loginSnapshots.set(id, { version: stored.version, expiresAt: now + loginSnapshotLifetime, events });
+      if (loginSnapshots.size > 32) loginSnapshots.delete(loginSnapshots.keys().next().value);
+      backups.loginHistory(now, events);
+    }
+    res.json({ events });
+  });
+
+  api.post("/accounts/:id/login-messages/reveal", async (req, res) => {
+    if (!allowCodeReveal) throw new RequestError(403, "Коды можно открыть в приложении Plane для Windows.");
+    const { id } = req.params;
+    const stored = loginSession(id);
+    const selected = req.body?.id;
+    if (!messageId(selected)) throw new RequestError(400, "Выберите событие входа.");
+    const unavailable = () => new TelegramFailure(404, "LOGIN_EVENT_UNAVAILABLE", "Код больше недоступен в Plane.");
+    const snapshot = loginSnapshots.get(id);
+    const event = snapshot?.events.find((item) => item.id === selected && item.canReveal);
+    const now = queue.now();
+    if (!event || snapshot.version !== stored.version || snapshot.expiresAt <= now || !canRevealLoginCode(event, now)) {
+      throw unavailable();
+    }
+    const code = await readLoginEvents(id, stored, res, selected, async (client, ctx) => {
+      if (snapshot.expiresAt <= ctx.now() || !canRevealLoginCode(event, ctx.now())) throw unavailable();
+      const [row] = await ctx.call((options) => client.withParams(options).getMessages(loginService, [selected]));
+      const fresh = recognizeLoginEvent(row?.raw, ctx.now());
+      if (!fresh?.code || fresh.id !== selected || fresh.receivedAt !== event.receivedAt || !canRevealLoginCode(fresh, ctx.now())) {
+        throw unavailable();
+      }
+      return fresh.code;
+    });
+    if (!res.destroyed) res.json({ code });
   });
 
   const upload = (files, fileSize, fields) => multer({
@@ -534,6 +590,8 @@ export function telegramRoutes({
   });
   api.stop = async () => {
     closing = true;
+    clearInterval(historyCleanup);
+    loginSnapshots.clear();
     await Promise.all([batch.stop(), queue.stop(), ...Array.from(flows.keys(), (id) => closeFlow(id))]);
   };
   return api;

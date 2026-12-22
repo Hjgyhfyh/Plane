@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { tl } from "@mtcute/core";
 import { readStringSession, writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
+import { loginHistoryWindow } from "../login-events.js";
 import { startPlane } from "../plane-server.js";
 import { createTelegramQueue, floodWait, interrupted } from "../telegram-queue.js";
 import { fixtureCredentials, fixtureSession, sessionFile, temporaryDirectory } from "./fixtures.js";
@@ -29,17 +30,18 @@ function fakeTelegram(calls, intercept = () => undefined) {
         assert.equal(options.floodSleepThreshold, 0);
         assert.equal(options.maxRetryCount, 0);
         const id = session?.self?.userId ?? 100 + (session?.authKey[0] ?? 1);
-        async function run(method, standard) {
+        async function run(method, standard, input) {
           options.abortSignal.throwIfAborted();
           calls.push(method);
-          const mocked = intercept(method, options, id);
+          const mocked = intercept(method, options, id, input);
           return mocked === undefined ? standard : mocked;
         }
         return {
           getMe: () => run("getMe", { id, firstName: "Checked " + id, raw: {}, isPremium: false }),
           call: ({ _ }) => run(_, _ === "account.getPassword" ? { hasPassword: false }
             : { balance: { _: "starsAmount", amount: "20", nanos: 1 } }),
-          getHistory: () => run("getHistory", []),
+          getHistory: (peer, params) => run("getHistory", [], { peer, params }),
+          getMessages: (peer, ids) => run("getMessages", [], { peer, ids }),
           sendCode: () => run("sendCode", { phoneCodeHash: "fixture-code-hash", type: "app" }),
           signIn: () => run("signIn", {}),
           downloadChunk: ({ abortSignal }) => {
@@ -53,7 +55,7 @@ function fakeTelegram(calls, intercept = () => undefined) {
   };
 }
 
-async function setup(t, count, clientFactory) {
+async function setup(t, count, clientFactory, { desktopToken } = {}) {
   let server;
   t.after(() => server?.shutdown());
   const directory = await temporaryDirectory(t);
@@ -73,7 +75,7 @@ async function setup(t, count, clientFactory) {
   const delays = [];
   async function launch() {
     server = await startPlane({
-      directory, assets: directory, port: 0, clientFactory,
+      directory, assets: directory, port: 0, clientFactory, desktopToken,
       queueOptions: {
         now: () => clock, jitter: () => 0,
         wait: async (ms, signal) => {
@@ -90,7 +92,8 @@ async function setup(t, count, clientFactory) {
     const json = data !== undefined && !(data instanceof FormData);
     const response = await fetch(origin + "/api/" + path, {
       method, signal,
-      headers: { Origin: origin, ...(json && { "Content-Type": "application/json" }) },
+      headers: { Origin: origin, ...(desktopToken && { "X-Plane-Desktop": desktopToken }),
+        ...(json && { "Content-Type": "application/json" }) },
       body: json ? JSON.stringify(data) : data,
     });
     return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
@@ -116,6 +119,120 @@ async function setup(t, count, clientFactory) {
     },
   };
 }
+
+function serviceMessage(id, text, fields = {}) {
+  return { raw: { _: "message", id, date: 958, message: text, peerId: { _: "peerUser", userId: 777000 }, ...fields } };
+}
+
+test("only the selected recent event reveals a value, and history stores only times and event types", async (t) => {
+  const calls = [];
+  const code = serviceMessage(17, "Login code: 12345. Synthetic message.");
+  const notice = serviceMessage(16, "New login. Synthetic location.", { date: 950 });
+  let detail = code;
+  const plane = await setup(t, 2, fakeTelegram(calls, (method, _, id, input) => {
+    if (method === "getHistory") {
+      assert.equal(input.peer.userId, 777000);
+      assert.equal(input.params.limit, 10);
+      return id === 101 ? [code, notice, serviceMessage(15, "Login code: 67890", { out: true })] : [];
+    }
+    if (method === "getMessages") {
+      assert.equal(id, 101);
+      assert.deepEqual(input.ids, [17]);
+      assert.equal(input.peer.userId, 777000);
+      return [detail];
+    }
+  }), { desktopToken: "synthetic-desktop-token" });
+  const read = () => plane.api("accounts/101/login-messages", { method: "POST" });
+  const reveal = (account, id) => plane.api(`accounts/${account}/login-messages/reveal`, { method: "POST", data: { id } });
+  const history = () => plane.api("login-history");
+  const setHistory = (enabled) => plane.api("login-history", { method: "POST", data: { enabled } });
+  assert.equal((await reveal(101, 17)).status, 404);
+  assert.deepEqual(calls, []);
+  const listed = await read();
+  assert.deepEqual(listed.body, { events: [
+    { id: 17, type: "login_code", receivedAt: 958_000, canReveal: true },
+    { id: 16, type: "new_login", receivedAt: 950_000, canReveal: false },
+  ] });
+  assert.deepEqual((await history()).body, { enabled: false, events: [] });
+  assert.equal((await reveal(102, 17)).status, 404);
+  assert.equal((await reveal(101, 16)).status, 404);
+  assert.equal((await reveal(101, "17")).status, 400);
+  assert.deepEqual(calls, ["open", "getHistory", "close"]);
+  assert.deepEqual((await reveal(101, 17)).body, { code: "12345" });
+  detail = serviceMessage(17, "Login code: 67890", { fromId: { _: "peerUser", userId: 12 } });
+  assert.equal((await reveal(101, 17)).body.code, "LOGIN_EVENT_UNAVAILABLE");
+  assert.equal((await setHistory("true")).status, 400);
+  assert.deepEqual((await setHistory(true)).body, { enabled: true, events: [] });
+  await read();
+  await read();
+  await plane.restart();
+  assert.equal((await reveal(101, 17)).status, 404);
+  assert.deepEqual((await history()).body, { enabled: true, events: [
+    { type: "login_code", receivedAt: 958_000 }, { type: "new_login", receivedAt: 950_000 },
+  ] });
+  const saved = openBackups(plane.directory);
+  try {
+    assert.equal(saved.setting("login-event-history"),
+      '[{"type":"login_code","receivedAt":958000},{"type":"new_login","receivedAt":950000}]');
+  } finally { saved.close(); }
+  plane.advance(loginHistoryWindow);
+  assert.deepEqual((await history()).body, { enabled: true, events: [] });
+  assert.deepEqual((await setHistory(false)).body, { enabled: false, events: [] });
+});
+
+test("browser mode returns metadata only, and the login poll stops at its first network error", async (t) => {
+  const calls = [];
+  let offline = false;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getHistory") {
+      if (offline) throw new Error("ETIMEDOUT synthetic-private-text-12345");
+      return [serviceMessage(17, "Login code: 12345")];
+    }
+  }));
+  const post = (part = "", data) => plane.api("accounts/101/login-messages" + part, { method: "POST", data });
+  assert.deepEqual((await post()).body, { events: [{ id: 17, type: "login_code", receivedAt: 958_000, canReveal: false }] });
+  assert.equal((await post("/reveal", { id: 17 })).status, 403);
+  assert.equal((await plane.api("login-history", { method: "POST", data: { enabled: true } })).status, 403);
+  calls.length = 0;
+  offline = true;
+  const error = await post();
+  assert.equal(error.status, 502);
+  assert.equal(error.body.code, "NETWORK_UNAVAILABLE");
+  assert.doesNotMatch(JSON.stringify(error), /synthetic-private-text|12345/);
+  assert.deepEqual(calls, ["open", "getHistory", "close"]);
+});
+
+test("closing a login poll cancels its SDK read and a flood in a new poll stops further work", async (t) => {
+  const calls = [];
+  let aborted = false;
+  let flood = false;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method, options) => {
+    if (method === "getHistory") {
+      if (flood) throw new tl.RpcError(420, "FLOOD_WAIT_100");
+      return new Promise((_, reject) => {
+        options.abortSignal.addEventListener("abort", () => {
+          aborted = true;
+          reject(options.abortSignal.reason);
+        }, { once: true });
+      });
+    }
+  }), { desktopToken: "synthetic-desktop-token" });
+  const controller = new AbortController();
+  const read = (signal) => plane.api("accounts/101/login-messages", { method: "POST", signal });
+  const pending = read(controller.signal);
+  const ended = assert.rejects(pending, { name: "AbortError" });
+  await eventually(() => calls.includes("getHistory"));
+  controller.abort();
+  await ended;
+  await eventually(() => aborted && calls.includes("close"));
+  flood = true;
+  const paused = await read();
+  assert.equal(paused.status, 429);
+  assert.equal(paused.body.retryAt, 1_100_000);
+  const before = [...calls];
+  assert.equal((await read()).status, 429);
+  assert.deepEqual(calls, before);
+});
 
 test("idle catalogue reads are local and an auxiliary FLOOD_WAIT preserves 2FA and pauses every network path after restart", async (t) => {
   const calls = [];

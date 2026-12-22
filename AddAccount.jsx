@@ -55,6 +55,7 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
     setBusy(true);
     setError("");
     try {
+      if (flow) setValue("");
       const response = flow
         ? await post("phone/verify", { id: flow.id, value })
         : await post("phone/start", { phone: phone.replace(/[\s()-]/g, "") });
@@ -116,7 +117,7 @@ export function AddAccount({ initialFiles, onDropHandled, busy, setBusy, onAdded
               {!password && <span className="account-help">{deliveryText[flow.delivery] || "Введите код, полученный от Telegram."}</span>}
               <input key={flow.stage} ref={verification} type={password ? "password" : "text"}
                 inputMode={password || ["sms_word", "sms_phrase"].includes(flow.delivery) ? "text" : "numeric"}
-                autoComplete={password ? "current-password" : "one-time-code"}
+                autoComplete="off"
                 required maxLength={password ? 256 : 80} value={value}
                 onChange={(event) => setValue(event.target.value)} />
             </label>

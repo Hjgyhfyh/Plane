@@ -116,6 +116,9 @@ async function lockVault(navigate = true) {
   const closed = stopService();
   if (navigate && window && !window.isDestroyed()) {
     await window.loadURL(lockedPage).catch(() => {});
+    if (!window.isDestroyed() && window.webContents.getURL() === lockedPage && process.platform === "win32") {
+      window.setContentProtection(false);
+    }
   }
   await closed;
 }
@@ -247,6 +250,11 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle("plane:open-releases", async (event) => {
     if (!trustedFrame(event, isAppPage)) return false;
     return shell.openExternal(releasesPage).then(() => true, () => false);
+  });
+  ipcMain.handle("plane:protect-login-codes", (event, protect) => {
+    if (!trustedFrame(event, isAppPage) || typeof protect !== "boolean" || process.platform !== "win32") return false;
+    window.setContentProtection(protect);
+    return window.isContentProtected() === protect;
   });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;
