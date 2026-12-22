@@ -906,6 +906,48 @@ const errorMessages = {
     es: "La exportación de sesión solo está disponible en la aplicación Plane para Windows mediante el diálogo de guardado del sistema.",
     "zh-CN": "会话导出仅可在 Windows 版 Plane 应用中通过系统保存对话框使用。",
   },
+  FOLDER_NAME_REQUIRED: {
+    ru: "Введите название папки.",
+    en: "Enter a folder name.",
+    es: "Introduce un nombre de carpeta.",
+    "zh-CN": "请输入文件夹名称。",
+  },
+  FOLDER_NAME_INVALID: {
+    ru: "Название папки не должно содержать переводы строк.",
+    en: "The folder name must not contain line breaks.",
+    es: "El nombre de la carpeta no debe contener saltos de línea.",
+    "zh-CN": "文件夹名称不能包含换行符。",
+  },
+  FOLDER_NAME_TOO_LONG: {
+    ru: "Название папки может быть до {{max}} символов.",
+    en: "The folder name can be up to {{max}} characters.",
+    es: "El nombre de la carpeta puede tener hasta {{max}} caracteres.",
+    "zh-CN": "文件夹名称最多可包含 {{max}} 个字符。",
+  },
+  FOLDER_NAME_DUPLICATE: {
+    ru: "Папка с таким названием уже есть.",
+    en: "A folder with this name already exists.",
+    es: "Ya existe una carpeta con este nombre.",
+    "zh-CN": "已存在同名文件夹。",
+  },
+  FOLDER_NOT_FOUND: {
+    ru: "Папка не найдена.",
+    en: "Folder not found.",
+    es: "Carpeta no encontrada.",
+    "zh-CN": "未找到文件夹。",
+  },
+  NOTES_INVALID_CHARACTERS: {
+    ru: "Заметка содержит недопустимые символы.",
+    en: "The note contains invalid characters.",
+    es: "La nota contiene caracteres no válidos.",
+    "zh-CN": "备注包含无效字符。",
+  },
+  NOTES_TOO_LONG: {
+    ru: "Заметка может быть до {{max}} символов.",
+    en: "The note can be up to {{max}} characters.",
+    es: "La nota puede tener hasta {{max}} caracteres.",
+    "zh-CN": "备注最多可包含 {{max}} 个字符。",
+  },
   NOTES_INVALID: {
     ru: "Заметка должна быть текстом.",
     en: "The note must be text.",
