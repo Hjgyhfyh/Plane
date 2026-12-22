@@ -11,13 +11,38 @@ function timestamp(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
 }
 
+const isoDatePattern = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2})))?$/;
+
+function parsePublishedAt(value) {
+  if (typeof value !== "string") return NaN;
+  const match = isoDatePattern.exec(value);
+  if (!match) return NaN;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? 0);
+  const minute = Number(match[5] ?? 0);
+  const second = Number(match[6] ?? 0);
+  if (month < 1 || month > 12) return NaN;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > days || hour > 23 || minute > 59 || second > 59) return NaN;
+  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return NaN;
+  const parsed = Date.parse(value);
+  return timestamp(parsed) ? parsed : NaN;
+}
+
+function stableVersion(tag) {
+  const version = typeof tag === "string" && tag.length <= 128 && semver.valid(tag);
+  return version && !semver.prerelease(version) ? version : null;
+}
+
 function normalizeHistory(records) {
   const releases = [];
   const seen = new Set();
   for (const record of records.slice(0, historyLimit + 1)) {
-    const tag = record?.version;
-    const version = typeof tag === "string" && tag.length <= 128 && semver.valid(tag);
-    if (!version || semver.prerelease(version) || seen.has(version) || !timestamp(record.publishedAt)) continue;
+    const version = stableVersion(record?.version);
+    if (!version || seen.has(version) || !timestamp(record.publishedAt)) continue;
     seen.add(version);
     releases.push({
       version,
@@ -26,6 +51,19 @@ function normalizeHistory(records) {
     });
   }
   return releases.sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, historyLimit);
+}
+
+function stableHistory(items) {
+  const records = [];
+  for (const item of items) {
+    if (item.draft || item.prerelease) continue;
+    const version = stableVersion(item.tag_name);
+    if (!version) continue;
+    const publishedAt = parsePublishedAt(item.published_at);
+    if (!timestamp(publishedAt)) return null;
+    records.push({ version, publishedAt, notes: item.body });
+  }
+  return normalizeHistory(records);
 }
 
 async function readReleaseBody(response) {
@@ -105,6 +143,7 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
     const recent = await requestReleases(fetcher, `${releasesApi}?per_page=${historyLimit}`, signal);
     if (recent.error) return { ...prior, error: recent.error };
     if (!Array.isArray(recent.data) || !recent.data.every(isRelease)) return { ...prior, error: "invalid" };
+    if (!stableHistory(recent.data)) return { ...prior, error: "invalid" };
     const records = recent.data.slice(0, historyLimit);
     if (records.length === historyLimit) {
       // A full page can hide the latest stable release behind pre-releases.
@@ -115,11 +154,9 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
         records.unshift(latest.data);
       }
     }
-    releases = normalizeHistory(records.filter((item) => !item.draft && !item.prerelease).map((item) => ({
-      version: item.tag_name,
-      publishedAt: typeof item.published_at === "string" ? Date.parse(item.published_at) : NaN,
-      notes: item.body,
-    })));
+    const history = stableHistory(records);
+    if (!history) return { ...prior, error: "invalid" };
+    releases = history;
     lastCheckedAt = now();
     try {
       const pending = cacheFile + ".tmp";
