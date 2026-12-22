@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { argon2id } from "hash-wasm";
+import { desktopErrors } from "../desktop-text.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
 
 /**
@@ -34,22 +35,27 @@ const aad = Buffer.from("Plane vault key v1");
 const helloCipherBytes = 256;
 const helloKeyName = /^Plane Vault [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** @param {string} code @returns {string} */
+function ruMessage(code) {
+  const messages = desktopErrors[code];
+  return messages ? messages.ru : code;
+}
+
 /**
  * @param {string} code
- * @param {string} message
  * @param {Record<string, unknown>} [params]
  * @returns {Error & { code: string, params: Record<string, unknown> }}
  */
-function vaultError(code, message, params = {}) {
-  return Object.assign(new Error(message), { code, params });
+function vaultError(code, params = {}) {
+  return Object.assign(new Error(ruMessage(code)), { code, params });
 }
 
 /** @param {unknown} value @param {number} length @returns {Buffer} */
 function bytes(value, length) {
-  if (typeof value !== "string") throw vaultError("VAULT_HEADER_DAMAGED", "Повреждён заголовок ключа Plane.");
+  if (typeof value !== "string") throw vaultError("VAULT_HEADER_DAMAGED");
   const buffer = Buffer.from(value, "base64");
   if (buffer.length !== length || buffer.toString("base64") !== value) {
-    throw vaultError("VAULT_HEADER_DAMAGED", "Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   return buffer;
 }
@@ -99,14 +105,14 @@ async function unwrapKey(value, password) {
   try {
     envelope = JSON.parse(value);
   } catch {
-    throw vaultError("VAULT_HEADER_DAMAGED", "Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
-    throw vaultError("VAULT_HEADER_DAMAGED", "Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (envelope.version !== 1 || !envelope.kdf || typeof envelope.kdf !== "object" ||
       Array.isArray(envelope.kdf) || Object.entries(kdf).some(([field, amount]) => envelope.kdf[field] !== amount)) {
-    throw vaultError("VAULT_VERSION_INCOMPATIBLE", "Версия ключа Plane несовместима с приложением.");
+    throw vaultError("VAULT_VERSION_INCOMPATIBLE");
   }
   const salt = bytes(envelope.salt, 16);
   const iv = bytes(envelope.iv, 12);
@@ -123,44 +129,43 @@ async function unwrapKey(value, password) {
       return secret;
     } catch {
       secret.fill(0);
-      throw vaultError("VAULT_WRONG_PASSWORD", "Неверный мастер-пароль или повреждён ключ Plane.");
+      throw vaultError("VAULT_WRONG_PASSWORD");
     }
   } finally {
     key.fill(0);
   }
 }
 
-/** @param {string | undefined} code @returns {Error} */
+/** @param {string | undefined} code @returns {Error & { code: string }} */
 function helloUnavailable(code) {
   /** @type {Record<string, string>} */
-  const messages = {
-    NOT_CONFIGURED: "Windows Hello не настроен в этом профиле Windows. Создайте мастер-пароль.",
-    NOT_SUPPORTED: "Windows Hello не поддерживается на этом компьютере. Создайте мастер-пароль.",
-    DISABLED_BY_POLICY: "Windows Hello отключён политикой Windows. Создайте мастер-пароль.",
-    DEVICE_BUSY: "Устройство Windows Hello сейчас занято. Создайте мастер-пароль.",
-    UNSUPPORTED_PLATFORM: "Windows Hello доступен только в Windows. Создайте мастер-пароль.",
+  const codes = {
+    NOT_CONFIGURED: "VAULT_HELLO_NOT_CONFIGURED",
+    NOT_SUPPORTED: "VAULT_HELLO_NOT_SUPPORTED",
+    DISABLED_BY_POLICY: "VAULT_HELLO_DISABLED_BY_POLICY",
+    DEVICE_BUSY: "VAULT_HELLO_DEVICE_BUSY",
+    UNSUPPORTED_PLATFORM: "VAULT_HELLO_PLATFORM_UNAVAILABLE",
   };
-  return new Error((code && messages[code]) || "Windows Hello сейчас недоступен. Создайте мастер-пароль.");
+  return vaultError((code && codes[code]) || "VAULT_HELLO_UNAVAILABLE");
 }
 
 /** @param {unknown} error @param {string} [action] @returns {Error} */
 function helloFailure(error, action = "unlock") {
   /** @type {Record<string, string>} */
-  const messages = {
-    CANCELLED: "Подтверждение Windows Hello отменено или не выполнено.",
-    KEY_NOT_FOUND: "Ключ Windows Hello для этого хранилища не найден в этом профиле Windows или был удалён.",
-    UNSUPPORTED_PLATFORM: "Windows Hello доступен только в Windows.",
+  const codes = {
+    CANCELLED: "VAULT_HELLO_CANCELLED",
+    KEY_NOT_FOUND: "VAULT_HELLO_KEY_NOT_FOUND",
+    UNSUPPORTED_PLATFORM: "VAULT_HELLO_UNSUPPORTED_PLATFORM",
   };
   const code = error && typeof error === "object" ? /** @type {{ code?: string }} */ (error).code : undefined;
-  const fallback = action === "create"
-    ? "Не удалось создать защищённый ключ Windows Hello. Создайте мастер-пароль."
-    : "Windows Hello сейчас недоступен или не удалось подтвердить вход в этом профиле Windows.";
-  return new Error((code && messages[code]) || fallback);
+  if (code && codes[code]) return vaultError(codes[code]);
+  if (action === "create") return vaultError("VAULT_HELLO_CREATE_FAILED");
+  return vaultError("VAULT_HELLO_CONFIRMATION_FAILED");
 }
 
 /** @returns {Error} */
 function helloOnlyFreshError() {
-  return new Error("Хранилище без мастер-пароля доступно только для нового хранилища. Старые базы, перенос и восстановление открываются по мастер-паролю.");
+  return vaultError("VAULT_HELLO_FRESH_ONLY");
 }
 
 /**
@@ -231,14 +236,14 @@ export function vaultKeyStatus(directory) {
 export async function createHelloVaultKey({ directory, safeStorage, helloProvider, allowCreate = true }) {
   const paths = vaultPaths(directory);
   if (existsSync(paths.key)) {
-    throw new Error("Хранилище Plane уже создано. Пропустить мастер-пароль для существующего хранилища нельзя.");
+    throw vaultError("VAULT_HELLO_ALREADY_CONFIGURED");
   }
   if (!allowCreate) {
-    throw new Error("Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
+    throw vaultError("VAULT_KEY_MISSING");
   }
   if (!canCreateHelloVault(directory)) throw helloOnlyFreshError();
   if (!await safeStorage.isAsyncEncryptionAvailable()) {
-    throw new Error("Защита ключей Windows сейчас недоступна.");
+    throw vaultError("VAULT_PROTECTOR_UNAVAILABLE");
   }
   let availability;
   try {
@@ -263,7 +268,7 @@ export async function createHelloVaultKey({ directory, safeStorage, helloProvide
     if (!canCreateHelloVault(directory)) throw helloOnlyFreshError();
     if (!created || typeof created !== "object" || typeof created.keyName !== "string" ||
         !helloKeyName.test(created.keyName) || !canonicalBase64(created.wrapped, helloCipherBytes)) {
-      throw new Error("Не удалось создать защищённый ключ Windows Hello.");
+      throw vaultError("VAULT_HELLO_KEY_CREATE_FAILED");
     }
     const inner = JSON.stringify({
       version: 1, mode: "windows-hello", algorithm: "RSA-OAEP-SHA256",
@@ -298,31 +303,31 @@ export async function unlockVaultKeyHello({ directory, safeStorage, helloProvide
   const paths = vaultPaths(directory);
   if (!existsSync(paths.key)) {
     if (existsSync(paths.marker) || existsSync(paths.recovery) || databaseKind(paths.database) === "protected") {
-      throw new Error("Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
+      throw vaultError("VAULT_KEY_MISSING");
     }
-    throw new Error("Хранилище Plane ещё не создано. Создайте мастер-пароль или новое хранилище с Windows Hello.");
+    throw vaultError("VAULT_NOT_CONFIGURED");
   }
   let outer;
   try {
     outer = JSON.parse(readFileSync(paths.key, "utf8"));
   } catch {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (!outer || typeof outer !== "object" || Array.isArray(outer)) {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (outer.version !== 1) {
-    throw new Error("Версия ключа Plane несовместима с приложением.");
+    throw vaultError("VAULT_VERSION_INCOMPATIBLE");
   }
   if (outer.mode === undefined || outer.mode === "password") {
-    throw new Error("Хранилище Plane защищено мастер-паролем. Введите мастер-пароль.");
+    throw vaultError("VAULT_PASSWORD_REQUIRED");
   }
   if (outer.mode !== "windows-hello" || typeof outer.encrypted !== "string" || !outer.encrypted.length ||
       outer.encrypted.length > 12_000) {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (!await safeStorage.isAsyncEncryptionAvailable()) {
-    throw new Error("Защита ключей Windows сейчас недоступна.");
+    throw vaultError("VAULT_PROTECTOR_UNAVAILABLE");
   }
   let decoded;
   try {
@@ -330,29 +335,29 @@ export async function unlockVaultKeyHello({ directory, safeStorage, helloProvide
     if (!decoded || typeof decoded !== "object" || decoded.isTemporarilyUnavailable ||
         typeof decoded.result !== "string" || !decoded.result) throw new Error("Key unavailable");
   } catch {
-    throw new Error("Ключ Plane недоступен в этом профиле Windows или повреждён.");
+    throw vaultError("VAULT_KEY_UNAVAILABLE");
   }
   let inner;
   try {
     inner = JSON.parse(decoded.result);
   } catch {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (!inner || typeof inner !== "object" || Array.isArray(inner)) {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (inner.version !== 1) {
-    throw new Error("Версия ключа Plane несовместима с приложением.");
+    throw vaultError("VAULT_VERSION_INCOMPATIBLE");
   }
   if (inner.mode !== "windows-hello") {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (inner.algorithm !== "RSA-OAEP-SHA256") {
-    throw new Error("Версия ключа Plane несовместима с приложением.");
+    throw vaultError("VAULT_VERSION_INCOMPATIBLE");
   }
   if (typeof inner.keyName !== "string" || !helloKeyName.test(inner.keyName) ||
       !canonicalBase64(inner.encryptedSecret, helloCipherBytes)) {
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   let secret;
   try {
@@ -365,7 +370,7 @@ export async function unlockVaultKeyHello({ directory, safeStorage, helloProvide
   }
   if (!Buffer.isBuffer(secret) || secret.length !== 32) {
     if (Buffer.isBuffer(secret)) secret.fill(0);
-    throw new Error("Повреждён заголовок ключа Plane.");
+    throw vaultError("VAULT_HEADER_DAMAGED");
   }
   if (decoded.shouldReEncrypt) {
     try {
@@ -385,10 +390,10 @@ export async function unlockVaultKeyHello({ directory, safeStorage, helloProvide
 export async function unlockVaultKey({ directory, password, safeStorage, allowCreate = true }) {
   const paths = vaultPaths(directory);
   if (typeof password !== "string" || !password.length || Buffer.byteLength(password) > 1024) {
-    throw vaultError("VAULT_PASSWORD_LENGTH", "Введите мастер-пароль длиной до 1024 байт.");
+    throw vaultError("VAULT_PASSWORD_LENGTH");
   }
   if (!await safeStorage.isAsyncEncryptionAvailable()) {
-    throw vaultError("VAULT_PROTECTOR_UNAVAILABLE", "Защита ключей Windows сейчас недоступна.");
+    throw vaultError("VAULT_PROTECTOR_UNAVAILABLE");
   }
   if (existsSync(paths.key)) {
     /** @type {{ version?: unknown, mode?: unknown, encrypted?: unknown }} */
@@ -401,13 +406,13 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
       }
       stored = parsed;
     } catch {
-      throw new Error("Ключ Plane недоступен в этом профиле Windows или повреждён.");
+      throw vaultError("VAULT_KEY_UNAVAILABLE");
     }
     if (stored.mode !== undefined && stored.mode !== "password") {
       if (stored.mode === "windows-hello") {
-        throw new Error("Хранилище Plane защищено через Windows Hello. Подтвердите вход через Windows Hello.");
+        throw vaultError("VAULT_HELLO_REQUIRED");
       }
-      throw new Error("Версия ключа Plane несовместима с приложением.");
+      throw vaultError("VAULT_VERSION_INCOMPATIBLE");
     }
     const encrypted = /** @type {string} */ (stored.encrypted);
     let decoded;
@@ -416,7 +421,7 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
       if (!decoded || typeof decoded !== "object" || decoded.isTemporarilyUnavailable ||
           typeof decoded.result !== "string" || !decoded.result) throw new Error("Key unavailable");
     } catch {
-      throw vaultError("VAULT_KEY_UNAVAILABLE", "Ключ Plane недоступен в этом профиле Windows или повреждён.");
+      throw vaultError("VAULT_KEY_UNAVAILABLE");
     }
     const secret = await unwrapKey(decoded.result, password);
     if (decoded.shouldReEncrypt) {
@@ -430,11 +435,10 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
     return secret;
   }
   if (!allowCreate || existsSync(paths.marker) || existsSync(paths.recovery) || databaseKind(paths.database) === "protected") {
-    throw vaultError("VAULT_KEY_MISSING",
-      "Ключ существующего хранилища Plane отсутствует. Восстановите файл ключа в исходном профиле Windows.");
+    throw vaultError("VAULT_KEY_MISSING");
   }
   if ([...password].length < 12) {
-    throw vaultError("VAULT_PASSWORD_SHORT", "Новый мастер-пароль должен содержать не менее 12 символов.");
+    throw vaultError("VAULT_PASSWORD_SHORT");
   }
   const secret = randomBytes(32);
   try {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeBackupAccounts } from "../backup-options.js";
+import { desktopErrorFor, desktopTextFor, formatDesktopMessage } from "../desktop-text.js";
 
 const syncedNames = [
   "onedrive", "dropbox", "google drive", "googledrive", "icloud drive", "iclouddrive",
@@ -12,8 +13,10 @@ export function timestamp(date = new Date()) {
     `${part(date.getHours())}${part(date.getMinutes())}${part(date.getSeconds())}`;
 }
 
-export function sessionExportName(format, date = new Date()) {
-  if (!["session", "tdata"].includes(format)) throw new Error("Неизвестный формат экспорта.");
+export function sessionExportName(format, date = new Date(), locale = "ru") {
+  if (!["session", "tdata"].includes(format)) {
+    throw Object.assign(new Error(desktopErrorFor("EXPORT_FORMAT_UNKNOWN", locale)), { code: "EXPORT_FORMAT_UNKNOWN" });
+  }
   return format === "session" ? `plane-session-${timestamp(date)}.session` : `plane-tdata-${timestamp(date)}.zip`;
 }
 
@@ -35,69 +38,170 @@ export function isSyncedPath(filePath) {
     segment.startsWith(name + ".") || segment === name.replaceAll(" ", "")));
 }
 
-export function passwordProblem(password, { forCreation = false } = {}) {
+export function passwordProblem(password, { forCreation = false, locale = "ru" } = {}) {
   if (typeof password !== "string" || !password.length || Buffer.byteLength(password, "utf8") > 256) {
-    return "Введите пароль резервной копии.";
+    return desktopErrorFor("BACKUP_PASSWORD_REQUIRED", locale);
   }
   if (forCreation && [...password].length < 8) {
-    return "Пароль резервной копии должен содержать не менее 8 символов.";
+    return desktopErrorFor("BACKUP_PASSWORD_SHORT", locale, { min: 8 });
   }
   return null;
 }
 
-export function exportOptionsProblem(options, password) {
-  const passwordError = passwordProblem(password, { forCreation: true });
+export function exportOptionsProblem(options, password, { locale = "ru" } = {}) {
+  const passwordError = passwordProblem(password, { forCreation: true, locale });
   if (passwordError) return passwordError;
-  if (!options || typeof options !== "object" || Array.isArray(options)) return "Проверьте состав резервной копии.";
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    return desktopErrorFor("BACKUP_OPTIONS_INVALID", locale);
+  }
   for (const name of ["sessions", "credentials", "proxy"]) {
-    if (typeof options[name] !== "boolean") return "Проверьте состав резервной копии.";
+    if (typeof options[name] !== "boolean") return desktopErrorFor("BACKUP_OPTIONS_INVALID", locale);
   }
   if (options.accounts !== undefined) {
     try {
       normalizeBackupAccounts(options.accounts);
     } catch (error) {
-      return error.message;
+      const code = error && typeof error === "object" && typeof error.code === "string"
+        ? error.code : "BACKUP_ACCOUNTS_INVALID";
+      const params = error && typeof error === "object" && error.params && typeof error.params === "object"
+        ? error.params : {};
+      const localized = desktopErrorFor(code, locale, params);
+      return localized || error.message;
     }
   }
   return null;
 }
 
-export function backupIncludesText(options) {
-  const parts = ["профили и локальные метки Plane"];
-  if (options.credentials) parts.push("API ID и API Hash");
-  if (options.proxy) parts.push("настройки прокси");
-  if (options.sessions) parts.push("действующие сессии Telegram");
+export function backupIncludesText(options, locale = "ru") {
+  const backup = desktopTextFor(locale).backup;
+  const parts = [backup.includesProfiles];
+  if (options.credentials) parts.push(backup.includesCredentials);
+  if (options.proxy) parts.push(backup.includesProxy);
+  if (options.sessions) parts.push(backup.includesSessions);
   return parts.join(", ");
 }
 
-export function backupConfirmation(options) {
+export function backupConfirmation(options, locale = "ru") {
+  const backup = desktopTextFor(locale).backup;
   const grouped = Array.isArray(options.accounts);
   const count = grouped ? options.accounts.length : null;
+  const includes = backupIncludesText(options, locale);
   return {
-    title: "Резервная копия Plane",
+    title: backup.title,
     message: grouped
-      ? `Создать зашифрованную резервную копию выбранных профилей (${count})?`
-      : "Создать зашифрованную резервную копию Plane?",
+      ? formatDesktopMessage(backup.groupedMessage, { count })
+      : backup.singleMessage,
     detail: grouped
-      ? `Будут сохранены ${backupIncludesText(options)} только для выбранных профилей (${count}). `
-        + "Это копия выбранных профилей, а не всей базы Plane. Копия шифруется паролем: без пароля восстановить её невозможно."
-      : `Будут сохранены ${backupIncludesText(options)}. Копия шифруется паролем: без пароля восстановить её невозможно.`,
+      ? formatDesktopMessage(backup.detailGrouped, { includes, count })
+      : formatDesktopMessage(backup.detailSingle, { includes }),
   };
 }
 
-export function sessionsConfirmation(options) {
+export function sessionsConfirmation(options, locale = "ru") {
+  const backup = desktopTextFor(locale).backup;
   const grouped = Array.isArray(options.accounts);
   const count = grouped ? options.accounts.length : null;
   return {
-    title: "Сессии в резервной копии",
+    title: backup.sessionsTitle,
     message: grouped
-      ? `Включить действующие сессии выбранных аккаунтов (${count}) в резервную копию?`
-      : "Включить действующие сессии Telegram в резервную копию?",
+      ? formatDesktopMessage(backup.sessionsGroupedMessage, { count })
+      : backup.sessionsMessage,
     detail: grouped
-      ? `Любой, у кого будет файл копии и пароль, сможет войти в выбранные аккаунты (${count}). `
-        + "Включайте сессии только при необходимости и храните копию отдельно."
-      : "Любой, у кого будет файл копии и пароль, сможет войти в выбранные аккаунты. "
-        + "Включайте сессии только при необходимости и храните копию отдельно.",
+      ? formatDesktopMessage(backup.sessionsGroupedDetail, { count })
+      : backup.sessionsDetail,
+  };
+}
+
+/** @returns {import("electron").MessageBoxOptions} */
+export function syncedPathDialog(locale = "ru") {
+  const text = desktopTextFor(locale).syncedPath;
+  return {
+    type: "warning",
+    title: text.title,
+    message: text.message,
+    detail: text.detail,
+    buttons: [...text.buttons],
+    cancelId: 0,
+    defaultId: 0,
+  };
+}
+
+/** @returns {import("electron").MessageBoxOptions} */
+export function sessionExportConfirmation(format, locale = "ru") {
+  const text = desktopTextFor(locale).sessionExport;
+  return {
+    type: "warning",
+    title: text.title,
+    message: format === "tdata" ? text.questionTdata : text.questionSession,
+    detail: text.detail,
+    buttons: [text.cancel, text.confirm],
+    cancelId: 0,
+    defaultId: 0,
+  };
+}
+
+/** @returns {import("electron").SaveDialogOptions} */
+export function sessionExportSaveDialog(format, locale = "ru") {
+  const text = desktopTextFor(locale).sessionExport;
+  return {
+    title: text.title,
+    filters: [{
+      name: format === "tdata" ? text.filterTdata : text.filterSession,
+      extensions: [format === "tdata" ? "zip" : "session"],
+    }],
+  };
+}
+
+/** @returns {import("electron").SaveDialogOptions} */
+export function backupExportSaveDialog(locale = "ru") {
+  const backup = desktopTextFor(locale).backup;
+  return {
+    title: backup.title,
+    filters: [{ name: backup.filter, extensions: ["planebackup"] }],
+  };
+}
+
+/** @returns {import("electron").OpenDialogOptions} */
+export function restoreOpenDialog(locale = "ru") {
+  const text = desktopTextFor(locale).restore;
+  return {
+    title: text.title,
+    properties: ["openFile"],
+    filters: [{ name: text.filter, extensions: ["planebackup"] }],
+  };
+}
+
+/** @returns {import("electron").MessageBoxOptions} */
+export function restoreConfirmation(locale = "ru") {
+  const text = desktopTextFor(locale).restore;
+  return {
+    type: "warning",
+    title: text.title,
+    message: text.message,
+    detail: text.detail,
+    buttons: [text.cancel, text.confirm],
+    cancelId: 0,
+    defaultId: 0,
+  };
+}
+
+/** @returns {import("electron").MessageBoxOptions} */
+export function restoreFailureDialog(errorMessage, { restored = false, recoveryFailed = false, locale = "ru" } = {}) {
+  const text = desktopTextFor(locale).restore;
+  return {
+    type: "error",
+    title: text.title,
+    message: errorMessage,
+    detail: restored ? text.detailApplied : recoveryFailed ? text.detailFallbackFailed : text.detailUnchanged,
+  };
+}
+
+/** @returns {import("electron").SaveDialogOptions} */
+export function diagnosticsSaveDialog(locale = "ru") {
+  const text = desktopTextFor(locale).diagnostics;
+  return {
+    title: text.saveTitle,
+    filters: [{ name: text.filter, extensions: ["zip"] }],
   };
 }
 
