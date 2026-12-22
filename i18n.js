@@ -123,3 +123,18 @@ export function codeMessage(code, t, params = {}, fallback = "") {
 export function errorMessage(error, t) {
   return failureMessage(error, t);
 }
+
+/**
+ * Detail suffix for a refresh result row. A successful result has no error
+ * detail; legacy "OK" tokens from older jobs are not shown either.
+ * @param {any} code @param {any} reason @param {any} t
+ */
+export function refreshResultDetail(code, reason, t) {
+  const resultCode = code === "OK" ? undefined : code;
+  const resultReason = reason === "OK" ? undefined : reason;
+  if (resultCode && hasTextKey(t, `refresh.skipped.${resultCode}`)) return t(`refresh.skipped.${resultCode}`);
+  for (const value of [resultCode, resultReason]) {
+    if (value && hasTextKey(t, `errors.${value}`)) return t(`errors.${value}`);
+  }
+  return resultReason && resultReason !== resultCode ? resultReason : resultCode || "";
+}

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { i18next, applyLocale, buildResources, failureMessage, localeFromLanguage, normalizeLocale, resources } from "../i18n.js";
+import { i18next, applyLocale, buildResources, failureMessage, localeFromLanguage, normalizeLocale, refreshResultDetail, resources } from "../i18n.js";
 import { languages } from "../language.js";
 import { loginEventText, loginEventTemplates } from "../login-event-text.js";
+import { post } from "../profiles.js";
 import { releaseText } from "../release-text.js";
 import { uiText } from "../ui-text.js";
 
@@ -81,6 +82,50 @@ test("the shared error table translates server codes in all four locales", () =>
   assert.equal(failureMessage(Object.assign(new Error("Synthetic password error"), {}), i18next.getFixedT("en")),
     "Synthetic password error");
   assert.equal(failureMessage(failure, i18next.getFixedT("en")).includes("{{"), false);
+  const premium = Object.assign(new Error("FLOOD_PREMIUM_WAIT"), { code: "FLOOD_PREMIUM_WAIT" });
+  const premiumText = {
+    ru: "Telegram ограничил запросы Premium. Дождитесь окончания паузы.",
+    en: "Telegram has limited Premium requests. Wait for the pause to end.",
+    es: "Telegram ha limitado las solicitudes Premium. Espera a que termine la pausa.",
+    "zh-CN": "Telegram 已限制 Premium 请求，请等待暂停结束。",
+  };
+  for (const [locale, expected] of Object.entries(premiumText)) {
+    assert.equal(failureMessage(premium, i18next.getFixedT(locale)), expected, locale);
+    assert.equal(refreshResultDetail("FLOOD_PREMIUM_WAIT", "FLOOD_PREMIUM_WAIT", i18next.getFixedT(locale)), expected, locale);
+  }
+});
+
+test("successful refresh rows hide OK and non-JSON API errors translate UNKNOWN_ERROR", async () => {
+  for (const locale of ["ru", "en", "es", "zh-CN"]) {
+    const t = i18next.getFixedT(locale);
+    assert.equal(refreshResultDetail("OK", undefined, t), "", locale);
+    assert.equal(refreshResultDetail(undefined, undefined, t), "", locale);
+    assert.equal(refreshResultDetail("OK", "OK", t), "", locale);
+    assert.equal(refreshResultDetail("SESSION_CHANGED", undefined, t), t("refresh.skipped.SESSION_CHANGED"), locale);
+    assert.equal(refreshResultDetail("FLOOD_WAIT", undefined, t), t("errors.FLOOD_WAIT"), locale);
+  }
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<html>Bad Gateway</html>", {
+    status: 502, headers: { "Content-Type": "text/html" },
+  });
+  try {
+    let caught;
+    try {
+      await post("accounts", {});
+    } catch (error) {
+      caught = error;
+    }
+    assert.equal(caught?.status, 502);
+    assert.equal(caught?.code, "UNKNOWN_ERROR");
+    assert.equal(failureMessage(caught, i18next.getFixedT("ru")), "Произошла ошибка.");
+    assert.equal(failureMessage(caught, i18next.getFixedT("en")), "Something went wrong.");
+    assert.equal(failureMessage(caught, i18next.getFixedT("es")), "Se produjo un error.");
+    assert.equal(failureMessage(caught, i18next.getFixedT("zh-CN")), "发生错误。");
+  } finally {
+    globalThis.fetch = original;
+  }
+  const failed = Object.assign(new Error("UNKNOWN_ERROR"), { code: "UNKNOWN_ERROR" });
+  assert.equal(failureMessage(failed, i18next.getFixedT("en")), "Something went wrong.");
 });
 
 test("every required server, import and vault code has a translation and the lock bundle stays complete", () => {
@@ -94,7 +139,7 @@ test("every required server, import and vault code has a translation and the loc
     "PHONE_FORMAT", "PHONE_FLOW_EXISTS", "PHONE_BANNED", "PHONE_INVALID", "LOGIN_SETUP_IN_APP", "CONFIRM_IN_APP",
     "PHONE_VERIFY_BUSY", "CODE_INPUT_REQUIRED", "PASSWORD_INPUT_REQUIRED", "CODE_INVALID", "PASSWORD_INVALID",
     "CODE_EXPIRED", "TOO_MANY_ATTEMPTS", "PASSWORD_REQUIRED", "SESSION_KEY_MISSING", "TELEGRAM_TIMEOUT",
-    "TELEGRAM_UNREACHABLE", "TELEGRAM_FAILED", "FLOOD_WAIT", "FLOOD_WAIT_SECONDS", "FLOOD_WAIT_UNKNOWN",
+    "TELEGRAM_UNREACHABLE", "TELEGRAM_FAILED", "FLOOD_WAIT", "FLOOD_PREMIUM_WAIT", "FLOOD_WAIT_SECONDS", "FLOOD_WAIT_UNKNOWN",
     "NETWORK_UNAVAILABLE", "CANCELLED", "SESSION_CHANGED", "SESSION_REVOKED", "SESSION_EXPIRED",
     "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED", "USER_DEACTIVATED",
     "USER_DEACTIVATED_BAN", "SESSION_BUSY", "PROFILE_MISMATCH", "QUEUE_FULL", "GROUP_UNAVAILABLE", "CHECK_FAILED",

@@ -1,6 +1,7 @@
 function requestError(result, status) {
-  const code = result?.code ?? result?.error;
-  const error = new Error(typeof code === "string" && code ? code : "UNKNOWN_ERROR");
+  const raw = result?.code ?? result?.error;
+  const code = typeof raw === "string" && raw ? raw : "UNKNOWN_ERROR";
+  const error = new Error(code);
   return Object.assign(error, {
     status, code, params: result?.params, retryAt: result?.retryAt, scope: result?.scope,
   });

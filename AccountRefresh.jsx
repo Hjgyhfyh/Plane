@@ -1,18 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { failureMessage, hasTextKey } from "./i18n.js";
+import { failureMessage, refreshResultDetail } from "./i18n.js";
 import { cancelRefresh, post, refreshStatus, startRefresh } from "./profiles.js";
 
 const fieldNames = ["twoFactor", "stars", "premium"];
 const resultStates = ["updated", "failed", "partial", "skipped"];
-
-function resultDetail(code, reason, t) {
-  if (code && hasTextKey(t, `refresh.skipped.${code}`)) return t(`refresh.skipped.${code}`);
-  for (const value of [code, reason]) {
-    if (value && hasTextKey(t, `errors.${value}`)) return t(`errors.${value}`);
-  }
-  return reason && reason !== code ? reason : code || "";
-}
 
 export function useAccountRefresh(reload) {
   const [job, setJob] = useState(null);
@@ -164,7 +156,7 @@ export function AccountRefresh({ refresh, selected, list, blocked }) {
         <summary>{t("refresh.resultsTitle", { count: number.format(job.results.length) })}</summary>
         <ul className="refresh-results">
           {job.results.map(({ id, state, reason, code }) => {
-            const detail = resultDetail(code, reason, t);
+            const detail = refreshResultDetail(code, reason, t);
             const stateLabel = resultStates.includes(state) ? t(`refresh.result.${state}`) : state;
             return <li key={id}>
               {names.get(id) || id} · {stateLabel}{detail ? ` · ${detail}` : ""}

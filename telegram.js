@@ -130,7 +130,9 @@ export function telegramRoutes({
       }
       const { health, failures } = update;
       return {
-        state: failures.length ? "partial" : "updated", code: health.code ?? "OK", reason: health.reason,
+        state: failures.length ? "partial" : "updated",
+        ...(health.code ? { code: health.code } : {}),
+        reason: health.reason,
         retryAt: health.retryAt ?? null, scope: health.scope ?? null, lastSuccessAt: health.lastSuccessAt,
         transient: failures.some(({ failure }) => failure.transient),
         fields: failures.map(({ field }) => field),

@@ -300,6 +300,12 @@ const errorMessages = {
     es: "Telegram ha limitado las solicitudes. Espera a que termine la pausa.",
     "zh-CN": "Telegram 已限制请求，请等待暂停结束。",
   },
+  FLOOD_PREMIUM_WAIT: {
+    ru: "Telegram ограничил запросы Premium. Дождитесь окончания паузы.",
+    en: "Telegram has limited Premium requests. Wait for the pause to end.",
+    es: "Telegram ha limitado las solicitudes Premium. Espera a que termine la pausa.",
+    "zh-CN": "Telegram 已限制 Premium 请求，请等待暂停结束。",
+  },
   FLOOD_WAIT_SECONDS: {
     ru: "Telegram ограничил запросы на {{seconds}} с.",
     en: "Telegram has limited requests for {{seconds}} s.",

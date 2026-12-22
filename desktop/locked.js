@@ -30,15 +30,25 @@ function localeOf() {
 function errorText(code, fallback = "") {
   const errors = bundle?.errors;
   if (code && errors && typeof errors[code] === "string") return errors[code];
-  return fallback || code || "";
+  return fallback || "";
 }
 
 function showError(code, fallback = "") {
   error.textContent = errorText(code, fallback);
 }
 
+async function loadState(attempts = 5) {
+  try {
+    return await desktop.vaultState();
+  } catch (failure) {
+    if (attempts <= 0) throw failure;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return loadState(attempts - 1);
+  }
+}
+
 async function showState() {
-  const state = await desktop.vaultState();
+  const state = await loadState();
   if (!state) return;
   bundle = { locale: state.locale, ...state.text };
   applyStrings();
@@ -89,5 +99,6 @@ form.addEventListener("submit", async (event) => {
 document.getElementById("minimize").addEventListener("click", desktop.minimize);
 document.getElementById("close").addEventListener("click", desktop.close);
 showState().catch(() => {
-  error.textContent = errorText("VAULT_SERVICE_UNAVAILABLE");
+  // The shared bundle is unavailable if IPC itself failed; never show a raw code.
+  error.textContent = errorText("VAULT_SERVICE_UNAVAILABLE") || "Plane";
 });

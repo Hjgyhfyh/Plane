@@ -281,7 +281,6 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setBusy(false);
     }
   }
-  const language = languages.find((entry) => entry.locale === locale) || languages[0];
   async function changeLanguage(event) {
     const next = event.target.value;
     setSavingLanguage(true);
