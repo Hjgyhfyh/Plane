@@ -94,9 +94,13 @@ test("distinguishes Premium renewal and expiry in four languages", () => {
   }
 });
 
-test("leaves ambiguous Premium dates unknown", () => {
+test("leaves ambiguous and negated Premium dates unknown", () => {
   assert.equal(premiumDetails(promo("Paid X"), true).date, null);
   assert.equal(premiumDetails(promo("Expires or renews on X"), true).date, null);
+  for (const text of [
+    "Не продлится X", "Will not renew on X", "No se renueva el X", "不会续订 X",
+    "Не истекает X", "Does not expire on X", "No caduca el X", "不会到期 X",
+  ]) assert.equal(premiumDetails(promo(text), true).date, null, text);
   const multiple = promo("Expires on X or Y");
   multiple.statusEntities.push({ ...multiple.statusEntities[0], offset: multiple.statusText.indexOf("Y") });
   assert.equal(premiumDetails(multiple, true).date, null);

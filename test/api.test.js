@@ -71,13 +71,23 @@ test("local API enforces desktop token, Host, Origin and input limits", async (t
     body: JSON.stringify({ locale }),
   });
   assert.equal((await setLanguage("zh-CN", "http://example.test")).status, 403);
-  assert.equal((await setLanguage("fr")).status, 400);
+  const invalidLanguage = await setLanguage("fr");
+  assert.equal(invalidLanguage.status, 400);
+  const invalidLanguageBody = JSON.parse(invalidLanguage.text);
+  assert.equal(invalidLanguageBody.code, "LANGUAGE_UNSUPPORTED");
+  assert.equal(invalidLanguageBody.error, "LANGUAGE_UNSUPPORTED");
+  assert.deepEqual(invalidLanguageBody.params, {});
   assert.equal((await setLanguage("zh-CN")).status, 204);
   assert.equal(JSON.parse((await http(port, "/api/config", { headers })).text).locale, "zh-CN");
   const jsonHeaders = { ...headers, Origin: origin, "Content-Type": "application/json" };
-  assert.equal((await http(port, "/api/accounts/101/premium-end", {
+  const invalidDate = await http(port, "/api/accounts/101/premium-end", {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ date: "2026-02-30" }),
-  })).status, 400);
+  });
+  assert.equal(invalidDate.status, 400);
+  const invalidDateBody = JSON.parse(invalidDate.text);
+  assert.equal(invalidDateBody.code, "PREMIUM_DATE_REQUIRED");
+  assert.deepEqual(invalidDateBody.params, {});
+  assert.doesNotMatch(invalidDateBody.error, /[А-Яа-яЁё]/);
   assert.equal((await http(port, "/api/accounts/not-a-number/premium-end", {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ date: "2027-01-31" }),
   })).status, 404);

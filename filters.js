@@ -49,18 +49,36 @@ export function normalizeFilters(value) {
   };
 }
 
+/**
+ * @param {string} code
+ * @param {Record<string, unknown>} [params]
+ */
+function validationError(code, params = {}) {
+  return Object.assign(new TypeError(code), { code, params });
+}
+
+/**
+ * @param {string[]} tags
+ * @param {string} locale
+ * @returns {string[]}
+ */
+export function sortTags(tags, locale) {
+  const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+  return Array.from(new Set(tags)).sort((first, second) => collator.compare(first, second));
+}
+
 /** @param {unknown} value */
 export function validateTags(value) {
-  if (!Array.isArray(value)) throw new TypeError("Передайте список тегов.");
-  if (value.length > TAG_LIMIT) throw new TypeError(`Можно указать не более ${TAG_LIMIT} тегов.`);
+  if (!Array.isArray(value)) throw validationError("TAGS_LIST_REQUIRED");
+  if (value.length > TAG_LIMIT) throw validationError("TAGS_LIMIT", { limit: TAG_LIMIT });
   /** @type {string[]} */
   const tags = [];
   for (const item of value) {
-    if (typeof item !== "string") throw new TypeError("Тег должен быть строкой.");
+    if (typeof item !== "string") throw validationError("TAG_INVALID");
     const tag = item.trim();
     if (!tag) continue;
-    if (tag.length > TAG_MAX_LENGTH) throw new TypeError(`Тег длиннее ${TAG_MAX_LENGTH} символов.`);
-    if (/[\u0000-\u001f\u007f]/.test(tag)) throw new TypeError("Тег содержит недопустимые символы.");
+    if (tag.length > TAG_MAX_LENGTH) throw validationError("TAG_TOO_LONG", { max: TAG_MAX_LENGTH });
+    if (/[\u0000-\u001f\u007f]/.test(tag)) throw validationError("TAG_CHARACTERS_INVALID");
     if (!tags.includes(tag)) tags.push(tag);
   }
   return tags;
@@ -68,30 +86,30 @@ export function validateTags(value) {
 
 /** @param {unknown} value */
 export function validateSavedFilters(value) {
-  if (!Array.isArray(value)) throw new TypeError("Список сохранённых фильтров повреждён.");
-  if (value.length > SAVED_FILTER_LIMIT) throw new TypeError("Сохранено слишком много фильтров.");
+  if (!Array.isArray(value)) throw validationError("FILTERS_LIST_INVALID");
+  if (value.length > SAVED_FILTER_LIMIT) throw validationError("FILTERS_LIMIT", { limit: SAVED_FILTER_LIMIT });
   const ids = new Set();
   const names = new Set();
   return value.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new TypeError("Некорректный сохранённый фильтр.");
+      throw validationError("FILTER_INVALID");
     }
     const { id, name, query, premiumOnly, filters } = item;
     if (typeof id !== "string" || !/^[a-zA-Z0-9-]{8,64}$/.test(id) || ids.has(id)) {
-      throw new TypeError("Некорректный идентификатор фильтра.");
+      throw validationError("FILTER_ID_INVALID");
     }
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed || trimmed.length > FILTER_NAME_MAX_LENGTH) {
-      throw new TypeError(`Укажите название фильтра до ${FILTER_NAME_MAX_LENGTH} символов.`);
+      throw validationError("FILTER_NAME_INVALID", { max: FILTER_NAME_MAX_LENGTH });
     }
-    const key = trimmed.toLocaleLowerCase("ru-RU");
-    if (names.has(key)) throw new TypeError("Название фильтра уже используется.");
-    if (query !== undefined && typeof query !== "string") throw new TypeError("Некорректный поисковый запрос фильтра.");
+    const key = trimmed.toLowerCase();
+    if (names.has(key)) throw validationError("FILTER_NAME_DUPLICATE");
+    if (query !== undefined && typeof query !== "string") throw validationError("FILTER_QUERY_INVALID");
     if (premiumOnly !== undefined && typeof premiumOnly !== "boolean") {
-      throw new TypeError("Некорректный фильтр Premium.");
+      throw validationError("FILTER_PREMIUM_INVALID");
     }
     if (filters !== undefined && (!filters || typeof filters !== "object" || Array.isArray(filters))) {
-      throw new TypeError("Некорректные условия фильтра.");
+      throw validationError("FILTER_CONDITIONS_INVALID");
     }
     ids.add(id);
     names.add(key);

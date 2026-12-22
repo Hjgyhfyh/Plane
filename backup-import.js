@@ -19,10 +19,13 @@ const maxArchiveDepth = 3;
 const uploadSizes = new WeakMap();
 
 export class BackupInputError extends Error {
-  /** @param {string} message @param {number} [status] */
-  constructor(message, status = 400) {
-    super(message);
+  /** @param {string} code @param {number} [status] @param {Record<string, unknown>} [params] */
+  constructor(code, status = 400, params = {}) {
+    super(code);
+    this.name = "BackupInputError";
+    this.code = code;
     this.status = status;
+    this.params = params;
   }
 }
 
@@ -41,7 +44,7 @@ const storage = {
       write(chunk, _, callback) {
         const total = (uploadSizes.get(req) || 0) + chunk.length;
         if (total > maxImportBytes) {
-          callback(new BackupInputError("За один раз можно загрузить до 96 МБ.", 413));
+          callback(new BackupInputError("IMPORT_TOO_LARGE", 413));
           return;
         }
         uploadSizes.set(req, total);
@@ -74,17 +77,17 @@ async function* archiveFiles(buffer, budget, issues) {
   try {
     budget.entries += archive.entryCount;
     if (budget.entries > maxArchiveEntries) {
-      throw new BackupInputError("В выбранных ZIP слишком много файлов.");
+      throw new BackupInputError("ZIP_TOO_MANY_FILES");
     }
     for await (const entry of archive.eachEntry()) {
       const type = backupFileType(entry.fileName);
       if (!type) continue;
       if (entry.isEncrypted()) {
-        issues.push("Распакуйте ZIP с паролем перед импортом.");
+        issues.push("ZIP_ENCRYPTED");
         continue;
       }
       if (entry.uncompressedSize > fileLimits[type] || budget.bytes + entry.uncompressedSize > maxExpandedBytes) {
-        issues.push("Файл в архиве превышает допустимый размер.");
+        issues.push("ZIP_ENTRY_TOO_LARGE");
         continue;
       }
       budget.bytes += entry.uncompressedSize;
@@ -94,7 +97,7 @@ async function* archiveFiles(buffer, budget, issues) {
         for await (const chunk of stream) chunks.push(chunk);
         yield { originalname: entry.fileName, buffer: Buffer.concat(chunks, entry.uncompressedSize) };
       } catch {
-        issues.push("Не удалось прочитать файл из ZIP.");
+        issues.push("ZIP_ENTRY_UNREADABLE");
       }
     }
   } finally {
@@ -112,7 +115,7 @@ export async function collectBackupSources(files) {
   /** @param {BackupSource} source */
   function add(source) {
     if (sources.length >= maxImportFiles) {
-      issues.push("За один раз можно обработать до 100 резервных копий.");
+      issues.push("IMPORT_SOURCE_LIMIT");
       return;
     }
     sources.push(source);
@@ -126,7 +129,7 @@ export async function collectBackupSources(files) {
       const type = backupFileType(path);
       if (!type) continue;
       if (file.buffer.length > fileLimits[type]) {
-        issues.push("Файл резервной копии слишком большой.");
+        issues.push("BACKUP_TOO_LARGE");
         continue;
       }
       if (type === "session") {
@@ -141,12 +144,12 @@ export async function collectBackupSources(files) {
         const previous = sources.length + issues.length;
         try {
           await visit(archiveFiles(file.buffer, budget, issues), depth + 1);
-          if (previous === sources.length + issues.length) issues.push("В ZIP нет резервных копий Plane или Telegram.");
+          if (previous === sources.length + issues.length) issues.push("ZIP_NO_BACKUPS");
         } catch (error) {
-          issues.push(error instanceof BackupInputError ? error.message : "Не удалось открыть ZIP-архив.");
+          issues.push(error instanceof BackupInputError ? error.code : "ZIP_UNREADABLE");
         }
       } else {
-        issues.push("ZIP вложен слишком глубоко. Распакуйте внешний архив.");
+        issues.push("ZIP_TOO_DEEP");
       }
     }
     for (const files of folders.values()) {

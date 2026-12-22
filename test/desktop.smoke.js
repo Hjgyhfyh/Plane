@@ -5,29 +5,35 @@ import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
 import { _electron as electron } from "playwright";
 import { openBackups } from "../backups.js";
+import { uiText } from "../ui-text.js";
+import { languages } from "../language.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
 import { writeStringSession } from "@mtcute/core/utils.js";
 
 const masterPassword = "Synthetic Windows test password";
 
-async function clickLocalized(page, role, names) {
-  for (const name of names) {
-    const control = page.getByRole(role, { name, exact: true });
-    if (await control.count()) return control.first().click();
-  }
-  throw new Error(`Control not found: ${names.join(", ")}`);
+async function chooseLanguage(page, locale) {
+  const name = languages.find((entry) => entry.locale === locale)?.name ?? locale;
+  await page.locator(".app-language").click();
+  await page.getByRole("menuitemradio", { name, exact: true }).click();
+  await page.waitForFunction(({ locale: expected, name: text }) =>
+    document.documentElement.lang === expected && document.querySelector(".app-language")?.textContent?.trim() === text,
+  { locale, name });
+}
+
+async function lockLocale(page) {
+  await page.waitForFunction(() => document.documentElement.lang && !(/** @type {HTMLButtonElement} */ (document.getElementById("submit"))).disabled);
+  return page.evaluate(() => document.documentElement.lang);
 }
 
 async function unlock(page, setup) {
   await page.waitForURL(/\/locked\.html$/);
-  await page.getByLabel(/^Мастер-пароль$|^Master password$/).fill(masterPassword);
-  if (setup) {
-    await page.getByLabel(/^Повторите мастер-пароль$|^Repeat master password$|^Confirm master password$/).fill(masterPassword);
-  }
-  await clickLocalized(page, "button", setup
-    ? ["Создать хранилище", "Create vault", "Create storage"]
-    : ["Разблокировать", "Unlock", "Unlock vault"]);
+  const locale = await lockLocale(page);
+  const lock = uiText[locale].lock;
+  await page.getByLabel(lock.passwordLabel, { exact: true }).fill(masterPassword);
+  if (setup) await page.getByLabel(lock.confirmLabel, { exact: true }).fill(masterPassword);
+  await page.getByRole("button", { name: setup ? lock.create : lock.unlock, exact: true }).click();
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:/, { timeout: 15_000 }).catch(async (error) => {
     const text = await page.locator("#error").textContent().catch(() => "");
     throw new Error(text ? "Desktop unlock failed: " + text : error.message);
@@ -144,9 +150,11 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
       await disconnected(prior);
       await assert.rejects(() => fetch(exportUrl, { method: "POST", signal: AbortSignal.timeout(500) }));
 
-      await page.getByLabel(/^Мастер-пароль$|^Master password$/).fill("Wrong synthetic password");
-      await clickLocalized(page, "button", ["Разблокировать", "Unlock", "Unlock vault"]);
-      await page.getByText(/Неверный мастер-пароль|Incorrect master password|Wrong master password/i).waitFor();
+      const lockLocaleBefore = await lockLocale(page);
+      const firstLock = uiText[lockLocaleBefore].lock;
+      await page.locator("#password").fill("Wrong synthetic password");
+      await page.getByRole("button", { name: firstLock.unlock, exact: true }).click();
+      await page.getByText(uiText[lockLocaleBefore].errors.VAULT_WRONG_PASSWORD).waitFor();
       await unlock(page, false);
       await page.getByRole("heading", { name: "Второй тестовый" }).waitFor();
     } finally {
@@ -221,7 +229,7 @@ test("the installed application shows plain release history only after a manual 
     });
     assert.equal(await page.evaluate(() => window.planeDesktop.checkReleases()), null);
     await unlock(page, true);
-    await selectLanguage(page, "en");
+    await chooseLanguage(page, "en");
     await page.getByRole("button", { name: "Plane updates", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Plane updates" });
     await modal.getByText("Never checked").waitFor();
@@ -241,7 +249,10 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
     await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
     await modal.getByRole("button", { name: "Close" }).click();
-    await lockVault(page);
+    await page.getByRole("button", { name: "Lock vault", exact: true }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await lockLocale(page), "en");
+    await page.getByRole("button", { name: "Unlock", exact: true }).waitFor();
     await unlock(page, false);
     await page.getByRole("button", { name: "Update available" }).waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke), {
@@ -291,8 +302,15 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
 
     await unlock(page, true);
     await page.getByRole("heading", { name: "Synthetic sign-in profile" }).waitFor();
+    await page.locator(".app-language").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.getByRole("menuitemradio").count(), 4);
+    await page.getByRole("menuitemradio", { name: "RU", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("app-language")), true);
     for (const [locale, title] of [["es", "Eventos de inicio de sesión"], ["zh-CN", "登录事件"], ["en", "Sign-in events"]]) {
-      await selectLanguage(page, locale);
+      await chooseLanguage(page, locale);
       await page.getByRole("button", { name: title, exact: true }).waitFor();
     }
     await page.getByRole("button", { name: "Sign-in events" }).click();
@@ -400,4 +418,187 @@ test("failed desktop phone authorization and backup import clear entered secrets
     await page.getByRole("alert").getByText("Synthetic tdata error").waitFor();
     assert.equal(await passcode.inputValue(), "");
   } finally { await app.close(); }
+});
+
+test("the installed app opens only the locked vault at Windows login with every optional desktop setting off", {
+  skip: process.platform !== "win32",
+  timeout: 45_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({
+    executablePath, args: ["--autostart"], env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    let visible = false;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? false);
+      if (visible) break;
+      await wait(100);
+    }
+    assert.equal(visible, true);
+    const observed = await app.evaluate(({ BrowserWindow }) => ({
+      count: BrowserWindow.getAllWindows().length,
+      url: BrowserWindow.getAllWindows()[0].webContents.getURL(),
+    }));
+    assert.equal(observed.count, 1);
+    assert.match(observed.url, /\/locked\.html$/);
+    assert.deepEqual(await page.evaluate(() => window.planeDesktop.desktopSettings()), {
+      trayEnabled: false, autoStart: false, loginNotifications: false, copyLoginCode: false,
+    });
+    assert.equal(await page.evaluate(() => window.planeDesktop.startLoginWatch("101", "ru")), null);
+    assert.equal(await page.evaluate(() => window.planeDesktop.setDesktopSetting("copyLoginCode", true)
+      .then((result) => typeof result.error === "string" && result.error.length > 0)), true);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the installed app shows neutral sign-in notifications only after opt-in and during an explicit watch", {
+  skip: process.platform !== "win32",
+  timeout: 50_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({ executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000 });
+  try {
+    const page = await app.firstWindow();
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Аккаунты Telegram" }).waitFor();
+    await app.evaluate(({ Notification }) => {
+      globalThis.loginToasts = [];
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () {
+        globalThis.loginToasts.push({ title: this.title, body: this.body });
+      };
+    });
+    await page.evaluate(async () => {
+      await window.planeDesktop.startLoginWatch("101", "ru");
+      window.planeDesktop.notifyLoginEvent("101", 17);
+    });
+    await wait(150);
+    assert.deepEqual(await app.evaluate(() => globalThis.loginToasts), []);
+    assert.deepEqual(await page.evaluate(() => window.planeDesktop.desktopSettings()), {
+      trayEnabled: false, autoStart: false, loginNotifications: false, copyLoginCode: false,
+    });
+    const enabled = await page.evaluate(() => window.planeDesktop.setDesktopSetting("loginNotifications", true));
+    assert.equal(enabled.error, undefined);
+    assert.equal(enabled.settings.loginNotifications, true);
+    await page.evaluate(() => window.planeDesktop.notifyLoginEvent("101", 17));
+    await wait(150);
+    assert.deepEqual(await app.evaluate(() => globalThis.loginToasts), []);
+    await page.evaluate(() => {
+      window.planeDesktop.notifyLoginEvent("101", 18);
+      window.planeDesktop.notifyLoginEvent("101", 18);
+    });
+    await wait(150);
+    assert.deepEqual(await app.evaluate(() => globalThis.loginToasts), [{ title: "Новое событие входа", body: "Plane" }]);
+    await page.evaluate(() => {
+      window.planeDesktop.stopLoginWatch();
+      window.planeDesktop.notifyLoginEvent("101", 19);
+    });
+    await wait(150);
+    assert.deepEqual(await app.evaluate(() => globalThis.loginToasts), [{ title: "Новое событие входа", body: "Plane" }]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the installed app keeps the tray opt-in, closes to a locked tray window and keeps the session locked", {
+  skip: process.platform !== "win32",
+  timeout: 50_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({ executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000 });
+  try {
+    const page = await app.firstWindow();
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Аккаунты Telegram" }).waitFor();
+    assert.equal((await page.evaluate(() => window.planeDesktop.desktopSettings())).trayEnabled, false);
+    const enabled = await page.evaluate(() => window.planeDesktop.setDesktopSetting("trayEnabled", true));
+    assert.equal(enabled.error, undefined);
+    assert.equal(enabled.settings.trayEnabled, true);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await page.waitForURL(/\/locked\.html$/);
+    let state;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      state = await app.evaluate(({ BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        return { count: windows.length, visible: windows[0]?.isVisible() ?? false };
+      });
+      if (state.count === 1 && !state.visible) break;
+      await wait(100);
+    }
+    assert.deepEqual(state, { count: 1, visible: false });
+    assert.equal(await page.evaluate(() => window.planeDesktop.desktopSettings().then((value) => value.trayEnabled)), true);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the installed app keeps code copying off by default and copies only after opt-in", {
+  skip: process.platform !== "win32",
+  timeout: 55_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  try {
+    backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    backups.save({ id: "101", name: "Synthetic copy profile" }, writeStringSession(fixtureSession()));
+  } finally {
+    backups.close();
+  }
+  const app = await electron.launch({ executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000 });
+  try {
+    const page = await app.firstWindow();
+    const time = Date.now();
+    await page.clock.install({ time });
+    await page.route("**/api/accounts/*/login-messages", (route) => route.fulfill({
+      json: { events: [{ id: 17, type: "login_code", receivedAt: time - 42_000, canReveal: true }] },
+    }));
+    await page.route("**/api/accounts/*/login-messages/reveal", (route) => route.fulfill({ json: { code: "12345" } }));
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Synthetic copy profile" }).waitFor();
+    await page.getByRole("button", { name: "Коды входа", exact: true }).click();
+    await page.getByRole("button", { name: "Начать проверку" }).click();
+    const show = page.getByRole("button", { name: "Показать код", exact: true });
+    await show.waitFor();
+    await show.click();
+    await page.locator(".login-secret").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Копировать код", exact: true }).count(), 0);
+    const stub = await page.evaluate(() => {
+      const clipboard = navigator.clipboard;
+      const descriptor = {
+        configurable: true,
+        value: async (value) => { window.__copiedLoginCode = value; },
+      };
+      try {
+        Object.defineProperty(clipboard, "writeText", descriptor);
+        return "instance";
+      } catch {
+        try {
+          Object.defineProperty(Object.getPrototypeOf(clipboard), "writeText", descriptor);
+          return "prototype";
+        } catch {
+          return "failed";
+        }
+      }
+    });
+    assert.notEqual(stub, "failed");
+    const enabled = await page.evaluate(() => window.planeDesktop.setDesktopSetting("copyLoginCode", true));
+    assert.equal(enabled.error, undefined);
+    const copy = page.getByRole("button", { name: "Копировать код", exact: true });
+    await copy.waitFor();
+    await copy.click();
+    await page.getByRole("button", { name: "Код скопирован", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__copiedLoginCode), "12345");
+    await page.evaluate(() => window.planeDesktop.setDesktopSetting("copyLoginCode", false));
+    assert.equal(await page.getByRole("button", { name: "Копировать код", exact: true }).count(), 0);
+  } finally {
+    await app.close();
+  }
 });

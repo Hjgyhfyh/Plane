@@ -28,7 +28,7 @@ export async function withOwnedSession({ backups, makeClient, session, key, cont
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, context.signal]);
   const now = context.now;
-  const failure = new TelegramFailure(409, "SESSION_BUSY", "Сессия занята другим экземпляром Plane.");
+  const failure = new TelegramFailure(409, "SESSION_BUSY");
   context.guard(key);
   signal.throwIfAborted();
   const deadline = Date.now() + 3_000;

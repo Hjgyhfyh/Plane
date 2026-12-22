@@ -5,6 +5,7 @@ import { test } from "node:test";
 import Database from "better-sqlite3";
 import { openBackups } from "../backups.js";
 import { filterAccounts, mergeImported } from "../filters.js";
+import { failureMessage, i18next } from "../i18n.js";
 import { startPlane } from "../plane-server.js";
 import { temporaryDirectory } from "./fixtures.js";
 
@@ -123,7 +124,11 @@ test("equal added_at ordering is stable through reimport, restart and UI merge",
   }
 });
 
-/** @param {number} port @param {string} path @param {{ method?: string, headers?: Record<string, string | number>, body?: string }} [options] */
+/**
+ * @param {number} port
+ * @param {string} path
+ * @param {{ method?: string, headers?: Record<string, string|number|undefined>, body?: string | Buffer }} [options]
+ */
 function http(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const requestHeaders = { Connection: "close", ...headers };
@@ -149,7 +154,10 @@ async function launch(directory, clientFactory) {
   });
   const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   const origin = `http://127.0.0.1:${port}`;
-  /** @param {string} path @param {{ method?: string, data?: any, writeOrigin?: string }} [options] */
+  /**
+   * @param {string} path
+   * @param {{ method?: string, data?: unknown, writeOrigin?: string }} [options]
+   */
   function api(path, { method = "GET", data, writeOrigin = origin } = {}) {
     const headers = {};
     if (data !== undefined) {
@@ -282,4 +290,55 @@ test("damaged saved-filter settings read as an empty list without overwriting ac
   const profile = (await plane.api("/api/accounts")).body[0];
   assert.equal(profile.favorite, true);
   assert.deepEqual(profile.tags, ["keep"]);
+});
+
+test("local metadata validation errors return translatable codes for en, es and zh-CN", async (t) => {
+  let plane;
+  t.after(() => plane?.server.shutdown());
+  const directory = await temporaryDirectory(t);
+  const store = openBackups(directory);
+  try {
+    store.save({ id: "101", name: "Local" }, "synthetic-session-101");
+  } finally {
+    store.close();
+  }
+  plane = await launch(directory);
+  const saved = { id: "filter-0001", name: "Work", query: "", premiumOnly: false, filters: {} };
+  for (const locale of ["en", "es", "zh-CN"]) {
+    assert.equal((await plane.api("/api/preferences/language", {
+      method: "POST", data: { locale },
+    })).status, 204);
+    /** @type {[string, { method?: string, data?: unknown }, number, string, Record<string, unknown>][]} */
+    const cases = [
+      ["/api/accounts/999/local", { method: "PATCH", data: { favorite: true } }, 404, "ACCOUNT_NOT_FOUND", {}],
+      ["/api/accounts/101/local", { method: "PATCH", data: { favorite: "yes" } }, 400, "FAVORITE_STATE_INVALID", {}],
+      ["/api/accounts/101/local", { method: "PATCH", data: {} }, 400, "LOCAL_CHANGES_REQUIRED", {}],
+      ["/api/accounts/101/tags", { method: "POST", data: { tags: ["x".repeat(33)] } }, 400, "TAG_TOO_LONG", { max: 32 }],
+      ["/api/accounts/101/tags", { method: "POST", data: { tags: Array.from({ length: 21 }, (_, index) => "t" + index) } },
+        400, "TAGS_LIMIT", { limit: 20 }],
+      ["/api/accounts/101/tags", { method: "POST", data: { tags: "vip" } }, 400, "TAGS_LIST_REQUIRED", {}],
+      ["/api/accounts/101/favorite", { method: "POST", data: { favorite: "yes" } }, 400, "FAVORITE_STATE_INVALID", {}],
+      ["/api/preferences/filters", { method: "PUT", data: { filters: "nope" } }, 400, "FILTERS_LIST_INVALID", {}],
+      ["/api/preferences/filters", {
+        method: "PUT",
+        data: { filters: [{ ...saved, name: "x".repeat(41) }] },
+      }, 400, "FILTER_NAME_INVALID", { max: 40 }],
+      ["/api/preferences/filters", {
+        method: "PUT",
+        data: { filters: [saved, { ...saved, id: "filter-0002", name: "work" }] },
+      }, 400, "FILTER_NAME_DUPLICATE", {}],
+    ];
+    for (const [path, options, status, code, params] of cases) {
+      const response = await plane.api(path, options);
+      assert.equal(response.status, status, `${locale}: ${path} ${code}`);
+      assert.equal(response.body.code, code, `${locale}: ${path}`);
+      assert.equal(response.body.error, code, `${locale}: ${path}`);
+      assert.deepEqual(response.body.params, params, `${locale}: ${path}`);
+      const tLocale = /** @type {any} */ (i18next.getFixedT(locale));
+      const message = failureMessage(response.body, tLocale);
+      assert.equal(message, tLocale(`errors.${code}`, params), `${locale}: ${path}`);
+      assert.doesNotMatch(response.body.error, /[А-Яа-яЁё]/, `${locale}: ${path}`);
+      assert.doesNotMatch(message, /[А-Яа-яЁё]/, `${locale}: ${path}`);
+    }
+  }
 });

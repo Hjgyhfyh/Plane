@@ -619,7 +619,7 @@ test("proxy refusal returns a clear error, stops the batch and never opens a dir
   const direct = await plane.api("accounts/101/login-messages", { method: "POST" });
   assert.equal(direct.status, 502);
   assert.equal(direct.body.code, "PROXY_UNAVAILABLE");
-  assert.match(direct.body.error, /прокси/i);
+  assert.equal(direct.body.error, "PROXY_UNAVAILABLE");
   assert.equal(JSON.stringify(direct.body).includes(canary), false);
   const opened = calls.filter((entry) => entry.event === "open");
   assert.ok(opened.length >= 1);
