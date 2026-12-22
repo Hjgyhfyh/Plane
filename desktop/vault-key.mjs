@@ -7,6 +7,7 @@ const kdf = { memory: 65_536, passes: 3, parallelism: 1, tagLength: 32 };
 const aad = Buffer.from("Plane vault key v1");
 
 function bytes(value, length) {
+  if (typeof value !== "string") throw new Error("Повреждён заголовок ключа Plane.");
   const buffer = Buffer.from(value, "base64");
   if (buffer.length !== length || buffer.toString("base64") !== value) {
     throw new Error("Повреждён заголовок ключа Plane.");
@@ -44,8 +45,17 @@ async function wrapKey(secret, password) {
 }
 
 async function unwrapKey(value, password) {
-  const envelope = JSON.parse(value);
-  if (envelope.version !== 1 || Object.entries(kdf).some(([field, amount]) => envelope.kdf?.[field] !== amount)) {
+  let envelope;
+  try {
+    envelope = JSON.parse(value);
+  } catch {
+    throw new Error("Повреждён заголовок ключа Plane.");
+  }
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
+    throw new Error("Повреждён заголовок ключа Plane.");
+  }
+  if (envelope.version !== 1 || !envelope.kdf || typeof envelope.kdf !== "object" ||
+      Array.isArray(envelope.kdf) || Object.entries(kdf).some(([field, amount]) => envelope.kdf[field] !== amount)) {
     throw new Error("Версия ключа Plane несовместима с приложением.");
   }
   const salt = bytes(envelope.salt, 16);
@@ -100,7 +110,8 @@ export async function unlockVaultKey({ directory, password, safeStorage, allowCr
         throw new Error("Invalid key envelope");
       }
       decoded = await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64"));
-      if (decoded.isTemporarilyUnavailable || !decoded.result) throw new Error("Key unavailable");
+      if (!decoded || typeof decoded !== "object" || decoded.isTemporarilyUnavailable ||
+          typeof decoded.result !== "string" || !decoded.result) throw new Error("Key unavailable");
     } catch {
       throw new Error("Ключ Plane недоступен в этом профиле Windows или повреждён.");
     }
