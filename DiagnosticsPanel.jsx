@@ -1,19 +1,17 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { hasTextKey, normalizeLocale } from "./i18n.js";
 import "./diagnostics.css";
 
 const resultLabels = {
-  OK: "Успешно", ERROR: "Ошибка", PARTIAL: "Частично", CANCELLED: "Отменено",
-  SKIPPED: "Пропущено", TIMEOUT: "Таймаут", DENIED: "Запрещено", UNAVAILABLE: "Недоступно",
-  LIMITED: "Ограничено", INVALID: "Некорректно", SAVED: "Сохранено", NOT_FOUND: "Не найдено",
+  OK: "diagnostics.results.OK", ERROR: "diagnostics.results.ERROR", PARTIAL: "diagnostics.results.PARTIAL",
+  CANCELLED: "diagnostics.results.CANCELLED", SKIPPED: "diagnostics.results.SKIPPED",
+  TIMEOUT: "diagnostics.results.TIMEOUT", DENIED: "diagnostics.results.DENIED",
+  UNAVAILABLE: "diagnostics.results.UNAVAILABLE", LIMITED: "diagnostics.results.LIMITED",
+  INVALID: "diagnostics.results.INVALID", SAVED: "diagnostics.results.SAVED",
+  NOT_FOUND: "diagnostics.results.NOT_FOUND",
 };
-
-const timeFormat = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "medium" });
-
-function formatTime(value) {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? timeFormat.format(date) : "—";
-}
 
 function downloadLocally(blob, fileName) {
   const url = URL.createObjectURL(blob);
@@ -27,12 +25,28 @@ function downloadLocally(blob, fileName) {
 }
 
 export function DiagnosticsPanel() {
+  const { t, i18n } = useTranslation();
+  const locale = normalizeLocale(i18n.resolvedLanguage || i18n.language);
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }),
+    [locale],
+  );
   const [entries, setEntries] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+
+  const formatTime = useCallback((value) => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? timeFormat.format(date) : "—";
+  }, [timeFormat]);
+
+  const resultLabel = useCallback((code) => {
+    const key = resultLabels[code];
+    return key && hasTextKey(t, key) ? t(key) : code;
+  }, [t]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -46,11 +60,11 @@ export function DiagnosticsPanel() {
       setEntries(Array.isArray(data.entries) ? data.entries : []);
       setTotal(Number.isInteger(data.total) ? data.total : 0);
     } catch {
-      setError("Не удалось открыть локальный журнал диагностики.");
+      setError(t("diagnostics.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -65,12 +79,12 @@ export function DiagnosticsPanel() {
       if (window.planeDesktop?.saveDiagnostics) {
         const result = await window.planeDesktop.saveDiagnostics();
         if (result?.saved) {
-          setStatus(`Архив сохранён: ${result.fileName}`);
+          setStatus(t("diagnostics.saved", { fileName: result.fileName }));
           await load();
         } else if (result?.canceled) {
-          setStatus("Сохранение отменено.");
+          setStatus(t("diagnostics.saveCanceled"));
         } else {
-          setError("Не удалось сохранить архив диагностики.");
+          setError(t("diagnostics.saveFailed"));
         }
       } else {
         const response = await fetch("/api/diagnostics/archive", {
@@ -81,11 +95,11 @@ export function DiagnosticsPanel() {
         const disposition = response.headers.get("content-disposition") || "";
         const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] || "plane-diagnostics.zip";
         downloadLocally(blob, fileName);
-        setStatus(`Архив сохранён: ${fileName}`);
+        setStatus(t("diagnostics.saved", { fileName }));
         await load();
       }
     } catch {
-      setError("Не удалось сохранить архив диагностики.");
+      setError(t("diagnostics.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -93,37 +107,33 @@ export function DiagnosticsPanel() {
 
   return (
     <div className="diagnostics-panel">
-      <p className="diagnostics-note">
-        Журнал хранится только на этом компьютере. Автоматическая отправка отключена.
-        Записываются версия, модуль, код события, длительность, число записей, результат
-        и случайный ID операции.
-      </p>
+      <p className="diagnostics-note">{t("diagnostics.note")}</p>
       <div className="diagnostics-actions">
         <button type="button" onClick={load} disabled={loading || saving}>
-          <RefreshCw aria-hidden="true" />Обновить
+          <RefreshCw aria-hidden="true" />{t("diagnostics.refresh")}
         </button>
         <button type="button" className="diagnostics-save" onClick={saveArchive} disabled={saving}>
-          <Download aria-hidden="true" />{saving ? "Сохранение…" : "Сохранить архив"}
+          <Download aria-hidden="true" />{saving ? t("diagnostics.saving") : t("diagnostics.save")}
         </button>
       </div>
       {status && <p className="diagnostics-status" role="status">{status}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {entries.length === 0 ? (
-        <p className="diagnostics-empty">{loading ? "Загрузка журнала…" : "Журнал пока пуст."}</p>
+        <p className="diagnostics-empty">{loading ? t("diagnostics.loading") : t("diagnostics.empty")}</p>
       ) : (
         <>
-          <p className="diagnostics-count">Показано {entries.length} из {total}</p>
-          <ol className="diagnostics-entries" aria-label="События диагностики">
+          <p className="diagnostics-count">{t("diagnostics.shown", { shown: entries.length, total })}</p>
+          <ol className="diagnostics-entries" aria-label={t("diagnostics.entriesAria")}>
             {entries.map((entry, index) => (
               <li key={`${entry.timestamp}-${entry.operationId}-${index}`} className="diagnostics-entry">
                 <time dateTime={new Date(entry.timestamp).toISOString()}>{formatTime(entry.timestamp)}</time>
                 <span className="diagnostics-code">{entry.module} · {entry.event}</span>
                 <span className="diagnostics-result" data-result={entry.result}>
-                  {resultLabels[entry.result] || entry.result}
+                  {resultLabel(entry.result)}
                 </span>
                 <span className="diagnostics-meta">
-                  {entry.durationMs !== undefined && <span>{entry.durationMs} мс</span>}
-                  {entry.count !== undefined && <span>записей: {entry.count}</span>}
+                  {entry.durationMs !== undefined && <span>{t("diagnostics.duration", { ms: entry.durationMs })}</span>}
+                  {entry.count !== undefined && <span>{t("diagnostics.count", { count: entry.count })}</span>}
                   {entry.version && <span>v{entry.version}</span>}
                 </span>
                 <span className="diagnostics-operation" title={entry.operationId}>{entry.operationId.slice(0, 8)}</span>

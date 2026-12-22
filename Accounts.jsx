@@ -110,8 +110,10 @@ function Username({ user }) {
   );
 }
 
-const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
-const sortedFolders = (rows) => [...rows].sort((first, second) => names.compare(first.name, second.name));
+const sortedFolders = (rows, locale = "ru") => {
+  const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+  return [...rows].sort((first, second) => collator.compare(first.name, second.name));
+};
 /** @param {{ dataTransfer?: DataTransfer | null }} event */
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 /** @param {AccountProfile | null | undefined} profile */
@@ -261,6 +263,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
   const localAbort = useRef(null);
+  const orderedFolders = useMemo(() => sortedFolders(folders, locale), [folders, locale]);
   const activeFolderFilter = folderFilter === "all" || folderFilter === "none" ||
     folders.some((folder) => folder.id === folderFilter) ? folderFilter : "all";
   const folderList = activeFolderFilter === "all" ? list
@@ -275,7 +278,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     window.planeDesktop?.setLocale?.(locale);
     void applyLocale(locale);
   }, [locale, i18n.resolvedLanguage]);
-  const visible = filterAccounts(folderList, { query, premiumOnly, filters, sort });
+  const visible = filterAccounts(folderList, { query, premiumOnly, filters, sort, locale });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
   const tagOptions = sortTags([
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
@@ -398,7 +401,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   useEffect(() => {
     let active = true;
     listFolders().then((rows) => {
-      if (active) setFolders(sortedFolders(rows));
+      if (active) setFolders(rows);
     }).catch(() => {});
     return () => {
       active = false;
@@ -530,7 +533,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         onProgress: (done, total) => setLocalJob((current) => current ? { ...current, done, total } : current),
       });
       applyLocalProfiles(summary.done.map(({ value }) => value));
-      setLocalResult(localBatchSummary(summary));
+      setLocalResult(localBatchSummary(summary, t));
       if (summary.skipped.length) await reload();
     } catch (error) {
       setLocalResult(failureMessage(error, t));
@@ -786,7 +789,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setFolderError("");
     try {
       const folder = await createFolder(name);
-      setFolders((rows) => sortedFolders([...rows.filter((row) => row.id !== folder.id), folder]));
+      setFolders((rows) => [...rows.filter((row) => row.id !== folder.id), folder]);
       setFolderName("");
     } catch (error) {
       setFolderError(failureMessage(error, t));
@@ -806,7 +809,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setFolderError("");
     try {
       const folder = await renameFolder(renaming.id, name);
-      setFolders((rows) => sortedFolders(rows.map((row) => row.id === folder.id ? folder : row)));
+      setFolders((rows) => rows.map((row) => row.id === folder.id ? folder : row));
       setRenaming(null);
     } catch (error) {
       setFolderError(failureMessage(error, t));
@@ -966,7 +969,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   }}>
                     <option value="all">{t("accounts.allAccounts")}</option>
                     <option value="none">{t("accounts.noFolder")}</option>
-                    {folders.map((folder) => (
+                    {orderedFolders.map((folder) => (
                       <option key={folder.id} value={folder.id}>{folder.name}</option>
                     ))}
                   </select>
@@ -1286,7 +1289,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                           disabled={movingFolder}
                           onChange={(event) => changeAccountFolder(event.target.value || null)}>
                           <option value="">{t("accounts.noFolder")}</option>
-                          {folders.map((folder) => (
+                          {orderedFolders.map((folder) => (
                             <option key={folder.id} value={folder.id}>{folder.name}</option>
                           ))}
                         </select>
@@ -1459,9 +1462,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               </button>
             </form>
             {folderError && <p className="form-error" role="alert">{folderError}</p>}
-            {folders.length ? (
+            {orderedFolders.length ? (
               <ul className="folder-list">
-                {folders.map((folder) => (
+                {orderedFolders.map((folder) => (
                   <li key={folder.id}>
                     {renaming?.id === folder.id ? (
                       <form className="folder-rename" onSubmit={saveFolderRename}>

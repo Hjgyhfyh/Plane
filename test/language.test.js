@@ -138,6 +138,9 @@ test("the main window has no untranslated Russian literals and every text key ex
   const mainFiles = [
     "Accounts.jsx", "AccountRefresh.jsx", "LoginMessages.jsx", "PhoneFlag.jsx",
     "PremiumDetails.jsx", "WindowControls.jsx", "ReleaseUpdates.jsx", "LanguageMenu.jsx",
+    "ProxySettings.jsx", "DiagnosticsPanel.jsx", "PlaneBackup.jsx", "GroupExport.jsx",
+    "ApiSettings.jsx", "DesktopSettings.jsx", "BackupImport.jsx", "AppearanceSettings.jsx",
+    "AddAccount.jsx", "local-accounts.js",
     "filters.js", "profiles.js", "telegram.js",
   ];
   const keys = new Set();
@@ -157,6 +160,61 @@ test("the main window has no untranslated Russian literals and every text key ex
       assert.equal(found, true, `${locale}: missing translation for ${key}`);
     }
   }
+});
+
+test("result statuses, proxy results and local batch summaries are translated in all four locales", () => {
+  const diagnosticResults = [
+    "OK", "ERROR", "PARTIAL", "CANCELLED", "SKIPPED", "TIMEOUT",
+    "DENIED", "UNAVAILABLE", "LIMITED", "INVALID", "SAVED", "NOT_FOUND",
+  ];
+  const proxyResults = [
+    "OK", "OK_DIRECT", "PROXY_TIMEOUT", "PROXY_PORT_UNREACHABLE", "PROXY_PORT_ONLY",
+    "PROXY_PROTOCOL_ERROR", "PROXY_AUTH_FAILED", "PROXY_ROUTE_REFUSED", "TELEGRAM_UNREACHABLE",
+  ];
+  for (const locale of locales) {
+    const translation = resources[locale].translation;
+    for (const code of diagnosticResults) {
+      assert.equal(typeof translation.diagnostics.results[code], "string", `${locale}: diagnostics.${code}`);
+      assert.ok(translation.diagnostics.results[code].trim(), `${locale}: diagnostics.${code}`);
+    }
+    for (const code of proxyResults) {
+      assert.equal(typeof translation.proxy.results[code], "string", `${locale}: proxy.${code}`);
+      assert.ok(translation.proxy.results[code].trim(), `${locale}: proxy.${code}`);
+    }
+    for (const key of ["done", "skipped", "failed", "cancelled"]) {
+      assert.equal(typeof translation.accounts.localBatch[key], "string", `${locale}: accounts.localBatch.${key}`);
+      assert.ok(translation.accounts.localBatch[key].trim(), `${locale}: accounts.localBatch.${key}`);
+    }
+    for (const key of [
+      "proxy.title", "proxy.addressPlaceholder", "diagnostics.note", "diagnostics.entriesAria",
+      "backup.title", "backup.help", "groupExport.selectedCount", "groupExport.help",
+    ]) {
+      const value = key.split(".").reduce((value, part) => value?.[part], translation);
+      assert.equal(typeof value, "string", `${locale}: ${key}`);
+      assert.ok(value.trim(), `${locale}: ${key}`);
+    }
+    if (locale !== "ru") {
+      for (const code of diagnosticResults) {
+        assert.doesNotMatch(translation.diagnostics.results[code], /[А-Яа-яЁё]/, `${locale}: diagnostics.${code}`);
+      }
+      for (const code of proxyResults) {
+        assert.doesNotMatch(translation.proxy.results[code], /[А-Яа-яЁё]/, `${locale}: proxy.${code}`);
+      }
+    }
+  }
+});
+
+test("sorting and diagnostics time formatting follow the active locale instead of a fixed Russian locale", async () => {
+  const accounts = await readFile(new URL("../Accounts.jsx", import.meta.url), "utf8");
+  const filters = await readFile(new URL("../filters.js", import.meta.url), "utf8");
+  const diagnostics = await readFile(new URL("../DiagnosticsPanel.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(accounts, /Intl\.Collator\(\s*["']ru["']/);
+  assert.doesNotMatch(filters, /Intl\.Collator\(\s*["']ru["']/);
+  assert.match(accounts, /filterAccounts\([^;]*locale/s);
+  assert.match(accounts, /sortedFolders\(folders,\s*locale\)/);
+  assert.match(filters, /new Intl\.Collator\(locale/);
+  assert.doesNotMatch(diagnostics, /\bru-RU\b/);
+  assert.match(diagnostics, /new Intl\.DateTimeFormat\(locale/);
 });
 
 /**
