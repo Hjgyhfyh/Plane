@@ -5,6 +5,7 @@ import { MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/no
 import { Long } from "@mtcute/core";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
+import { readSavedFilters, validateSavedFilters, validateTags } from "./filters.js";
 import { validLanguage } from "./language.js";
 import { canRevealLoginCode, loginServiceId, messageId, recognizeLoginEvent } from "./login-events.js";
 import { isCalendarDate } from "./premium.js";
@@ -156,6 +157,19 @@ export function telegramRoutes({
     backups.saveSetting("language", locale);
     res.sendStatus(204);
   });
+  api.get("/preferences/filters", (_, res) => {
+    res.json({ filters: readSavedFilters(backups.setting("saved-filters")) });
+  });
+  api.put("/preferences/filters", json({ limit: "32kb" }), (req, res) => {
+    let filters;
+    try {
+      filters = validateSavedFilters(req.body?.filters);
+    } catch (error) {
+      throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список сохранённых фильтров.");
+    }
+    backups.saveSetting("saved-filters", JSON.stringify(filters));
+    res.json({ filters });
+  });
   api.get("/accounts/:id/login-history", (req, res) => {
     const { id } = req.params;
     if (!accountId(id) || !backups.profile(id)) throw new RequestError(404, "Аккаунт не найден.");
@@ -243,6 +257,27 @@ export function telegramRoutes({
       throw new RequestError(404, "Аккаунт не найден.");
     }
     res.json({ date });
+  });
+  api.post("/accounts/:id/favorite", json({ limit: "1kb" }), (req, res) => {
+    const { id } = req.params;
+    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (typeof req.body?.favorite !== "boolean") throw new RequestError(400, "Укажите состояние избранного.");
+    const profile = backups.setFavorite(id, req.body.favorite);
+    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    res.json({ profile });
+  });
+  api.post("/accounts/:id/tags", json({ limit: "4kb" }), (req, res) => {
+    const { id } = req.params;
+    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    let tags;
+    try {
+      tags = validateTags(req.body?.tags);
+    } catch (error) {
+      throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список тегов.");
+    }
+    const profile = backups.setTags(id, tags);
+    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    res.json({ profile });
   });
 
   api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {

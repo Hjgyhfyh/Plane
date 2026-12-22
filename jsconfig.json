@@ -10,5 +10,5 @@
     "maxNodeModuleJsDepth": 0,
     "types": ["node"]
   },
-  "include": ["catalog-values.js", "plane-paths.js", "premium.js"]
+  "include": ["catalog-values.js", "filters.js", "plane-paths.js", "premium.js"]
 }

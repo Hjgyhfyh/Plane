@@ -50,6 +50,32 @@ export async function deleteProfile(id) {
   await accountRequest("/" + id, { method: "DELETE" });
 }
 
+export async function setFavorite(id, favorite) {
+  return (await post(`accounts/${id}/favorite`, { favorite })).profile;
+}
+
+export async function setTags(id, tags) {
+  return (await post(`accounts/${id}/tags`, { tags })).profile;
+}
+
+export async function listSavedFilters() {
+  const response = await fetch("/api/preferences/filters");
+  if (!response.ok) throw new Error("Не удалось загрузить сохранённые фильтры.");
+  const body = await response.json();
+  return Array.isArray(body?.filters) ? body.filters : [];
+}
+
+export async function saveSavedFilters(filters) {
+  const response = await fetch("/api/preferences/filters", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filters }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "Не удалось сохранить фильтры.");
+  return Array.isArray(body.filters) ? body.filters : [];
+}
+
 export async function downloadBackup(id, format) {
   const response = await accountRequest(`/${id}/backup/${format}`, { method: "POST" });
   const url = URL.createObjectURL(await response.blob());

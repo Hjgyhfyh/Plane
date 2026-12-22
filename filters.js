@@ -1,0 +1,288 @@
+import { compareStars, starsTotal } from "./catalog-values.js";
+
+export const CHECK_FRESH_MS = 24 * 60 * 60 * 1000;
+export const TAG_LIMIT = 20;
+export const TAG_MAX_LENGTH = 32;
+export const SAVED_FILTER_LIMIT = 20;
+export const FILTER_NAME_MAX_LENGTH = 40;
+export const FILTER_QUERY_MAX_LENGTH = 200;
+
+const triValues = ["any", "yes", "no", "unknown"];
+const sessionValues = ["any", "active", "inactive", "unknown"];
+const freshnessValues = ["any", "fresh", "stale", "unknown"];
+
+export const defaultFilters = Object.freeze({
+  favorite: "any",
+  tag: "",
+  twoFactor: "any",
+  stars: "any",
+  session: "any",
+  freshness: "any",
+  attention: "any",
+});
+
+const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
+
+/**
+ * @param {unknown} source
+ * @param {string[]} allowed
+ * @param {string} fallback
+ */
+function pick(source, allowed, fallback) {
+  return typeof source === "string" && allowed.includes(source) ? source : fallback;
+}
+
+/** @param {unknown} value */
+export function normalizeFilters(value) {
+  const source = /** @type {Record<string, unknown>} */ (
+    value && typeof value === "object" && !Array.isArray(value) ? value : {}
+  );
+  const tag = typeof source.tag === "string" ? source.tag.trim().slice(0, TAG_MAX_LENGTH) : "";
+  return {
+    favorite: pick(source.favorite, triValues, "any"),
+    tag,
+    twoFactor: pick(source.twoFactor, triValues, "any"),
+    stars: pick(source.stars, triValues, "any"),
+    session: pick(source.session, sessionValues, "any"),
+    freshness: pick(source.freshness, freshnessValues, "any"),
+    attention: pick(source.attention, triValues, "any"),
+  };
+}
+
+/** @param {unknown} value */
+export function validateTags(value) {
+  if (!Array.isArray(value)) throw new TypeError("Передайте список тегов.");
+  if (value.length > TAG_LIMIT) throw new TypeError(`Можно указать не более ${TAG_LIMIT} тегов.`);
+  /** @type {string[]} */
+  const tags = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new TypeError("Тег должен быть строкой.");
+    const tag = item.trim();
+    if (!tag) continue;
+    if (tag.length > TAG_MAX_LENGTH) throw new TypeError(`Тег длиннее ${TAG_MAX_LENGTH} символов.`);
+    if (/[\u0000-\u001f\u007f]/.test(tag)) throw new TypeError("Тег содержит недопустимые символы.");
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  return tags;
+}
+
+/** @param {unknown} value */
+export function validateSavedFilters(value) {
+  if (!Array.isArray(value)) throw new TypeError("Список сохранённых фильтров повреждён.");
+  if (value.length > SAVED_FILTER_LIMIT) throw new TypeError("Сохранено слишком много фильтров.");
+  const ids = new Set();
+  const names = new Set();
+  return value.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new TypeError("Некорректный сохранённый фильтр.");
+    }
+    const { id, name, query, premiumOnly, filters } = item;
+    if (typeof id !== "string" || !/^[a-zA-Z0-9-]{8,64}$/.test(id) || ids.has(id)) {
+      throw new TypeError("Некорректный идентификатор фильтра.");
+    }
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed || trimmed.length > FILTER_NAME_MAX_LENGTH) {
+      throw new TypeError(`Укажите название фильтра до ${FILTER_NAME_MAX_LENGTH} символов.`);
+    }
+    const key = trimmed.toLocaleLowerCase("ru-RU");
+    if (names.has(key)) throw new TypeError("Название фильтра уже используется.");
+    if (query !== undefined && typeof query !== "string") throw new TypeError("Некорректный поисковый запрос фильтра.");
+    if (premiumOnly !== undefined && typeof premiumOnly !== "boolean") {
+      throw new TypeError("Некорректный фильтр Premium.");
+    }
+    if (filters !== undefined && (!filters || typeof filters !== "object" || Array.isArray(filters))) {
+      throw new TypeError("Некорректные условия фильтра.");
+    }
+    ids.add(id);
+    names.add(key);
+    return {
+      id,
+      name: trimmed,
+      query: typeof query === "string" ? query.trim().slice(0, FILTER_QUERY_MAX_LENGTH) : "",
+      premiumOnly: premiumOnly === true,
+      filters: normalizeFilters(filters),
+    };
+  });
+}
+
+/** @param {unknown} raw */
+export function readSavedFilters(raw) {
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    return validateSavedFilters(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+/** @param {{query?: string, premiumOnly?: boolean, filters?: unknown}} state */
+export function countActiveFilters({ query = "", premiumOnly = false, filters } = {}) {
+  const normalized = normalizeFilters(filters);
+  let count = Object.entries(normalized)
+    .filter(([key, value]) => key === "tag" ? value !== "" : value !== "any").length;
+  if (premiumOnly) count++;
+  if (typeof query === "string" && query.trim()) count++;
+  return count;
+}
+
+/** @param {number} value */
+function timestamp(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** @param {any} user */
+function lastCheckedAt(user) {
+  const profile = timestamp(user?.freshness?.profile);
+  if (profile !== null) return profile;
+  const lastSuccess = timestamp(user?.sessionHealth?.lastSuccessAt);
+  if (lastSuccess !== null) return lastSuccess;
+  return user?.sessionHealth?.state === "active" ? timestamp(user?.sessionHealth?.checkedAt) : null;
+}
+
+/** @param {any} user */
+export function favoriteState(user) {
+  return user?.favorite === true ? "yes" : "no";
+}
+
+/** @param {any} user */
+export function twoFactorState(user) {
+  if (user?.twoFactor === true) return "yes";
+  if (user?.twoFactor === false) return "no";
+  return "unknown";
+}
+
+/** @param {any} user */
+export function starsState(user) {
+  const total = starsTotal(user?.stars);
+  if (total === null) return "unknown";
+  return total > 0n ? "yes" : "no";
+}
+
+/** @param {any} user */
+export function sessionState(user) {
+  const state = user?.sessionHealth?.state;
+  return state === "active" || state === "inactive" ? state : "unknown";
+}
+
+/** @param {any} user @param {number} now */
+export function freshnessState(user, now = Date.now()) {
+  const checked = lastCheckedAt(user);
+  if (checked === null) return "unknown";
+  return now - checked <= CHECK_FRESH_MS ? "fresh" : "stale";
+}
+
+/** @param {any} user @param {number} now */
+export function attentionState(user, now = Date.now()) {
+  const session = sessionState(user);
+  if (session === "inactive") return "yes";
+  if (session === "unknown" && (user?.sessionHealth?.reason || user?.sessionHealth?.code)) return "yes";
+  const checked = lastCheckedAt(user);
+  if (checked === null) return "unknown";
+  if (session === "unknown") return "unknown";
+  return now - checked > CHECK_FRESH_MS ? "yes" : "no";
+}
+
+/** @param {string} selected @param {string} actual */
+const matches = (selected, actual) => selected === "any" || selected === actual;
+
+/**
+ * @param {any[]} list
+ * @param {{query?: string, premiumOnly?: boolean, filters?: unknown, sort?: string, now?: number}} [options]
+ */
+export function filterAccounts(list, { query = "", premiumOnly = false, filters, sort = "recent", now = Date.now() } = {}) {
+  const state = normalizeFilters(filters);
+  const term = String(query).trim().toLowerCase();
+  const visible = (Array.isArray(list) ? list : []).filter((user) => {
+    if (premiumOnly && !user?.premium) return false;
+    if (state.tag && !(Array.isArray(user?.tags) && user.tags.includes(state.tag))) return false;
+    if (!matches(state.favorite, favoriteState(user))) return false;
+    if (!matches(state.twoFactor, twoFactorState(user))) return false;
+    if (!matches(state.stars, starsState(user))) return false;
+    if (!matches(state.session, sessionState(user))) return false;
+    if (!matches(state.freshness, freshnessState(user, now))) return false;
+    if (!matches(state.attention, attentionState(user, now))) return false;
+    if (!term) return true;
+    return [user?.name, user?.username && "@" + user.username, user?.id]
+      .some((value) => (value || "").toLowerCase().includes(term));
+  });
+  if (sort === "oldest") visible.reverse();
+  if (sort === "az" || sort === "za") {
+    const direction = sort === "az" ? 1 : -1;
+    visible.sort((a, b) => direction * names.compare(a?.name || a?.username || a?.id || "", b?.name || b?.username || b?.id || ""));
+  }
+  if (sort === "stars") visible.sort(compareStars);
+  return visible;
+}
+
+/**
+ * Merges an import response into the current list in the backend order:
+ * added_at DESC, then rowid DESC for equal timestamps.
+ * @param {any[]} rows
+ * @param {any[]} imported
+ */
+export function mergeImported(rows, imported) {
+  const prior = new Map(rows.map((row, index) => [row.id, index]));
+  const incoming = new Map();
+  imported.forEach((row, index) => {
+    if (!incoming.has(row.id)) incoming.set(row.id, index);
+  });
+  /** @type {{row: any, priorIndex: number, incomingIndex: number}[]} */
+  const entries = [];
+  rows.forEach((row, index) => {
+    if (!incoming.has(row.id)) entries.push({ row, priorIndex: index, incomingIndex: -1 });
+  });
+  imported.forEach((row) => {
+    if (incoming.get(row.id) === undefined) return;
+    const index = incoming.get(row.id);
+    incoming.delete(row.id);
+    const oldIndex = prior.get(row.id);
+    entries.push({ row, priorIndex: oldIndex === undefined ? -1 : oldIndex, incomingIndex: index });
+  });
+  entries.sort((a, b) => {
+    const delta = (Number(b.row?.addedAt) || 0) - (Number(a.row?.addedAt) || 0);
+    if (delta) return delta;
+    const aOld = a.priorIndex >= 0;
+    const bOld = b.priorIndex >= 0;
+    if (aOld && bOld) return a.priorIndex - b.priorIndex;
+    if (aOld !== bOld) return aOld ? 1 : -1;
+    return b.incomingIndex - a.incomingIndex;
+  });
+  return entries.map(({ row }) => row);
+}
+
+/**
+ * @param {any[]} rows
+ * @param {string} accountId
+ * @param {string} field
+ * @param {unknown} value
+ */
+export function applyLocalProfileChange(rows, accountId, field, value) {
+  return rows.map((row) => row.id === accountId && row[field] !== value ? { ...row, [field]: value } : row);
+}
+
+/**
+ * @param {any[]} visible
+ * @param {unknown} selected
+ */
+export function selectedProfile(visible, selected) {
+  return visible.find((profile) => profile.id === selected) || visible[0] || null;
+}
+
+export function createRequestGuard() {
+  let version = 0;
+  return {
+    invalidate() {
+      version++;
+    },
+    /** @param {() => Promise<any>} task */
+    async run(task) {
+      const ticket = ++version;
+      try {
+        const value = await task();
+        return ticket === version ? { ok: true, value } : { ok: false, stale: true };
+      } catch (error) {
+        return ticket === version ? { ok: false, stale: false, error } : { ok: false, stale: true };
+      }
+    },
+  };
+}

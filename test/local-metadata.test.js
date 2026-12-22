@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import Database from "better-sqlite3";
@@ -37,9 +38,9 @@ test("favorite, tags and addition order survive profile refresh, reimport and re
     const reimported = backups.save({
       id: "101", name: "Reimported", favorite: false, tags: ["ignored"],
     }, entry.session, { profile: 777 });
-    assert.equal(reimported.profile.favorite, true);
-    assert.deepEqual(reimported.profile.tags, ["vip", "work"]);
-    assert.equal(reimported.profile.addedAt, original.addedAt);
+    assert.equal(reimported.favorite, true);
+    assert.deepEqual(reimported.tags, ["vip", "work"]);
+    assert.equal(reimported.addedAt, original.addedAt);
     assert.equal(ids(backups.list()), "102,101");
 
     assert.deepEqual(backups.setTags("101", ["work"]).tags, ["work"]);
@@ -85,12 +86,12 @@ test("equal added_at ordering is stable through reimport, restart and UI merge",
     assert.deepEqual(equalRows.map(({ addedAt }) => addedAt), [500, 500, 500]);
 
     const reimport = backups.save({ id: "201", name: "First reimported" }, backups.session("201"));
-    assert.equal(reimport.profile.addedAt, 500);
+    assert.equal(reimport.addedAt, 500);
     const afterReimport = backups.list();
     assert.equal(ids(afterReimport), "203,202,201");
-    assert.equal(ids(mergeImported(equalRows, [reimport.profile])), "203,202,201");
-    assert.equal(ids(filterAccounts(mergeImported(equalRows, [reimport.profile]), { sort: "recent" })), "203,202,201");
-    assert.equal(ids(filterAccounts(mergeImported(equalRows, [reimport.profile]), { sort: "oldest" })), "201,202,203");
+    assert.equal(ids(mergeImported(equalRows, [reimport])), "203,202,201");
+    assert.equal(ids(filterAccounts(mergeImported(equalRows, [reimport]), { sort: "recent" })), "203,202,201");
+    assert.equal(ids(filterAccounts(mergeImported(equalRows, [reimport]), { sort: "oldest" })), "201,202,203");
 
     backups.save({ id: "204", name: "Fourth" }, "synthetic-session-204");
     backups.close();
@@ -114,28 +115,45 @@ test("equal added_at ordering is stable through reimport, restart and UI merge",
   }
 });
 
+function http(port, path, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const requestHeaders = { Connection: "close", ...headers };
+    const finalHeaders = body === undefined ? requestHeaders : { ...requestHeaders, "Content-Length": Buffer.byteLength(body) };
+    const req = httpRequest({
+      hostname: "127.0.0.1", port, path, method, headers: finalHeaders, agent: false,
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, body: text ? JSON.parse(text) : undefined }));
+    });
+    req.setTimeout(3000, () => req.destroy(new Error(`Timed out: ${method} ${path}`)));
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
 async function launch(directory, clientFactory) {
-  let server;
-  const started = await startPlane({
+  const server = await startPlane({
     directory, assets: directory, port: 0,
     clientFactory: clientFactory ?? (() => { throw new Error("Local metadata must not open Telegram"); }),
   });
-  server = started;
   const port = server.address().port;
   const origin = `http://127.0.0.1:${port}`;
-  async function api(path, { method = "GET", data, writeOrigin = origin, headers = {} } = {}) {
-    const hasBody = data !== undefined;
-    const response = await fetch(origin + path, {
-      method,
-      headers: { ...headers, ...(hasBody && { "Content-Type": "application/json", Origin: writeOrigin }) },
-      body: hasBody ? JSON.stringify(data) : undefined,
-    });
-    return { status: response.status, body: response.status === 204 ? undefined : await response.json() };
+  function api(path, { method = "GET", data, writeOrigin = origin } = {}) {
+    const headers = {};
+    if (data !== undefined) {
+      headers["Content-Type"] = "application/json";
+      headers.Origin = writeOrigin;
+    }
+    return http(port, path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
   }
   return { server, api, restart: async () => { await server.shutdown(); return launch(directory, clientFactory); } };
 }
 
 test("local favorite, tag and saved-filter API works without Telegram credentials or client calls", async (t) => {
+  let current;
+  t.after(() => current?.server.shutdown());
   const directory = await temporaryDirectory(t);
   let telegramCalls = 0;
   const clientFactory = () => {
@@ -148,16 +166,13 @@ test("local favorite, tag and saved-filter API works without Telegram credential
     originalAddedAt = store.save({
       id: "101", name: "Local", twoFactor: true, stars: { amount: "1", nanos: 0 },
       sessionHealth: { state: "active", checkedAt: Date.now() },
-    }, "synthetic-session-101").profile.addedAt;
+    }, "synthetic-session-101").addedAt;
     store.save({ id: "102", name: "Other", twoFactor: false }, "synthetic-session-102");
   } finally {
     store.close();
   }
-  const first = await launch(directory, clientFactory);
-  let current = first;
-  t.after(() => current.server.shutdown());
-  try {
-    const config = await current.api("/api/config");
+  current = await launch(directory, clientFactory);
+  const config = await current.api("/api/config");
     assert.equal(config.status, 200);
     assert.equal(config.body.configured, false);
     assert.deepEqual(telegramCalls, 0);
@@ -196,12 +211,12 @@ test("local favorite, tag and saved-filter API works without Telegram credential
     }
     assert.equal((await current.api("/api/preferences/filters", { method: "PUT", data: { filters: saved }, writeOrigin: "http://example.test" })).status, 403);
     assert.deepEqual((await current.api("/api/accounts")).body.map(({ id, favorite, tags: rowTags }) => ({ id, favorite, tags: rowTags })), [
-      { id: "101", favorite: true, tags: ["vip", "work"] },
       { id: "102", favorite: false, tags: [] },
+      { id: "101", favorite: true, tags: ["vip", "work"] },
     ]);
     assert.deepEqual(telegramCalls, 0);
 
-    current = await first.restart();
+    current = await current.restart();
     const profile = (await current.api("/api/accounts")).body.find(({ id }) => id === "101");
     assert.equal(profile.favorite, true);
     assert.deepEqual(profile.tags, ["vip", "work"]);
@@ -209,22 +224,22 @@ test("local favorite, tag and saved-filter API works without Telegram credential
     assert.equal((await current.api("/api/accounts/101/favorite", { method: "POST", data: { favorite: false } })).status, 200);
     assert.equal((await current.api("/api/accounts/101/tags", { method: "POST", data: { tags: [] } })).body.profile.tags.length, 0);
     assert.deepEqual(telegramCalls, 0);
-  } finally {
-    if (current === first) await first.server.shutdown();
-  }
 });
 
 test("damaged saved-filter settings read as an empty list without overwriting account data", async (t) => {
+  let plane;
+  t.after(() => plane?.server.shutdown());
   const directory = await temporaryDirectory(t);
   const store = openBackups(directory);
   try {
-    store.save({ id: "101", name: "Local", favorite: true, tags: ["keep"] }, "synthetic-session-101");
+    store.save({ id: "101", name: "Local" }, "synthetic-session-101");
+    store.setFavorite("101", true);
+    store.setTags("101", ["keep"]);
     store.saveSetting("saved-filters", "{broken json");
   } finally {
     store.close();
   }
-  const plane = await launch(directory);
-  t.after(() => plane.server.shutdown());
+  plane = await launch(directory);
   assert.deepEqual((await plane.api("/api/preferences/filters")).body, { filters: [] });
   const profile = (await plane.api("/api/accounts")).body[0];
   assert.equal(profile.favorite, true);

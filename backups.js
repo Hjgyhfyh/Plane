@@ -7,6 +7,7 @@ import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
+import { validateTags } from "./filters.js";
 import { isCalendarDate } from "./premium.js";
 import { vaultPaths } from "./vault-paths.js";
 
@@ -106,6 +107,11 @@ function accountStore(db) {
   const setState = db.prepare(`INSERT INTO account_state (account_id, health, freshness) VALUES (?, ?, ?)
     ON CONFLICT(account_id) DO UPDATE SET health = excluded.health, freshness = excluded.freshness`);
   const setPremiumEnd = db.prepare("UPDATE account_local SET premium_ends_on = ?, premium_source = ? WHERE account_id = ?");
+  const updateFavorite = db.prepare("UPDATE account_local SET favorite = ? WHERE account_id = ?");
+  const clearAccountTags = db.prepare("DELETE FROM account_tags WHERE account_id = ?");
+  const insertTagName = db.prepare("INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING");
+  const linkAccountTag = db.prepare("INSERT OR IGNORE INTO account_tags (account_id, tag) VALUES (?, ?)");
+  const pruneUnusedTags = db.prepare("DELETE FROM tags WHERE name NOT IN (SELECT DISTINCT tag FROM account_tags)");
   const readHealth = db.prepare("SELECT account_id AS id, health FROM account_state");
   const updateStoredProfile = db.prepare("UPDATE accounts SET profile = ?, updated = ? WHERE id = ?");
 
@@ -206,6 +212,23 @@ function accountStore(db) {
       JSON.stringify({ ...JSON.parse(current.freshness), ...freshness }));
     return decode(getAccount.get(id));
   }).immediate;
+  const writeFavorite = db.transaction((id, favorite) => {
+    if (updateFavorite.run(favorite ? 1 : 0, id).changes === 0) return null;
+    const row = getAccount.get(id);
+    return row ? decode(row) : null;
+  }).immediate;
+  const writeTags = db.transaction((id, tags) => {
+    if (!getAccount.get(id)) return null;
+    const normalized = validateTags(tags);
+    clearAccountTags.run(id);
+    for (const tag of normalized) {
+      insertTagName.run(tag);
+      linkAccountTag.run(id, tag);
+    }
+    pruneUnusedTags.run();
+    const row = getAccount.get(id);
+    return row ? decode(row) : null;
+  }).immediate;
 
   return {
     close: () => db.close(),
@@ -224,6 +247,8 @@ function accountStore(db) {
       if (date !== null && !isCalendarDate(date)) return false;
       return setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0;
     },
+    setFavorite: (id, favorite) => writeFavorite(id, favorite),
+    setTags: (id, tags) => writeTags(id, tags),
     health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
     acquireConnection: (key, owner, now) => acquireConnection.run(key, owner, now + 120_000, now).changes > 0,
     renewConnection: (key, owner, now) => renewConnection.run(now + 120_000, key, owner, now).changes > 0,

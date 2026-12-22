@@ -10,6 +10,7 @@ import {
   mergeImported,
   normalizeFilters,
   readSavedFilters,
+  selectedProfile,
   validateSavedFilters,
   validateTags,
 } from "../filters.js";
@@ -107,7 +108,7 @@ test("normalizes damaged or unknown filter values to neutral defaults", () => {
     session: "inactive", freshness: "stale", attention: "no",
   });
   assert.equal(countActiveFilters({ filters: defaultFilters }), 0);
-  assert.equal(countActiveFilters({ query: " alpha ", premiumOnly: true, filters: tagged }), 7);
+  assert.equal(countActiveFilters({ query: " alpha ", premiumOnly: true, filters: tagged }), 8);
 });
 
 test("keeps exact Stars values through BigInt nanos, filtering and sorting", () => {
@@ -147,7 +148,7 @@ test("validates local tags and saved filters and drops damaged stored settings",
     filters: { ...defaultFilters, favorite: "yes", tag: "work", twoFactor: "unknown", stars: "yes" },
   }]);
   const invalid = [
-    null, {}, [], Array.from({ length: 21 }, (_, index) => ({ ...saved[0], id: `filter-000${index}`, name: "N" + index })),
+    null, {}, Array.from({ length: 21 }, (_, index) => ({ ...saved[0], id: `filter-000${index}`, name: "N" + index })),
     [{ ...saved[0], id: "short" }],
     [saved[0], { ...saved[0] }],
     [saved[0], { ...saved[0], id: "filter-0002", name: "работа" }],
@@ -199,18 +200,26 @@ test("discards late list responses after local edits, newer reloads and selectio
   const initial = guard.run(() => new Promise((resolve) => { releaseInitial = resolve; }));
   let rows = [{ id: "101", favorite: false, tags: [] }, { id: "102", favorite: false, tags: [] }];
   let selected = "102";
+  let user = selectedProfile(rows, selected);
+  assert.equal(user.id, "102");
   rows = applyLocalProfileChange(rows, "102", "favorite", true);
   let local = false;
   const edit = guard.run(async () => {
     local = true;
     return [{ id: "101", favorite: false, tags: [] }, { id: "102", favorite: true, tags: [] }];
   });
-  assert.deepEqual(await edit, { ok: true, value: rows });
+  const edited = await edit;
+  assert.equal(edited.ok, true);
+  if (edited.ok) rows = edited.value;
   releaseInitial([{ id: "101", favorite: false, tags: [] }]);
-  assert.deepEqual(await initial, { ok: false, stale: true });
+  const late = await initial;
+  assert.deepEqual(late, { ok: false, stale: true });
+  if (late.ok) rows = late.value;
   assert.equal(selected, "102");
+  user = selectedProfile(rows, selected);
+  assert.equal(user.id, "102");
+  assert.equal(user.favorite, true);
   assert.equal(local, true);
-  assert.equal(rows.find(({ id }) => id === "102").favorite, true);
 
   const guard2 = createRequestGuard();
   let releaseOld;
