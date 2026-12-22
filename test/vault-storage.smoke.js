@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { renameSync } from "node:fs";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import Database from "better-sqlite3";
+import { writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
+import { buildBackupManifest, writeEncryptedBackupFile } from "../backup-container.js";
 import { schemaVersion } from "../migrations.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
-import { openCipher, openProtectedBackups } from "../vault-storage.js";
-import { fixtureCredentials, temporaryDirectory } from "./fixtures.js";
+import { openCipher, openProtectedBackups, restoreProtectedBackups } from "../vault-storage.js";
+import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
 
 const nativeBinding = resolve(process.env.PLANE_TEST_SQLCIPHER ?? "release/win-unpacked/resources/runtime/sqlcipher.node");
 const synthetic = "test-only-auth-key-canary";
@@ -235,5 +237,166 @@ test("keeps the original intact across disk exhaustion and resumes after the swi
     assert.equal(recovered.session("101"), synthetic);
   } finally {
     recovered.close();
+  }
+});
+
+test("restores an encrypted backup into protected storage and keeps the current database on wrong password or failure", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const backupDirectory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  const backupPassword = "Synthetic backup password";
+  const session = writeStringSession(fixtureSession(1));
+  let store = openProtectedBackups(options);
+  let exported;
+  try {
+    store.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    store.saveSetting("telegram-proxy", settings.PLANE_TELEGRAM_PROXY);
+    store.save({ id: "101", name: "Synthetic profile" }, session);
+    store.setPause("global", "FLOOD_WAIT", 90_000);
+    exported = store.exportSnapshot({ includeSessions: true, includeCredentials: true, includeProxy: true });
+  } finally {
+    store.close();
+  }
+  const manifest = buildBackupManifest({
+    schemaVersion: exported.schemaVersion, options: exported.options, counts: exported.counts, snapshot: exported.snapshot,
+  });
+  const backupPath = join(backupDirectory, "synthetic.planebackup");
+  await writeEncryptedBackupFile({ path: backupPath, manifest, snapshot: exported.snapshot, password: backupPassword });
+  const before = await readFile(vaultPaths(directory).database);
+  await assert.rejects(() => restoreProtectedBackups({
+    ...options, backupPath, password: "Wrong synthetic backup password",
+  }), /Неверный пароль резервной копии/);
+  assert.deepEqual(await readFile(vaultPaths(directory).database), before);
+  await assert.rejects(() => restoreProtectedBackups({
+    ...options, backupPath, password: backupPassword,
+    publish() { throw Object.assign(new Error("synthetic disk full"), { code: "ENOSPC" }); },
+  }), /synthetic disk full/);
+  assert.deepEqual(await readFile(vaultPaths(directory).database), before);
+  assert.equal((await readdir(directory)).some((name) => name.startsWith(".plane-restore-")), false);
+
+  store = openProtectedBackups(options);
+  try { store.save({ id: "102", name: "After backup" }, writeStringSession(fixtureSession(2))); } finally { store.close(); }
+  const current = await readFile(vaultPaths(directory).database);
+  await restoreProtectedBackups({ ...options, backupPath, password: backupPassword });
+  store = openProtectedBackups(options);
+  try {
+    assert.deepEqual(store.list().map(({ id }) => id), ["101"]);
+    assert.equal(store.profile("101").name, "Synthetic profile");
+    assert.equal(store.session("101"), session);
+    assert.deepEqual(store.credentials(), { apiId: Number(fixtureCredentials.apiId), apiHash: fixtureCredentials.apiHash });
+    assert.equal(store.setting("telegram-proxy"), settings.PLANE_TELEGRAM_PROXY);
+    assert.deepEqual(store.pause("global", 50_000), { scope: "global", code: "FLOOD_WAIT", retryAt: 90_000 });
+  } finally {
+    store.close();
+  }
+  const preserved = (await readdir(directory)).filter((name) => name.startsWith("accounts-before-restore-"));
+  assert.ok(preserved.length >= 1);
+  const preservedContents = await Promise.all(preserved.map((name) => readFile(join(directory, name))));
+  assert.equal(preservedContents.some((bytes) => bytes.equals(current)), true);
+});
+
+test("restoration keeps current Telegram pauses over the backup snapshot", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const backupDirectory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  const backupPassword = "Synthetic backup password";
+  const session = writeStringSession(fixtureSession(1));
+  let store = openProtectedBackups(options);
+  let withoutPause;
+  try {
+    store.save({ id: "101", name: "Synthetic pause profile" }, session);
+    withoutPause = store.exportSnapshot({ includeSessions: true, includeCredentials: false, includeProxy: false });
+  } finally {
+    store.close();
+  }
+  const manifest = buildBackupManifest({
+    schemaVersion: withoutPause.schemaVersion, options: withoutPause.options, counts: withoutPause.counts,
+    snapshot: withoutPause.snapshot,
+  });
+  const noPauseBackup = join(backupDirectory, "no-pause.planebackup");
+  await writeEncryptedBackupFile({ path: noPauseBackup, manifest, snapshot: withoutPause.snapshot, password: backupPassword });
+  store = openProtectedBackups(options);
+  try { store.setPause("global", "FLOOD_WAIT", 999_000); } finally { store.close(); }
+  await restoreProtectedBackups({ ...options, backupPath: noPauseBackup, password: backupPassword });
+  store = openProtectedBackups(options);
+  try {
+    assert.deepEqual(store.pause("global", 50_000), { scope: "global", code: "FLOOD_WAIT", retryAt: 999_000 });
+    assert.equal(store.profile("101").name, "Synthetic pause profile");
+  } finally {
+    store.close();
+  }
+
+  const withPauseDirectory = await temporaryDirectory(t);
+  const pauseBackupDirectory = await temporaryDirectory(t);
+  const pauseOptions = { directory: withPauseDirectory, nativeBinding, key };
+  store = openProtectedBackups(pauseOptions);
+  let withPause;
+  try {
+    store.save({ id: "201", name: "Synthetic snapshot pause" }, session);
+    store.setPause("global", "FLOOD_WAIT_UNKNOWN", null);
+    store.setUnknownPause(60_000);
+    withPause = store.exportSnapshot({ includeSessions: true, includeCredentials: false, includeProxy: false });
+  } finally {
+    store.close();
+  }
+  const pauseManifest = buildBackupManifest({
+    schemaVersion: withPause.schemaVersion, options: withPause.options, counts: withPause.counts, snapshot: withPause.snapshot,
+  });
+  const pauseBackup = join(pauseBackupDirectory, "with-pause.planebackup");
+  await writeEncryptedBackupFile({ path: pauseBackup, manifest: pauseManifest, snapshot: withPause.snapshot, password: backupPassword });
+  await writeFile(vaultPaths(withPauseDirectory).database, Buffer.from("synthetic damaged current database"));
+  await restoreProtectedBackups({ ...pauseOptions, backupPath: pauseBackup, password: backupPassword });
+  store = openProtectedBackups(pauseOptions);
+  try {
+    assert.deepEqual(store.pause("global", 50_000), {
+      scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: 60_000,
+    });
+    assert.equal(store.profile("201").name, "Synthetic snapshot pause");
+  } finally {
+    store.close();
+  }
+});
+
+test("restoration rejects a snapshot without session_connections before replacing the database", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const backupDirectory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  const backupPassword = "Synthetic backup password";
+  const session = writeStringSession(fixtureSession(1));
+  let store = openProtectedBackups(options);
+  let exported;
+  try {
+    store.save({ id: "101", name: "Synthetic schema profile" }, session);
+    exported = store.exportSnapshot({ includeSessions: true, includeCredentials: false, includeProxy: false });
+  } finally {
+    store.close();
+  }
+  const snapshotFile = join(backupDirectory, "broken.sqlite");
+  await writeFile(snapshotFile, exported.snapshot);
+  const plain = new Database(snapshotFile);
+  try { plain.exec("DROP TABLE session_connections"); } finally { plain.close(); }
+  const brokenSnapshot = await readFile(snapshotFile);
+  const manifest = buildBackupManifest({
+    schemaVersion: exported.schemaVersion, options: exported.options, counts: exported.counts, snapshot: brokenSnapshot,
+  });
+  const brokenBackup = join(backupDirectory, "broken.planebackup");
+  await writeEncryptedBackupFile({ path: brokenBackup, manifest, snapshot: brokenSnapshot, password: backupPassword });
+  const before = await readFile(vaultPaths(directory).database);
+  await assert.rejects(() => restoreProtectedBackups({
+    ...options, backupPath: brokenBackup, password: backupPassword,
+  }), /обязательные таблицы/);
+  assert.deepEqual(await readFile(vaultPaths(directory).database), before);
+  assert.equal((await readdir(directory)).some((name) => name.startsWith(".plane-restore-")), false);
+  store = openProtectedBackups(options);
+  try {
+    assert.equal(store.profile("101").name, "Synthetic schema profile");
+  } finally {
+    store.close();
   }
 });

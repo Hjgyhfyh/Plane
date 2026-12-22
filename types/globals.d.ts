@@ -30,6 +30,9 @@ interface PlaneDesktopBridge {
   checkReleases(): Promise<any> | any;
   openReleases(): Promise<boolean>;
   protectLoginCodes(enabled: boolean): Promise<boolean>;
+  exportSession(id: string, format: string): Promise<any>;
+  exportBackup(options: any): Promise<any>;
+  restoreBackup(password: string): Promise<any>;
   vaultState(): Promise<{ configured: boolean, canRecover: boolean, legacySettings: boolean } | null>;
   unlock(password: string): Promise<{ ok?: boolean, error?: string }>;
   recover(password: string): Promise<{ ok?: boolean, error?: string }>;

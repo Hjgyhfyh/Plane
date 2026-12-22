@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import yauzl from "yauzl";
 import { writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
+import { executeExportSession } from "../backup-service.js";
 import { schemaVersion } from "../migrations.js";
 import { startPlane } from "../plane-server.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
@@ -285,21 +286,52 @@ test("local folders and notes API never opens Telegram and stays out of session 
   assert.equal((await notes("101", { notes: noteCanary })).status, 200);
   assert.equal((await move("101", { folderId: privateFolder.body.id })).status, 200);
 
-  const sessionExport = await request("accounts/101/backup/session", { method: "POST" });
-  assert.equal(sessionExport.status, 200);
-  assert.equal(sessionExport.buffer.subarray(0, 15).toString("utf8"), "SQLite format 3");
-  assert.equal(sessionExport.buffer.includes(Buffer.from(noteCanary)), false);
-  assert.equal(sessionExport.buffer.includes(Buffer.from(folderCanary)), false);
+  const closedSessionExport = await request("accounts/101/backup/session", { method: "POST" });
+  assert.equal(closedSessionExport.status, 410);
+  assert.match(closedSessionExport.headers.get("content-type") || "", /application\/json/);
+  assert.equal(closedSessionExport.buffer.includes(Buffer.from(noteCanary)), false);
+  assert.equal(closedSessionExport.buffer.includes(Buffer.from(folderCanary)), false);
+  const closedTdataExport = await request("accounts/101/backup/tdata", { method: "POST" });
+  assert.equal(closedTdataExport.status, 410);
+  assert.equal(closedTdataExport.buffer.includes(Buffer.from(noteCanary)), false);
+  assert.equal(closedTdataExport.buffer.includes(Buffer.from(folderCanary)), false);
 
-  const tdataExport = await request("accounts/101/backup/tdata", { method: "POST" });
-  assert.equal(tdataExport.status, 200);
-  const files = await zipContents(tdataExport.buffer);
-  assert.ok(files.length > 0);
-  for (const file of files) {
-    assert.equal(file.name.includes(noteCanary), false);
-    assert.equal(file.name.includes(folderCanary), false);
-    assert.equal(file.buffer.includes(Buffer.from(noteCanary)), false);
-    assert.equal(file.buffer.includes(Buffer.from(folderCanary)), false);
+  const exportStore = openBackups(directory);
+  try {
+    let sessionBytes;
+    await executeExportSession({
+      backups: exportStore,
+      permit: { action: "export-session", path: "C:\\synthetic\\out.session", accountId: "101", format: "session" },
+      accountId: "101", format: "session",
+      writer: async (path, bytes) => {
+        sessionBytes = bytes;
+        return { path, bytes: bytes.length, sha256: "synthetic" };
+      },
+    });
+    assert.equal(sessionBytes.subarray(0, 15).toString("utf8"), "SQLite format 3");
+    assert.equal(sessionBytes.includes(Buffer.from(noteCanary)), false);
+    assert.equal(sessionBytes.includes(Buffer.from(folderCanary)), false);
+
+    let tdataBytes;
+    await executeExportSession({
+      backups: exportStore,
+      permit: { action: "export-tdata", path: "C:\\synthetic\\out.zip", accountId: "101", format: "tdata" },
+      accountId: "101", format: "tdata",
+      writer: async (path, bytes) => {
+        tdataBytes = bytes;
+        return { path, bytes: bytes.length, sha256: "synthetic" };
+      },
+    });
+    const files = await zipContents(tdataBytes);
+    assert.ok(files.length > 0);
+    for (const file of files) {
+      assert.equal(file.name.includes(noteCanary), false);
+      assert.equal(file.name.includes(folderCanary), false);
+      assert.equal(file.buffer.includes(Buffer.from(noteCanary)), false);
+      assert.equal(file.buffer.includes(Buffer.from(folderCanary)), false);
+    }
+  } finally {
+    exportStore.close();
   }
 
   const preserved = (await request("accounts")).body.find(({ id }) => id === "101");

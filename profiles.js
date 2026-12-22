@@ -142,14 +142,11 @@ export async function moveAccount(id, folderId) {
   })).json();
 }
 
-export async function downloadBackup(id, format) {
-  const response = await accountRequest(`/${id}/backup/${format}`, { method: "POST" });
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `plane-${id}.${format === "session" ? "session" : "tdata.zip"}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+export async function exportAccountSession(id, format) {
+  if (!window.planeDesktop?.exportSession) {
+    throw new Error("Экспорт сессий доступен в приложении Plane для Windows.");
+  }
+  const result = await window.planeDesktop.exportSession(id, format);
+  if (result?.error) throw new Error(result.error);
+  return result;
 }

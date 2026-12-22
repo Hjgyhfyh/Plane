@@ -2218,3 +2218,93 @@ nav button:focus-visible {
     transition: none !important;
   }
 }
+
+.account-backup-help {
+  width: min(320px, 100%);
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.backup-center {
+  display: grid;
+  gap: 20px;
+  width: 100%;
+}
+.backup-section {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  padding: 0;
+  align-items: stretch;
+}
+.backup-section + .backup-section {
+  padding-top: 20px;
+  border-top: 1px solid var(--glass-edge);
+}
+.backup-section h3 {
+  margin: 0;
+  color: #f6f2ff;
+  font-size: 15px;
+  font-weight: 600;
+}
+.backup-section .account-help {
+  margin: 0;
+}
+.backup-options {
+  display: grid;
+  gap: 10px;
+}
+.backup-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.backup-option input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: #d9caff;
+}
+.backup-option small {
+  display: inline;
+  margin-left: 6px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.backup-restore-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass-clear);
+  color: #f4eeff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.backup-restore-button:hover:not(:disabled) {
+  border-color: var(--glass-edge-hover);
+  background: var(--glass-control);
+}
+.backup-restore-button:focus-visible,
+.backup-option input:focus-visible {
+  outline: 2px solid #dfd6ff;
+  outline-offset: 2px;
+}
+.backup-center .backup-success,
+.backup-center .form-error {
+  margin: 0;
+}

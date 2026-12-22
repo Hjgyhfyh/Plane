@@ -86,9 +86,9 @@ test("local API enforces desktop token, Host, Origin and input limits", async (t
   })).status, 404);
   assert.equal((await http(port, "/api/accounts/101/premium", { headers })).status, 404);
   const writeHeaders = { ...headers, Origin: origin };
-  assert.equal((await http(port, "/api/accounts/101/backup/session", { method: "POST", headers: writeHeaders })).status, 404);
-  assert.equal((await http(port, "/api/accounts/not-a-number/backup/session", { method: "POST", headers: writeHeaders })).status, 404);
-  assert.equal((await http(port, "/api/accounts/101/backup/unknown", { method: "POST", headers: writeHeaders })).status, 404);
+  assert.equal((await http(port, "/api/accounts/101/backup/session", { method: "POST", headers: writeHeaders })).status, 410);
+  assert.equal((await http(port, "/api/accounts/not-a-number/backup/session", { method: "POST", headers: writeHeaders })).status, 410);
+  assert.equal((await http(port, "/api/accounts/101/backup/unknown", { method: "POST", headers: writeHeaders })).status, 410);
   assert.equal((await http(port, "/api/phone/start", {
     method: "POST", headers: jsonHeaders, body: JSON.stringify({ phone: "not-a-phone" }),
   })).status, 400);

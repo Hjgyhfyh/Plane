@@ -38,6 +38,7 @@ import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
+import { PlaneBackup } from "./PlaneBackup.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
 import { WindowControls } from "./WindowControls.jsx";
 import {
@@ -62,7 +63,7 @@ import {
   deleteInactiveAccounts,
   deleteProfile,
   deleteProfiles,
-  downloadBackup,
+  exportAccountSession,
   listFolders,
   listProfiles,
   listSavedFilters,
@@ -395,7 +396,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   async function exportAccount(format) {
     setBackup(format);
     try {
-      await downloadBackup(id, format);
+      const result = await exportAccountSession(id, format);
+      if (result && !result.canceled) toast("Файл сохранён");
     } catch (error) {
       toast(error.message);
     } finally {
@@ -764,6 +766,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         onChange={changeLanguage} disabled={savingLanguage}>
         {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
       </select>
+      {desktop && (
+        <button type="button" className="api-settings-button" aria-label="Резервные копии Plane"
+          title="Резервные копии Plane" onClick={() => modal("backup")}><Shield aria-hidden="true" /></button>
+      )}
       {configured && (
         <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
           title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -1201,14 +1207,21 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     changeProfile(id, "notes", notes);
                     toast("Заметка сохранена");
                   }} onError={toast} />
-                  <div className="account-backups" role="group" aria-label="Резервные копии">
-                    <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
-                      <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Скачать .session"}
-                    </button>
-                    <button disabled={Boolean(backup)} onClick={() => exportAccount("tdata")}>
-                      <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Скачать tdata"}
-                    </button>
-                  </div>
+                  {desktop && (
+                    <>
+                      <div className="account-backups" role="group" aria-label="Экспорт для другого клиента">
+                        <button disabled={Boolean(backup)} title="Файл .session для Telethon или Pyrogram даёт доступ к аккаунту"
+                          onClick={() => exportAccount("session")}>
+                          <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Экспорт .session"}
+                        </button>
+                        <button disabled={Boolean(backup)} title="Архив tdata для Telegram Desktop даёт доступ к аккаунту"
+                          onClick={() => exportAccount("tdata")}>
+                          <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Экспорт tdata"}
+                        </button>
+                      </div>
+                      <p className="account-backup-help">Экспорт действующей авторизации для другого клиента. Подключайтесь из одного клиента за раз.</p>
+                    </>
+                  )}
                 </div>
                 <div className="account-panel account-panel-codes" inert={tab !== "codes"}>
                   {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
@@ -1418,6 +1431,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               dialog.current.close();
               toast("Настройки сохранены");
             }} />
+          </>
+        )}
+        {mode === "backup" && (
+          <>
+            <h2 id="account-dialog-title">Резервные копии Plane</h2>
+            <PlaneBackup onBusy={setBusy} />
           </>
         )}
         <div role="status">{note}</div>

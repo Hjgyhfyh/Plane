@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
-  closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync,
-  statfsSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, statfsSync, statSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
+import { discardStage, durableCopy, publishRestoredDatabase, stageRestore } from "./backup-restore.js";
 import { bindBackups } from "./backups.js";
+import { replaceNetworkPauses } from "./backup-database.js";
 import { schemaVersion } from "./migrations.js";
 import { databaseKind, vaultPaths } from "./vault-paths.js";
 
@@ -42,12 +43,12 @@ function validate(db) {
   }
 }
 
-function checkSpace(directory, database) {
+function checkSpace(directory, database, extra = 0n) {
   const size = [database, database + "-wal", database + "-journal"].reduce((total, path) => {
     return total + (existsSync(path) ? statSync(path, { bigint: true }).size : 0n);
   }, 0n);
   const space = statfsSync(directory, { bigint: true });
-  if (space.bavail * space.bsize < size * 3n + 1024n * 1024n) {
+  if (space.bavail * space.bsize < (size + extra) * 3n + 1024n * 1024n) {
     throw new Error("Освободите место для переноса базы и зашифрованной копии.");
   }
 }
@@ -82,16 +83,6 @@ function legacyExport(database, destination, nativeBinding, key) {
     db.exec("DETACH DATABASE secured");
   } finally {
     db.close();
-  }
-}
-
-function durableCopy(source, destination) {
-  copyFileSync(source, destination, constants.COPYFILE_EXCL);
-  const fd = openSync(destination, "r+");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -184,6 +175,57 @@ function prepareDatabase({ directory, paths, nativeBinding, key, settings, recov
     publish(candidate, paths.database);
   } finally {
     if (dirname(work) === directory) rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+export async function restoreProtectedBackups({
+  directory: path, nativeBinding, key, backupPath, password, publish = renameSync,
+}) {
+  const directory = resolve(path);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const paths = vaultPaths(directory);
+  if (databaseKind(paths.database) !== "protected" || !existsSync(paths.marker)) {
+    throw new Error("Восстановление копии доступно только для защищённого хранилища Plane.");
+  }
+  let backupBytes;
+  try {
+    const info = statSync(backupPath, { bigint: true });
+    if (!info.isFile()) throw new Error("not a file");
+    backupBytes = info.size;
+  } catch {
+    throw new Error("Не удалось открыть файл резервной копии.");
+  }
+  const lock = new Database(join(directory, "vault-lock.sqlite"), { timeout: 1_000 });
+  let staged;
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    const currentPauses = readCurrentPauses(paths.database, nativeBinding, key);
+    checkSpace(directory, paths.database, backupBytes);
+    staged = await stageRestore({ directory, backupPath, password });
+    const candidate = join(staged.stagingDirectory, "restored.sqlite");
+    legacyExport(staged.snapshotPath, candidate, nativeBinding, key);
+    const check = openCipher(candidate, nativeBinding, key);
+    let candidateStore;
+    try {
+      if (currentPauses) replaceNetworkPauses(check, currentPauses);
+      validate(check);
+      if (check.pragma("user_version", { simple: true }) !== schemaVersion) {
+        throw new Error("Восстановленная база Plane имеет несовместимую версию схемы.");
+      }
+      // Preparing every statement catches missing or incomplete tables before the current database is replaced.
+      candidateStore = bindBackups(check);
+    } finally {
+      if (candidateStore) candidateStore.close();
+      else if (check.open) check.close();
+    }
+    publishRestoredDatabase({
+      currentPath: paths.database, candidatePath: candidate, directory, publish,
+    });
+    return { schemaVersion, bytes: staged.bytes };
+  } finally {
+    discardStage(staged?.stagingDirectory);
+    try { lock.exec("ROLLBACK"); } catch { /* lock was not in a transaction */ }
+    lock.close();
   }
 }
 
