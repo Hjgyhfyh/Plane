@@ -20,6 +20,19 @@ declare module "liquid-glass-react" {
   export default LiquidGlass;
 }
 
+interface PlaneDesktopVaultState {
+  configured: boolean;
+  mode?: string | null;
+  fresh?: boolean;
+  canRecover: boolean;
+  legacySettings: boolean;
+  locale?: string;
+  text?: {
+    lock?: Record<string, string>;
+    errors?: Record<string, string>;
+  };
+}
+
 interface PlaneDesktopBridge {
   minimize(): void;
   toggleMaximize(): void;
@@ -34,9 +47,13 @@ interface PlaneDesktopBridge {
   exportSession(id: string, format: string): Promise<any>;
   exportBackup(options: any): Promise<any>;
   restoreBackup(password: string): Promise<any>;
-  vaultState(): Promise<{ configured: boolean, canRecover: boolean, legacySettings: boolean } | null>;
-  unlock(password: string): Promise<{ ok?: boolean, error?: string }>;
-  recover(password: string): Promise<{ ok?: boolean, error?: string }>;
+  vaultState(): Promise<PlaneDesktopVaultState | null>;
+  helloAvailability(): Promise<{ available?: boolean; code?: string }>;
+  getTheme(): string;
+  setTheme(theme: string): Promise<{ ok?: boolean; theme?: string }>;
+  unlock(password: string): Promise<{ ok?: boolean; error?: string; message?: string }>;
+  unlockHello(): Promise<{ ok?: boolean; error?: string; message?: string }>;
+  recover(password: string): Promise<{ ok?: boolean; error?: string; message?: string }>;
   onMaximized(callback: (maximized: boolean) => void): () => void;
 }
 

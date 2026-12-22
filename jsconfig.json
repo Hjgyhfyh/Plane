@@ -15,10 +15,12 @@
     "*.js",
     "*.jsx",
     "*.mjs",
+    "public/*.js",
     "desktop/*.js",
     "desktop/*.mjs",
     "desktop/*.cjs",
     "test/*.js",
+    "test/*.jsx",
     "launcher.mjs",
     "types/*.d.ts"
   ],

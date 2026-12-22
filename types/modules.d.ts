@@ -5,6 +5,7 @@
 
 declare module "*.css";
 declare module "@fontsource-variable/manrope";
+declare module "liquid-glass-react";
 
 interface PlaneDesktopApi {
   minimize(): void;
@@ -17,9 +18,16 @@ interface PlaneDesktopApi {
   openReleases(): Promise<boolean>;
   saveDiagnostics?(): Promise<{ saved?: boolean; canceled?: boolean; fileName?: string; entries?: number; error?: string } | null>;
   protectLoginCodes(enabled: boolean): Promise<boolean>;
-  vaultState(): Promise<{ configured: boolean; canRecover: boolean; legacySettings: boolean } | null>;
-  unlock(password: string): Promise<{ ok?: boolean; error?: string }>;
-  recover(password: string): Promise<{ ok?: boolean; error?: string }>;
+  exportSession(id: string, format: string): Promise<any>;
+  exportBackup(options: any): Promise<any>;
+  restoreBackup(password: string): Promise<any>;
+  vaultState(): Promise<PlaneDesktopVaultState | null>;
+  helloAvailability(): Promise<{ available?: boolean; code?: string }>;
+  getTheme(): string;
+  setTheme(theme: string): Promise<{ ok?: boolean; theme?: string }>;
+  unlock(password: string): Promise<{ ok?: boolean; error?: string; message?: string }>;
+  unlockHello(): Promise<{ ok?: boolean; error?: string; message?: string }>;
+  recover(password: string): Promise<{ ok?: boolean; error?: string; message?: string }>;
   onMaximized(callback: (maximized: boolean) => void): () => void;
 }
 
@@ -80,6 +88,16 @@ declare module "react" {
   export type MouseEvent<T = any> = PlaneEvent<T>;
   export type KeyboardEvent<T = any> = PlaneEvent<T>;
   export type DragEvent<T = any> = PlaneEvent<T>;
+  export type ComponentType<P = any> = any;
+  export namespace JSX {
+    type Element = any;
+    interface IntrinsicAttributes {
+      key?: string | number | null;
+    }
+    interface IntrinsicElements {
+      [name: string]: PlaneCommonProps;
+    }
+  }
   export interface MutableRefObject<T> {
     current: T;
   }

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
 import { createDiagnostics } from "../diagnostics.js";
 import { planeDataDirectory } from "../plane-paths.js";
+import { readTheme, validTheme, windowBackgroundColor, writeTheme } from "../theme-settings.js";
 import { vaultPaths } from "../vault-paths.js";
 import { normalizeBackupOptions } from "../backup-options.js";
 import {
@@ -14,12 +15,14 @@ import {
   passwordProblem, sessionExportName, sessionsConfirmation,
 } from "./backup-dialogs.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
-import { unlockVaultKey } from "./vault-key.mjs";
+import { createHelloVaultKey, unlockVaultKey, unlockVaultKeyHello, vaultKeyStatus } from "./vault-key.mjs";
+import { windowsHelloProvider } from "./windows-hello.mjs";
 
 const data = planeDataDirectory(true);
 const paths = vaultPaths(data);
 const desktopData = join(data, "desktop");
 mkdirSync(desktopData, { recursive: true, mode: 0o700 });
+let currentTheme = readTheme(data);
 app.setPath("userData", desktopData);
 app.setAppUserModelId("com.hjgyhfyh.plane");
 app.setName("Plane");
@@ -438,6 +441,55 @@ async function restoreBackup(password) {
   }
 }
 
+async function unlockHello(event) {
+  if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
+    return { error: "Разблокировка уже выполняется или окно недоступно." };
+  }
+  unlocking = true;
+  const attempt = generation;
+  let key;
+  try {
+    await stopping;
+    if (attempt !== generation) return {};
+    if (existsSync(paths.key)) {
+      key = await unlockVaultKeyHello({ directory: data, safeStorage, helloProvider: windowsHelloProvider });
+    } else {
+      key = await createHelloVaultKey({ directory: data, safeStorage, helloProvider: windowsHelloProvider, allowCreate: true });
+    }
+    if (attempt !== generation) return {};
+    if (vaultKey) vaultKey.fill(0);
+    vaultKey = Buffer.from(key);
+    const desktopToken = randomUUID();
+    const port = await startService(desktopToken, key, {});
+    if (attempt !== generation) {
+      if (vaultKey) {
+        vaultKey.fill(0);
+        vaultKey = null;
+      }
+      return {};
+    }
+    token = desktopToken;
+    origin = `http://127.0.0.1:${port}`;
+    lastActivity = Date.now();
+    await window.loadURL(origin);
+    return { ok: true };
+  } catch (error) {
+    const restoreScreen = Boolean(origin);
+    origin = null;
+    token = null;
+    if (vaultKey) {
+      vaultKey.fill(0);
+      vaultKey = null;
+    }
+    await stopService();
+    if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
+    return { error: error.message || "Не удалось открыть хранилище Plane." };
+  } finally {
+    key?.fill(0);
+    unlocking = false;
+  }
+}
+
 async function openWindow() {
   const browserSession = session.fromPartition("plane");
   browserSession.webRequest.onBeforeSendHeaders((details, done) => {
@@ -463,7 +515,7 @@ async function openWindow() {
     icon,
     frame: false,
     roundedCorners: true,
-    backgroundColor: "#11121e",
+    backgroundColor: windowBackgroundColor(currentTheme),
     show: false,
     webPreferences: {
       session: browserSession,
@@ -521,6 +573,21 @@ if (!app.requestSingleInstanceLock()) {
     if (trustedFrame(event, isAppPage)) void lockVault().catch(() => {});
   });
   ipcMain.handle("plane:release-status", (event) => trustedFrame(event, isAppPage) ? releaseChecker.status() : null);
+  ipcMain.on("plane:theme-get", (event) => {
+    event.returnValue = trustedFrame(event, (url) => url === lockedPage || isAppPage(url))
+      ? currentTheme : "mono";
+  });
+  ipcMain.handle("plane:theme-set", (event, theme) => {
+    if (!trustedFrame(event, isAppPage) || !validTheme(theme)) return { ok: false, theme: currentTheme };
+    try {
+      writeTheme(data, theme);
+    } catch {
+      return { ok: false, theme: currentTheme };
+    }
+    currentTheme = theme;
+    if (window && !window.isDestroyed()) window.setBackgroundColor(windowBackgroundColor(theme));
+    return { ok: true, theme };
+  });
   ipcMain.handle("plane:check-releases", (event) => trustedFrame(event, isAppPage) ? releaseChecker.check() : null);
   ipcMain.handle("plane:open-releases", async (event) => {
     if (!trustedFrame(event, isAppPage)) return false;
@@ -591,13 +658,28 @@ if (!app.requestSingleInstanceLock()) {
   });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;
+    const status = vaultKeyStatus(data);
     return {
-      configured: existsSync(paths.key),
-      canRecover: existsSync(paths.key) && existsSync(paths.recovery),
+      configured: status.configured,
+      mode: status.mode,
+      fresh: status.fresh,
+      canRecover: status.mode === "password" && status.configured && existsSync(paths.recovery),
       legacySettings: existsSync(join(data, ".env")),
     };
   });
+  ipcMain.handle("plane:hello-availability", async (event) => {
+    if (!trustedFrame(event, (url) => url === lockedPage)) return { available: false, code: "UNAVAILABLE" };
+    if (unlocking) return { available: false, code: "BUSY" };
+    if (!vaultKeyStatus(data).fresh) return { available: false, code: "NOT_FRESH" };
+    try {
+      const result = await windowsHelloProvider.availability();
+      return result?.available === true ? { available: true } : { available: false, code: result?.code || "UNAVAILABLE" };
+    } catch {
+      return { available: false, code: "UNAVAILABLE" };
+    }
+  });
   ipcMain.handle("plane:unlock", (event, password) => unlock(event, password));
+  ipcMain.handle("plane:unlock-hello", (event) => unlockHello(event));
   ipcMain.handle("plane:recover", (event, password) => unlock(event, password, true));
   app.whenReady().then(openWindow).catch((error) => {
     void stopService();

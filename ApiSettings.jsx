@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowUpRight, KeyRound } from "lucide-react";
+import { ArrowUpRight, CircleAlert, KeyRound } from "lucide-react";
 import { post } from "./profiles.js";
 import { ProxySettings } from "./ProxySettings.jsx";
 
@@ -40,7 +40,7 @@ export function ApiSettings({ onSaved, onBusy }) {
             <input name="apiHash" type="password" pattern="[a-fA-F0-9]{32}" autoComplete="off" maxLength={32} required />
           </label>
         </fieldset>
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {error && <p className="form-error" role="alert"><CircleAlert aria-hidden="true" />{error}</p>}
         <button className="primary" type="submit" disabled={busy}>
           <KeyRound aria-hidden="true" />{busy ? "Сохранение…" : "Сохранить настройки"}
         </button>

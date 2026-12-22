@@ -34,6 +34,7 @@ import { AddAccount } from "./AddAccount.jsx";
 import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefresh.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
 import { DiagnosticsPanel } from "./DiagnosticsPanel.jsx";
+import { AppearanceSettings } from "./AppearanceSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
 import { GroupExport } from "./GroupExport.jsx";
@@ -805,6 +806,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setMovingFolder(false);
     }
   }
+  const settingsLabel = configured ? "Настройки Telegram API" : "Настройки";
   const settings = (
     <div className="app-tools">
       <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
@@ -817,10 +819,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         <button type="button" className="api-settings-button" aria-label="Резервные копии Plane"
           title="Резервные копии Plane" onClick={() => modal("backup")}><Shield aria-hidden="true" /></button>
       )}
-      {configured && (
-        <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
-          title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
-      )}
+      <button type="button" className="api-settings-button" aria-label={settingsLabel}
+        title={settingsLabel} aria-haspopup="dialog" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
     </div>
   );
   return (
@@ -864,13 +864,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
             <svg viewBox="0 0 160 136" width="146" aria-hidden="true">
               <defs>
                 <linearGradient id="wing" x2="0.85" y2="1">
-                  <stop stopColor="white" />
-                  <stop offset="1" stopColor="#989898" />
+                  <stop stopColor="var(--illustration-light)" />
+                  <stop offset="1" stopColor="var(--illustration-mid)" />
                 </linearGradient>
               </defs>
               <path d="M9 61 151 9 52 79Z" fill="url(#wing)" />
-              <path d="M52 79 151 9 67 119Z" fill="#777" />
-              <path d="M67 119 73 86 109 88Z" fill="#444" />
+              <path d="M52 79 151 9 67 119Z" fill="var(--illustration-dark)" />
+              <path d="M67 119 73 86 109 88Z" fill="var(--illustration-deep)" />
               <path d="M73 86 151 9 120 127Z" fill="url(#wing)" />
             </svg>
             <h1>Аккаунты Telegram</h1>
@@ -1476,11 +1476,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         )}
         {mode === "settings" && (
           <>
-            <h2 id="account-dialog-title">Настройки Telegram API</h2>
-            <ApiSettings onBusy={setBusy} onSaved={() => {
-              dialog.current.close();
-              toast("Настройки сохранены");
-            }} />
+            <h2 id="account-dialog-title">{settingsLabel}</h2>
+            {configured && (
+              <div className="settings-api-section">
+                <ApiSettings onBusy={setBusy} onSaved={() => {
+                  dialog.current.close();
+                  toast("Настройки сохранены");
+                }} />
+              </div>
+            )}
+            <AppearanceSettings locale={locale} onBusy={setBusy} />
           </>
         )}
         {mode === "diagnostics" && (

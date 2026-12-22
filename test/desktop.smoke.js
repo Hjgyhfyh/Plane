@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readdir } from "node:fs/promises";
+import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
@@ -69,6 +69,80 @@ async function disconnected(url) {
     await wait(100);
   }
   assert.fail("The locked desktop service still accepts HTTP connections");
+}
+
+async function eventually(check, message, attempts = 50) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (await check()) return;
+    await wait(100);
+  }
+  assert.fail(message);
+}
+
+async function controlSnapshot(page) {
+  return page.evaluate(() => {
+    const group = document.querySelector(".window-controls");
+    const find = (label) => [...group.querySelectorAll("button")]
+      .find((button) => button.getAttribute("aria-label") === label);
+    const read = (element, properties) => {
+      const style = getComputedStyle(element);
+      return Object.fromEntries(properties.map((property) => [property, style.getPropertyValue(property)]));
+    };
+    const readButton = (button) => {
+      const rect = button.getBoundingClientRect();
+      return {
+        ...read(button, [
+          "display", "align-items", "justify-items", "width", "height", "padding-top", "padding-left",
+          "border-top-width", "border-top-style", "border-top-color", "border-radius", "background-color",
+          "background-image", "color", "cursor", "font-weight", "transition-property", "outline-style",
+          "outline-width", "outline-color", "outline-offset", "-webkit-app-region",
+        ]),
+        rect: [rect.width, rect.height],
+        svg: read(button.querySelector("svg"), ["width", "height", "stroke-width", "stroke", "fill", "flex-shrink"]),
+      };
+    };
+    const rect = group.getBoundingClientRect();
+    const active = document.activeElement;
+    const activeStyle = getComputedStyle(active);
+    return {
+      group: {
+        ...read(group, [
+          "position", "display", "gap", "padding-top", "padding-left", "border-top-width", "border-top-color",
+          "border-radius", "background-color", "background-image", "box-shadow", "color", "z-index", "-webkit-app-region",
+        ]),
+        top: rect.top,
+        right: window.innerWidth - rect.right,
+        rect: [rect.width, rect.height],
+      },
+      minimize: readButton(find("Свернуть")),
+      close: readButton(find("Закрыть Plane")),
+      active: active?.id || active?.tagName,
+      focus: {
+        visible: Boolean(active?.matches?.(":focus-visible")),
+        outline: activeStyle.outline,
+        offset: activeStyle.outlineOffset,
+      },
+    };
+  });
+}
+
+async function hoverControl(page, label) {
+  const control = page.locator(`.window-controls button[aria-label="${label}"]`);
+  await control.hover();
+  await wait(250);
+  return control.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.background, border: style.borderColor, color: style.color };
+  });
+}
+
+async function windowMinimized(app) {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMinimized() ?? false);
+}
+
+async function restoreWindow(app) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+  await eventually(async () => !(await windowMinimized(app)), "The desktop window did not restore");
 }
 
 test("packaged Windows application opens an isolated catalogue at 125% and 150%", {
@@ -161,6 +235,162 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
   }
 });
 
+test("the locked screen reuses the main window controls and only minimizes or closes the real window", {
+  skip: process.platform !== "win32",
+  timeout: 65_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  await access(executablePath);
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({
+    executablePath, args: ["--force-device-scale-factor=1"],
+    env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  let exited = false;
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    const controls = page.locator(".window-controls");
+    await controls.waitFor();
+    assert.equal(await page.getByRole("group", { name: "Управление окном" }).count(), 1);
+    assert.deepEqual(
+      await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
+      ["Свернуть", "Закрыть Plane"],
+    );
+    assert.equal(await page.locator("header button").count(), 2);
+    assert.equal(await page.locator("header").getByRole("button", { name: /Заблокировать|Развернуть|Восстановить|обновлен|Plane updates/ }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({
+      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
+      inline: document.querySelectorAll("style,[style],script:not([src])").length,
+      sheets: [...document.styleSheets].map((sheet) => new URL(sheet.href).pathname.split("/").pop()),
+    })), {
+      csp: "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'",
+      inline: 0,
+      sheets: ["window-controls.css", "locked.css"],
+    });
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll("[src],link[href]")]
+      .every((element) => (/** @type {any} */ (element).src || /** @type {any} */ (element).href).startsWith("file://"))), true);
+
+    const freeHeader = await page.evaluate(() => {
+      const element = document.elementFromPoint(300, 25);
+      return {
+        region: getComputedStyle(document.querySelector("header")).getPropertyValue("-webkit-app-region"),
+        free: element === document.querySelector("header") && getComputedStyle(element).getPropertyValue("-webkit-app-region") === "drag",
+        group: getComputedStyle(document.querySelector(".window-controls")).getPropertyValue("-webkit-app-region"),
+        buttons: [...document.querySelectorAll(".window-controls button")]
+          .map((button) => getComputedStyle(button).getPropertyValue("-webkit-app-region")),
+      };
+    });
+    assert.deepEqual(freeHeader, { region: "drag", free: true, group: "no-drag", buttons: ["no-drag", "no-drag"] });
+
+    const firstLock = await controlSnapshot(page);
+    assert.deepEqual(firstLock.minimize.rect, [30, 27]);
+    assert.deepEqual(firstLock.close.rect, [30, 27]);
+    assert.deepEqual(firstLock.group.rect, [70, 35]);
+    assert.equal(firstLock.group.top, 15);
+    assert.equal(firstLock.group.right, 17);
+    assert.equal(firstLock.group["-webkit-app-region"], "no-drag");
+    assert.equal(firstLock.minimize["background-color"], "rgba(0, 0, 0, 0)");
+    assert.equal(firstLock.minimize["background-image"], "none");
+    assert.equal(firstLock.minimize["border-radius"], "10px");
+    assert.equal(firstLock.minimize.svg.width, "13px");
+    assert.equal(firstLock.minimize.svg["stroke-width"], "1.7px");
+
+    const lockHover = {
+      close: await hoverControl(page, "Закрыть Plane"),
+      minimize: await hoverControl(page, "Свернуть"),
+    };
+    assert.equal(lockHover.close.background, "rgba(255, 108, 130, 0.19) none repeat scroll 0% 0% / auto padding-box border-box");
+    assert.equal(lockHover.close.border, "rgba(255, 192, 202, 0.263)");
+    assert.equal(lockHover.close.color, "rgb(255, 228, 232)");
+    assert.notDeepEqual(lockHover.close, lockHover.minimize);
+
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      globalThis.planeMinimizeCalls = 0;
+      const minimize = window.minimize.bind(window);
+      window.minimize = () => {
+        globalThis.planeMinimizeCalls += 1;
+        return minimize();
+      };
+    });
+    await page.waitForFunction(() => document.activeElement?.id === "password");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "close");
+    const lockCloseFocus = (await controlSnapshot(page)).focus;
+    assert.equal(lockCloseFocus.visible, true);
+    assert.equal(lockCloseFocus.outline, "rgb(201, 193, 255) solid 2px");
+    assert.equal(lockCloseFocus.offset, "-2px");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "minimize");
+    const lockMinimizeFocus = (await controlSnapshot(page)).focus;
+    assert.deepEqual(lockMinimizeFocus, lockCloseFocus);
+
+    await page.keyboard.press("Enter");
+    await eventually(() => windowMinimized(app), "Enter on the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 1);
+    await restoreWindow(app);
+    await page.locator("#minimize").focus();
+    await page.keyboard.press("Space");
+    await eventually(() => windowMinimized(app), "Space on the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 2);
+    await restoreWindow(app);
+    await page.locator("#minimize").click();
+    await eventually(() => windowMinimized(app), "Clicking the locked minimize button did not minimize the window");
+    assert.equal(await app.evaluate(() => globalThis.planeMinimizeCalls), 3);
+    await restoreWindow(app);
+
+    await unlock(page, true);
+    await page.locator(".window-controls").waitFor();
+    await wait(300);
+    const main = await controlSnapshot(page);
+    const withoutFocus = ({ active, focus, ...snapshot }) => snapshot;
+    const { group: firstGroup, ...firstButtons } = withoutFocus(firstLock);
+    const { group: mainGroup, ...mainButtons } = withoutFocus(main);
+    assert.deepEqual(firstButtons, mainButtons);
+    assert.deepEqual(
+      { ...firstGroup, rect: firstGroup.rect[1] },
+      { ...mainGroup, rect: mainGroup.rect[1] },
+    );
+    const mainHover = {
+      close: await hoverControl(page, "Закрыть Plane"),
+      minimize: await hoverControl(page, "Свернуть"),
+    };
+    assert.deepEqual(lockHover, mainHover);
+
+    await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
+    let focused = "";
+    for (let index = 0; index < 10 && focused !== "Свернуть"; index++) {
+      await page.keyboard.press("Tab");
+      focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || "");
+    }
+    assert.equal(focused, "Свернуть");
+    assert.deepEqual((await controlSnapshot(page)).focus, lockMinimizeFocus);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Закрыть Plane");
+    assert.deepEqual((await controlSnapshot(page)).focus, lockCloseFocus);
+
+    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    await page.locator(".window-controls").waitFor();
+    assert.deepEqual(
+      await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
+      ["Свернуть", "Закрыть Plane"],
+    );
+    assert.deepEqual(withoutFocus(await controlSnapshot(page)), withoutFocus(firstLock));
+
+    const process = app.process();
+    const closed = new Promise((resolve) => process.once("exit", resolve));
+    await page.locator("#close").click();
+    await Promise.race([closed, wait(5_000)]);
+    assert.notEqual(process.exitCode, null, "Clicking the locked close button did not close the real window");
+    exited = true;
+  } finally {
+    if (!exited) await app.close();
+  }
+});
+
 test("the packaged empty catalogue can acknowledge an unknown Telegram pause without restarting any operation", {
   skip: process.platform !== "win32",
   timeout: 45_000,
@@ -199,7 +429,7 @@ test("the packaged empty catalogue can acknowledge an unknown Telegram pause wit
   }
 });
 
-test("the installed application shows plain release history only after a manual check", {
+test("the installed application shows formatted inert release history only after a manual check", {
   skip: process.platform !== "win32",
   timeout: 55_000,
 }, async (t) => {
@@ -213,12 +443,33 @@ test("the installed application shows plain release history only after a manual 
     const page = await app.firstWindow();
     await app.evaluate(({ session, shell }) => {
       const observed = globalThis.releaseSmoke = { requests: [], opened: [] };
+      const longCode = `const value = "${"x".repeat(240)} **not bold** ## not heading";`;
+      const notes = [
+        "## Changes",
+        "",
+        "A **safe** release with `## literal` and *emphasis*.",
+        "",
+        "- First item",
+        "- Second item with **bold**",
+        "",
+        "```js",
+        longCode,
+        "<img src=\"https://example.invalid/code\">",
+        "```",
+        "",
+        "<img src=\"https://example.invalid/release\">",
+        "[Link](https://example.invalid/)",
+        "",
+        `Long word ${"W".repeat(200)}`,
+        "",
+        ...Array.from({ length: 40 }, (_, index) => `- Filler line ${index} for scrolling`),
+      ].join("\n");
       session.defaultSession.protocol.handle("https", (request) => {
         observed.requests.push(request.url);
         if (observed.requests.length > 1) return new Response(null, { status: 503 });
         return Response.json([
           { tag_name: "v90.0.0", draft: false, prerelease: false, published_at: "2026-01-02T10:00:00Z",
-            body: '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)' },
+            body: notes },
           { tag_name: "v1.0.0", draft: false, prerelease: false, published_at: "2026-01-01T10:00:00Z",
             body: "Earlier release" },
         ]);
@@ -228,17 +479,63 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await page.evaluate(() => window.planeDesktop.checkReleases()), null);
     await unlock(page, true);
     await selectLanguage(page, "en");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(700, 535));
     await page.getByRole("button", { name: "Plane updates", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Plane updates" });
     await modal.getByText("Never checked").waitFor();
     assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke.requests), []);
+    assert.equal(await modal.getByRole("button", { name: "Close" })
+      .evaluate((button) => button === document.activeElement), true);
     await modal.getByRole("button", { name: "Check for updates" }).click();
     await modal.getByRole("heading", { name: "Version history" }).waitFor();
-    const history = modal.locator(".release-history");
-    await history.waitFor();
-    assert.equal(await history.locator("img, a[href]").count(), 0);
-    assert.match(await history.textContent(), /example\.invalid/);
-    assert.equal(await modal.locator(".release-history img, .release-history a").count(), 0);
+    await modal.getByRole("heading", { name: "Changes" }).waitFor();
+    assert.equal(await modal.locator(".release-notes strong").first().textContent(), "safe");
+    assert.equal(await modal.locator(".release-notes em").first().textContent(), "emphasis");
+    assert.equal(await modal.locator(".release-notes p code").first().textContent(), "## literal");
+    assert.match(await modal.locator(".release-notes pre code").first().textContent(),
+      /^const value = "x{240} \*\*not bold\*\* ## not heading";\n<img src="https:\/\/example\.invalid\/code">$/);
+    const renderedNotes = await modal.locator(".release-notes").first().textContent();
+    assert.match(renderedNotes, /<img src="https:\/\/example\.invalid\/release">/);
+    assert.match(renderedNotes, /\[Link\]\(https:\/\/example\.invalid\/\)/);
+    assert.ok(await modal.locator(".release-notes ul > li").count() >= 40);
+    assert.equal(await modal.locator(".release-history img, .release-history a, .release-history script").count(), 0);
+    assert.equal(await modal.getByRole("button", { name: "Open GitHub Releases" }).count(), 1);
+    const metrics = await modal.evaluate((dialog) => {
+      const style = getComputedStyle(dialog);
+      const pre = dialog.querySelector(".release-notes pre");
+      return {
+        scrollbarColor: style.scrollbarColor,
+        scrollbarWidth: style.scrollbarWidth,
+        clientHeight: dialog.clientHeight,
+        scrollHeight: dialog.scrollHeight,
+        clientWidth: dialog.clientWidth,
+        scrollWidth: dialog.scrollWidth,
+        preClientWidth: pre.clientWidth,
+        preScrollWidth: pre.scrollWidth,
+        preOverflowX: getComputedStyle(pre).overflowX,
+      };
+    });
+    assert.notEqual(metrics.scrollbarColor, "auto");
+    assert.equal(metrics.scrollbarWidth, "thin");
+    assert.ok(metrics.clientHeight <= 535, JSON.stringify(metrics));
+    assert.ok(metrics.scrollHeight > metrics.clientHeight + 100, JSON.stringify(metrics));
+    assert.ok(metrics.scrollWidth <= metrics.clientWidth, JSON.stringify(metrics));
+    assert.equal(metrics.preOverflowX, "auto");
+    assert.ok(metrics.preScrollWidth > metrics.preClientWidth, JSON.stringify(metrics));
+    await page.keyboard.press("PageDown");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop > 0));
+    await page.keyboard.press("End");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop + 1 >= dialog.scrollHeight - dialog.clientHeight));
+    await page.keyboard.press("Home");
+    await wait(400);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop <= 1));
+    const box = await modal.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 240);
+    await wait(200);
+    assert.ok(await modal.evaluate((dialog) => dialog.scrollTop > 0));
     await modal.getByText("1.0.0", { exact: true }).click();
     await modal.getByText("Earlier release").waitFor();
     const checkedAt = await modal.locator(".release-status dd").last().textContent();
@@ -247,6 +544,7 @@ test("the installed application shows plain release history only after a manual 
     assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
     await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
     await modal.getByRole("button", { name: "Close" }).click();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(970, 714));
     await lockVault(page);
     await unlock(page, false);
     await page.getByRole("button", { name: "Update available" }).waitFor();
@@ -369,6 +667,92 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isContentProtected()), false);
   } finally {
     releaseLate?.();
+    await app.close();
+  }
+});
+
+test("the installed application persists the appearance theme on the lock screen and after restart", {
+  skip: process.platform !== "win32",
+  timeout: 75_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  await access(executablePath);
+  const directory = await temporaryDirectory(t);
+  const settingsFile = join(directory, "app-settings.json");
+  const launch = () => electron.launch({
+    executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  const windowColor = (app) => app.evaluate(({ BrowserWindow }) =>
+    String(BrowserWindow.getAllWindows()[0].getBackgroundColor()).toLowerCase());
+  const pageColor = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const pageTheme = (page) => page.evaluate(() => document.documentElement.dataset.theme);
+
+  let app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "mono");
+    assert.equal(await pageColor(page), "rgb(18, 18, 18)");
+    assert.match(await windowColor(app), /121212/);
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+
+    const writes = [];
+    page.on("request", (request) => {
+      if (!["GET", "HEAD"].includes(request.method())) writes.push(new URL(request.url()).pathname);
+    });
+    await page.locator(".api-settings-button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.locator(".api-form").count(), 0);
+    assert.equal(await dialog.getByRole("radio", { name: "Чёрно-белая" }).isChecked(), true);
+    await dialog.getByRole("radio", { name: "Фиолетовая" }).check({ force: true });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "violet");
+    await page.waitForFunction(() => document.querySelector(".appearance-section")?.getAttribute("aria-busy") === "false");
+    assert.equal(await dialog.getByRole("radio", { name: "Фиолетовая" }).isChecked(), true);
+    assert.equal(await dialog.locator(".theme-swatch-check").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.match(await windowColor(app), /11121e/);
+    assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { theme: "violet" });
+
+    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "violet");
+    assert.equal(await pageColor(page), "rgb(12, 13, 22)");
+  } finally {
+    await app.close();
+  }
+
+  app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "violet");
+    assert.equal(await pageColor(page), "rgb(12, 13, 22)");
+    assert.match(await windowColor(app), /11121e/);
+    await unlock(page, false);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+    assert.equal(await pageTheme(page), "violet");
+  } finally {
+    await app.close();
+  }
+
+  await writeFile(settingsFile, JSON.stringify({ theme: "neon" }));
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(/\/locked\.html$/);
+    assert.equal(await pageTheme(page), "mono");
+    assert.equal(await pageColor(page), "rgb(18, 18, 18)");
+    assert.match(await windowColor(app), /121212/);
+    await unlock(page, false);
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
+    await page.locator(".api-settings-button").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("radio", { name: "Чёрно-белая" }).isChecked(), true);
+    assert.equal(await dialog.locator(".theme-swatch-check").count(), 1);
+  } finally {
     await app.close();
   }
 });

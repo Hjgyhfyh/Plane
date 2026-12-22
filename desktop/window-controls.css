@@ -1,0 +1,67 @@
+.window-controls,
+.window-controls * {
+  box-sizing: border-box;
+}
+.window-controls {
+  position: absolute;
+  z-index: 4;
+  top: 15px;
+  right: 17px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--glass-edge, #f2ecff26);
+  border-radius: 14px;
+  background: var(--glass-clear, linear-gradient(155deg, #f8f2ff16, #f5eeff06 55%, #c3baff0d));
+  box-shadow: var(--glass-light, inset 0 1px 0 #f3edff23);
+  color: var(--text-secondary, #cbc9da);
+  -webkit-app-region: no-drag;
+}
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: transform 0.18s, background-color 0.18s, border-color 0.18s;
+}
+.window-controls button:hover {
+  background: var(--glass-clear, linear-gradient(155deg, #f8f2ff16, #f5eeff06 55%, #c3baff0d));
+}
+.window-controls button:last-child:hover {
+  border-color: var(--danger-border, #ffc0ca43);
+  background: var(--danger-bg, #ff6c8230);
+  color: var(--danger, #ffe4e8);
+}
+.window-controls button:focus-visible {
+  outline: 2px solid var(--focus-ring, #c9c1ff);
+  outline-offset: -2px;
+}
+.window-controls button:active {
+  transform: scale(0.97);
+}
+.window-controls svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  stroke-width: 1.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .window-controls button {
+    transition: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .window-controls {
+    background: var(--glass-clear, #25263a);
+  }
+}
