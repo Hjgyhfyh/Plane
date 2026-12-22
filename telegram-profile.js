@@ -22,7 +22,7 @@ export function sessionStatus(previous, now, success, failure) {
   };
 }
 
-export async function getProfile(client, context, { expectedId, previous, fields, readableError }) {
+export async function getProfile(client, context, { expectedId, readPrevious, fields, readableError }) {
   const read = (action) => context.read((options) => action(client.withParams(options), options));
   const me = await read((sdk) => sdk.getMe());
   const id = String(me.id);
@@ -30,6 +30,7 @@ export async function getProfile(client, context, { expectedId, previous, fields
   if (!/^\d+$/.test(id) || (expectedId && id !== expectedId)) {
     throw new TelegramFailure(409, "PROFILE_MISMATCH", "Сессия принадлежит другому аккаунту.");
   }
+  const previous = readPrevious(id);
   const checkedAt = context.now();
   const profile = {
     id,

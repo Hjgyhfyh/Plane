@@ -141,6 +141,9 @@ test("idle catalogue reads are local and an auxiliary FLOOD_WAIT preserves 2FA a
   assert.deepEqual(calls, ["open", "getMe", "account.getPassword", "close"]);
   await plane.restart();
   assert.equal((await plane.api("config")).body.pause.retryAt, 1_900_000);
+  const reset = await plane.api("telegram/pause/acknowledge", { method: "POST", data: { confirm: true } });
+  assert.equal(reset.status, 429);
+  assert.equal(reset.body.retryAt, 1_900_000);
   const codes = await plane.api("accounts/101/login-messages", { method: "POST" });
   assert.equal(codes.status, 429);
   assert.equal(codes.body.retryAt, 1_900_000);
@@ -255,6 +258,197 @@ test("reimport and phone login use the same dispatcher without losing the accoun
   assert.equal(verified.status, 200);
   assert.deepEqual((await plane.api("accounts")).body.map(({ id }) => id), ["101"]);
   assert.equal(calls.filter((call) => call === "open").length, calls.filter((call) => call === "close").length);
+});
+
+test("does not restore a deleted account when a repeating import finishes late", async (t) => {
+  const calls = [];
+  let release;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getMe") return new Promise((resolve) => {
+      release = () => resolve({ id: 101, firstName: "Late import", raw: {} });
+    });
+  }));
+  const form = new FormData();
+  form.append("session", new Blob([sessionFile().buffer]), "fixture.session");
+  const pending = plane.api("import/session", { method: "POST", data: form });
+  try {
+    await eventually(() => release);
+    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  } finally {
+    release?.();
+  }
+  const result = await pending;
+  assert.deepEqual((await plane.api("accounts")).body, []);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, "SESSION_CHANGED");
+});
+
+test("omits an already saved profile deleted while another file in the import is pending", async (t) => {
+  const calls = [];
+  let release;
+  const plane = await setup(t, 0, fakeTelegram(calls, (method, _, id) => {
+    if (method === "getMe" && id === 102) return new Promise((resolve) => {
+      release = () => resolve({ id, firstName: "Other profile", raw: {} });
+    });
+  }));
+  const form = new FormData();
+  for (const number of [1, 2]) {
+    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+  }
+  const pending = plane.api("import/backups", { method: "POST", data: form });
+  try {
+    await eventually(() => release);
+    assert.deepEqual((await plane.api("accounts")).body.map(({ id }) => id), ["101"]);
+    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  } finally {
+    release?.();
+  }
+  const { status, body } = await pending;
+  assert.equal(status, 200);
+  assert.equal(body.skipped, 1);
+  assert.deepEqual(body.profiles.map(({ id }) => id), ["102"]);
+});
+
+test("does not restore a deleted account when phone verification finishes late", async (t) => {
+  const calls = [];
+  let release;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getMe") return new Promise((resolve) => {
+      release = () => resolve({ id: 101, firstName: "Late sign-in", raw: {} });
+    });
+  }));
+  const { body: login } = await plane.api("phone/start", { method: "POST", data: { phone: "+12025550123" } });
+  assert.equal(login.stage, "code");
+  const pending = plane.api("phone/verify", { method: "POST", data: { id: login.id, value: "00000" } });
+  try {
+    await eventually(() => release);
+    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  } finally {
+    release?.();
+  }
+  const result = await pending;
+  assert.deepEqual((await plane.api("accounts")).body, []);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, "SESSION_CHANGED");
+});
+
+test("sign-in uses the account versions from when the user requested the code", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 1, fakeTelegram(calls));
+  const login = () => plane.api("phone/start", { method: "POST", data: { phone: "+12025550123" } });
+  const verify = (id) => plane.api("phone/verify", { method: "POST", data: { id, value: "00000" } });
+  const { body: first } = await login();
+  assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  assert.equal((await verify(first.id)).body.code, "SESSION_CHANGED");
+  assert.deepEqual((await plane.api("accounts")).body, []);
+  const { body: second } = await login();
+  assert.equal((await verify(second.id)).status, 200);
+  assert.deepEqual((await plane.api("accounts")).body.map(({ id }) => id), ["101"]);
+});
+
+test("stops a five-account import after three network failures and nine attempts", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 0, fakeTelegram(calls, (method) => {
+    if (method === "getMe") throw new tl.RpcError(500, "INTERNAL");
+  }));
+  const form = new FormData();
+  for (let number = 1; number <= 5; number++) {
+    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+  }
+  const result = await plane.api("import/backups", { method: "POST", data: form });
+  assert.equal(result.status, 502);
+  assert.equal(calls.filter((method) => method === "getMe").length, 9);
+  assert.equal(calls.filter((method) => method === "open").length, 3);
+  assert.equal(result.body.code, "GROUP_UNAVAILABLE");
+});
+
+test("keeps partial imports and counts an account with exhausted optional reads once", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 0, fakeTelegram(calls, (method) => {
+    if (method === "account.getPassword" || method === "payments.getStarsStatus") {
+      throw new tl.RpcError(500, "INTERNAL");
+    }
+  }));
+  const form = new FormData();
+  for (let number = 1; number <= 5; number++) {
+    form.append("files", new Blob([sessionFile({ number }).buffer]), `fixture-${number}.session`);
+  }
+  const { status, body } = await plane.api("import/backups", { method: "POST", data: form });
+  assert.equal(status, 200);
+  assert.equal(body.code, "GROUP_UNAVAILABLE");
+  assert.equal(body.profiles.length, 3);
+  assert.equal(body.skipped, 2);
+  assert.equal(calls.filter((method) => method === "getMe").length, 3);
+});
+
+test("an unknown Telegram wait survives restart and can only be cleared by hand after the cooldown", async (t) => {
+  const calls = [];
+  let blocked = true;
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getMe" && blocked) throw new tl.RpcError(420, "FLOOD_WAIT");
+  }));
+  const job = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  assert.equal((await plane.done(job.id)).results[0].code, "FLOOD_WAIT_UNKNOWN");
+  const before = [...calls];
+  const resumeAfter = plane.now() + 60 * 60_000;
+  await plane.restart();
+  const { pause } = (await plane.api("config")).body;
+  assert.equal(pause.retryAt, null);
+  assert.equal(pause.resumeAfter, resumeAfter);
+  const acknowledge = (confirm = true) => plane.api("telegram/pause/acknowledge", { method: "POST", data: { confirm } });
+  assert.equal((await acknowledge()).status, 429);
+
+  plane.advance(60 * 60_000);
+  const skipped = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  assert.equal((await plane.done(skipped.id)).results[0].code, "FLOOD_WAIT_UNKNOWN");
+  assert.equal((await acknowledge(false)).status, 400);
+  assert.deepEqual(calls, before);
+  assert.equal((await acknowledge()).status, 200);
+  assert.equal((await plane.api("config")).body.pause, null);
+  assert.deepEqual(calls, before);
+
+  blocked = false;
+  const resumed = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  assert.equal((await plane.done(resumed.id)).results[0].state, "updated");
+});
+
+test("manual acknowledgement waits for a paused operation to close its client", async (t) => {
+  const calls = [];
+  let release;
+  const createClient = fakeTelegram(calls, (method) => {
+    if (method === "getMe") throw new tl.RpcError(420, "FLOOD_WAIT");
+  });
+  const plane = await setup(t, 1, () => {
+    const client = createClient();
+    const destroy = client.destroy;
+    client.destroy = async () => {
+      await destroy();
+      await new Promise((resolve) => { release = resolve; });
+    };
+    return client;
+  });
+  const job = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  const acknowledge = () => plane.api("telegram/pause/acknowledge", { method: "POST", data: { confirm: true } });
+  try {
+    await eventually(() => release);
+    plane.advance(60 * 60_000);
+    assert.equal((await acknowledge()).status, 409);
+    assert.equal((await plane.api("config")).body.pause.code, "FLOOD_WAIT_UNKNOWN");
+  } finally {
+    release?.();
+  }
+  await plane.done(job.id);
+  assert.equal((await acknowledge()).status, 200);
+  assert.deepEqual(calls, ["open", "getMe", "close"]);
+});
+
+test("rejects malformed refresh selectors without coercing them or opening clients", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 1, fakeTelegram(calls));
+  for (const data of [{ ids: [{ toString: 1 }] }, { fields: [["stars"]] }, []]) {
+    assert.equal((await plane.api("accounts/refresh", { method: "POST", data })).status, 400);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test("renews leases past 120 seconds and releases only the owner's lock", async (t) => {

@@ -11,31 +11,34 @@ if (window.planeDesktop) {
   }
 }
 const root = createRoot(document.getElementById("root"));
+let version;
+let configRequest = 0;
 
-async function loadConfig() {
+async function updateConfig() {
+  const request = ++configRequest;
   const response = await fetch("/api/config", { signal: AbortSignal.timeout(5_000) });
   if (!response.ok) throw new Error("Plane недоступен.");
-  return response.json();
-}
-
-async function checkVersion(version) {
-  try {
-    const current = await loadConfig();
-    if (current.version && current.version !== version) {
-      location.reload();
-      return;
-    }
-  } catch {
-    // The server can be briefly unavailable during an update.
+  const config = await response.json();
+  if (request !== configRequest) return;
+  if (version && config.version && config.version !== version) {
+    location.reload();
+    return;
   }
-  setTimeout(() => checkVersion(version), 5_000);
+  version = config.version ?? version;
+  root.render(<Accounts configured={config.configured} pause={config.pause} onPauseAcknowledged={updateConfig} />);
 }
 
-loadConfig()
-  .then((config) => {
-    root.render(<Accounts configured={config.configured} pause={config.pause} />);
-    if (config.version) setTimeout(() => checkVersion(config.version), 5_000);
-  })
+async function checkConfig() {
+  try {
+    if (!document.hidden) await updateConfig();
+  } catch {
+    // Keep the catalogue open if the service is briefly unavailable.
+  }
+  setTimeout(checkConfig, 5_000);
+}
+
+updateConfig()
+  .then(() => setTimeout(checkConfig, 5_000))
   .catch(() =>
     root.render(
       <button onClick={() => location.reload()}>

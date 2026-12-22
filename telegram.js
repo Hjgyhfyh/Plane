@@ -11,7 +11,9 @@ import { RequestError } from "./request-error.js";
 import { desktopSessions, readSession } from "./session-import.js";
 import { createRefreshJobs } from "./refresh-jobs.js";
 import { getProfile, profileFields, sessionStatus } from "./telegram-profile.js";
-import { createTelegramQueue, interrupted, pauseFailure, staleSession } from "./telegram-queue.js";
+import {
+  createTelegramQueue, interrupted, maxBatchNetworkFailures, pauseFailure, staleSession, TelegramFailure,
+} from "./telegram-queue.js";
 import { sessionKey, withOwnedSession } from "./telegram-session.js";
 
 function telegramError(error) {
@@ -99,7 +101,9 @@ export function telegramRoutes({
       let update;
       try {
         update = await owned(stored.session, key, ctx, async (client, context) => {
-          const value = await getProfile(client, context, { expectedId: id, previous, fields, readableError: telegramError });
+          const value = await getProfile(client, context, {
+            expectedId: id, readPrevious: () => previous, fields, readableError: telegramError,
+          });
           context.assertCurrent();
           const saved = backups.updateProfile(id, version, value.profile, value.health, value.freshness);
           if (!saved) throw staleSession();
@@ -133,6 +137,21 @@ export function telegramRoutes({
     version: process.env.PLANE_VERSION || null,
     pause: queue.pause(),
   }));
+  api.post("/telegram/pause/acknowledge", json({ limit: "4kb" }), (req, res) => {
+    if (req.body?.confirm !== true) throw new RequestError(400, "Подтвердите ручное возобновление запросов.");
+    const now = queue.now();
+    const pause = backups.pause("global", now);
+    if (pause) {
+      if (pause.code !== "FLOOD_WAIT_UNKNOWN" || pause.resumeAfter > now) throw pauseFailure(pause);
+      if (activeImports || flows.size || batch.isRunning() || !queue.isIdle()) {
+        throw new RequestError(409, "Дождитесь остановки операций Telegram.");
+      }
+      backups.clearUnknownPause(now);
+    }
+    const remaining = queue.pause();
+    if (remaining) throw pauseFailure(remaining);
+    res.json({ pause: null });
+  });
   api.post("/config", json({ limit: "4kb" }), async (req, res) => {
     const id = typeof req.body?.apiId === "string" ? req.body.apiId.trim() : "";
     const hash = typeof req.body?.apiHash === "string" ? req.body.apiHash.trim().toLowerCase() : "";
@@ -252,56 +271,85 @@ export function telegramRoutes({
     storage: multer.memoryStorage(),
   });
 
-  function importProfile(session, signal) {
-    const key = sessionKey(session);
-    return queue.run({ key: "import:" + key, target: key, signal }, (ctx) => {
-      return owned(session, key, ctx, async (client, context) => {
-        const value = await getProfile(client, context, { fields: Object.keys(profileFields), readableError: telegramError });
-        const exported = await client.exportSession();
-        context.assertCurrent();
-        if (value.health.state === "inactive") throw value.failures.at(-1).failure;
-        const profile = backups.save({ ...value.profile, sessionHealth: value.health }, exported, value.freshness);
-        return { profile, failures: value.failures };
-      });
+  async function saveEnteredProfile(client, context, write) {
+    const value = await getProfile(client, context, {
+      fields: Object.keys(profileFields), readableError: telegramError,
+      readPrevious(id) {
+        if (!write.isCurrent(id)) throw staleSession();
+        return backups.profile(id);
+      },
     });
+    if (value.health.state === "inactive") throw value.failures.at(-1).failure;
+    const session = await client.exportSession();
+    context.signal.throwIfAborted();
+    context.assertCurrent?.();
+    const saved = write.save({ ...value.profile, sessionHealth: value.health }, session, value.freshness);
+    if (!saved) throw staleSession();
+    return { ...saved, failures: value.failures };
+  }
+
+  function importProfile(session, signal, write) {
+    const key = sessionKey(session);
+    return queue.run({ key: `import:${write.revision}:${key}`, target: key, signal }, (ctx) =>
+      owned(session, key, ctx, (client, context) => saveEnteredProfile(client, context, write)));
   }
 
   function limitImports(_, res, next) {
     const pause = queue.pause();
     if (pause) throw pauseFailure(pause);
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
+    const write = backups.beginAccountWrite();
+    res.locals.accountWrite = write;
     activeImports++;
-    res.once("close", () => activeImports--);
+    res.once("close", () => {
+      activeImports--;
+      write.release();
+    });
     next();
   }
 
   async function finishImport(res, jobs, issues = []) {
     const signal = requestSignal(res);
+    const write = res.locals.accountWrite;
     const profiles = new Map();
     let skipped = issues.length;
     let lastFailure;
+    let stop;
+    let networkFailures = 0;
     for (const [index, read] of jobs.entries()) {
       if (signal.aborted || closing) return;
+      let failures;
       try {
-        const { profile, failures } = await importProfile(await read(), signal);
-        profiles.set(profile.id, profile);
-        issues.push(...failures.map(({ failure }) => failure.message));
-        lastFailure = failures.find(({ failure }) => failure.scope === "global")?.failure;
+        const result = await importProfile(await read(), signal, write);
+        profiles.set(result.profile.id, result);
+        failures = result.failures.map(({ failure }) => failure);
       } catch (error) {
-        const failure = telegramError(error);
+        lastFailure = telegramError(error);
         skipped++;
-        issues.push(failure.message);
-        lastFailure = failure;
+        failures = [lastFailure];
       }
-      if (lastFailure?.scope === "global") {
+      issues.push(...failures.map((failure) => failure.message));
+      stop = failures.find((failure) => failure.scope === "global");
+      if (!stop && failures.some((failure) => failure.transient) && ++networkFailures >= maxBatchNetworkFailures) {
+        stop = new TelegramFailure(502, "GROUP_UNAVAILABLE", "Импорт остановлен после трёх ошибок подключения.");
+        issues.push(stop.message);
+      }
+      if (stop) {
         skipped += jobs.length - index - 1;
         break;
       }
     }
-    if (!profiles.size) throw lastFailure ?? new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
+    for (const [id, { version }] of profiles) {
+      if (backups.sessionVersion(id) === version) continue;
+      profiles.delete(id);
+      skipped++;
+      lastFailure = staleSession();
+      issues.push(lastFailure.message);
+    }
+    if (!profiles.size) throw stop ?? lastFailure ?? new RequestError(400, issues[0] || "Добавьте .session, ZIP или папку tdata.");
     res.json({
-      profiles: [...profiles.values()], skipped, issues: [...new Set(issues)].slice(0, 3),
-      ...(lastFailure?.scope === "global" && { code: lastFailure.code, retryAt: lastFailure.retryAt, scope: lastFailure.scope }),
+      profiles: [...profiles.values()].map(({ profile }) => profile), skipped, issues: [...new Set(issues)].slice(0, 3),
+      ...(stop && { code: stop.code, retryAt: stop.retryAt, scope: stop.scope }),
     });
   }
 
@@ -339,6 +387,7 @@ export function telegramRoutes({
     const flow = flows.get(id);
     if (!flow) return;
     flows.delete(id);
+    flow.write.release();
     if (cancel) flow.controller.abort(interrupted());
     clearTimeout(flow.timer);
     return disposeFlow(flow);
@@ -365,12 +414,9 @@ export function telegramRoutes({
   }
 
   async function finishPhone(id, flow, ctx) {
-    const value = await getProfile(flow.client, ctx, { fields: Object.keys(profileFields), readableError: telegramError });
-    const session = await flow.client.exportSession();
-    ctx.signal.throwIfAborted();
-    if (value.health.state === "inactive") throw value.failures.at(-1).failure;
-    const profile = backups.save({ ...value.profile, sessionHealth: value.health }, session, value.freshness);
+    const { profile, version } = await saveEnteredProfile(flow.client, ctx, flow.write);
     await closeFlow(id, false);
+    if (backups.sessionVersion(profile.id) !== version) throw staleSession();
     return { profiles: [profile] };
   }
 
@@ -383,7 +429,9 @@ export function telegramRoutes({
       throw new RequestError(429, "Для этого входа уже запрошен код. Дождитесь завершения попытки.");
     }
     const id = randomUUID();
-    const flow = { phone, controller: new AbortController(), stage: "code", attempts: 0, busy: true };
+    const flow = {
+      phone, write: backups.beginAccountWrite(), controller: new AbortController(), stage: "code", attempts: 0, busy: true,
+    };
     flows.set(id, flow);
     let keep = false;
     try {
@@ -469,7 +517,8 @@ export function telegramRoutes({
     if (res.destroyed) return;
     res.status(failure.status).json({
       error: failure.message,
-      ...(failure.code && { code: failure.code, retryAt: failure.retryAt ?? null, scope: failure.scope ?? null }),
+      ...(failure.code && { code: failure.code, retryAt: failure.retryAt ?? null, scope: failure.scope ?? null,
+        resumeAfter: failure.resumeAfter }),
     });
   });
   api.stop = async () => {

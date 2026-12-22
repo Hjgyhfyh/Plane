@@ -113,3 +113,41 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
     }
   }
 });
+
+test("the packaged empty catalogue can acknowledge an unknown Telegram pause without restarting any operation", {
+  skip: process.platform !== "win32",
+  timeout: 45_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  try {
+    backups.saveCredentials(Number(fixtureCredentials.apiId), fixtureCredentials.apiHash);
+    backups.setUnknownPause(Date.now() - 1_000);
+  } finally {
+    backups.close();
+  }
+  const app = await electron.launch({
+    executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  try {
+    const page = await app.firstWindow();
+    const writes = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST") writes.push(new URL(request.url()).pathname);
+    });
+    await unlock(page, true);
+    await page.getByRole("heading", { name: "Аккаунты Telegram" }).waitFor();
+    const resume = page.getByRole("button", { name: "Возобновить вручную" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await resume.click();
+    assert.deepEqual(writes, []);
+    page.once("dialog", (dialog) => dialog.accept());
+    await resume.click();
+    await resume.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(async () => (await (await fetch("/api/config")).json()).pause), null);
+    assert.deepEqual(writes, ["/api/telegram/pause/acknowledge"]);
+  } finally {
+    await app.close();
+  }
+});

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { RequestError } from "./request-error.js";
 import { profileFields } from "./telegram-profile.js";
-import { interrupted } from "./telegram-queue.js";
+import { interrupted, maxBatchNetworkFailures } from "./telegram-queue.js";
 
 export function createRefreshJobs({ backups, queue, refresh }) {
   const jobs = new Map();
@@ -37,8 +37,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
       job.results.push({ id: account.id, ...result });
       if (result.scope === "global") {
         stop = { code: result.code, reason: result.reason, scope: result.scope, retryAt: result.retryAt };
-      }
-      if (result.transient && ++failed >= 3) {
+      } else if (result.transient && ++failed >= maxBatchNetworkFailures) {
         stop = { code: "GROUP_UNAVAILABLE", reason: "Проверка остановлена после трёх ошибок подключения." };
       }
     }
@@ -55,10 +54,14 @@ export function createRefreshJobs({ backups, queue, refresh }) {
 
   return {
     start(body = {}) {
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new RequestError(400, "Укажите аккаунты и поля для проверки.");
+      }
       const { ids, stale = false, fields = Object.keys(profileFields) } = body;
       if (typeof stale !== "boolean" ||
-          (ids !== undefined && (!Array.isArray(ids) || !ids.length || ids.some((id) => !/^\d{1,20}$/.test(id) || typeof id !== "string"))) ||
-          !Array.isArray(fields) || fields.some((field) => !Object.hasOwn(profileFields, field))) {
+          (ids !== undefined && (!Array.isArray(ids) || !ids.length ||
+            ids.some((id) => typeof id !== "string" || !/^\d{1,20}$/.test(id)))) ||
+          !Array.isArray(fields) || fields.some((field) => typeof field !== "string" || !Object.hasOwn(profileFields, field))) {
         throw new RequestError(400, "Укажите аккаунты и поля для проверки.");
       }
       const chosen = [...new Set(["profile", ...fields])].sort();
@@ -96,6 +99,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
       return view(job);
     },
     get: (id) => view(find(id)),
+    isRunning: () => Boolean(active && !active.done),
     cancel(id) {
       const job = find(id);
       job.controller.abort(interrupted());

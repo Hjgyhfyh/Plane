@@ -3,20 +3,23 @@ import { tl } from "@mtcute/core";
 import { RequestError } from "./request-error.js";
 
 export class TelegramFailure extends RequestError {
-  constructor(status, code, message, { retryAt = null, scope = null, transient = false } = {}) {
+  constructor(status, code, message, { retryAt = null, scope = null, transient = false, resumeAfter } = {}) {
     super(status, message);
     this.code = code;
     this.retryAt = retryAt;
     this.scope = scope;
     this.transient = transient;
+    this.resumeAfter = resumeAfter;
   }
 }
 
 export const interrupted = () => new TelegramFailure(409, "CANCELLED", "Операция отменена.");
 export const staleSession = () => new TelegramFailure(409, "SESSION_CHANGED", "Сессия изменена или удалена.");
+export const maxBatchNetworkFailures = 3;
+const unknownFloodCooldown = 60 * 60_000;
 
 export function pauseFailure(pause) {
-  const { code, retryAt, scope } = pause;
+  const { code, retryAt, scope, resumeAfter } = pause;
   if (code === "AUTH_KEY_DUPLICATED") {
     return new TelegramFailure(401, code, "Telegram аннулировал дублированную сессию. Войдите заново.", {
       scope: "session",
@@ -24,7 +27,7 @@ export function pauseFailure(pause) {
   }
   return new TelegramFailure(429, code, retryAt === null
     ? "Telegram ограничил запросы и не указал срок ожидания."
-    : "Telegram приостановил запросы. Дождитесь окончания паузы.", { retryAt, scope });
+    : "Telegram приостановил запросы. Дождитесь окончания паузы.", { retryAt, scope, resumeAfter });
 }
 
 export function floodWait(error, now) {
@@ -55,6 +58,7 @@ export function createTelegramQueue({
   let tail = Promise.resolve();
   let previous;
   let stopped = false;
+  backups.initializeUnknownPause(now() + unknownFloodCooldown);
   const pause = () => backups.pause("global", now());
 
   function guard(key) {
@@ -76,9 +80,11 @@ export function createTelegramQueue({
         lease?.renew();
         return result;
       } catch (error) {
-        const flood = floodWait(error, now());
+        const observedAt = now();
+        const flood = floodWait(error, observedAt);
         if (flood) {
-          backups.setPause(flood.scope, flood.code, flood.retryAt);
+          if (flood.retryAt === null) backups.setUnknownPause(observedAt + unknownFloodCooldown);
+          else backups.setPause(flood.scope, flood.code, flood.retryAt);
           await onPause?.();
           throw pauseFailure(pause() ?? flood);
         }
@@ -164,6 +170,7 @@ export function createTelegramQueue({
 
   return {
     now, interval, pause, run,
+    isIdle: () => jobs.size === 0,
     cancelAccount(id) {
       for (const job of jobs.values()) {
         if (job.accountId === id) job.controller.abort(staleSession());

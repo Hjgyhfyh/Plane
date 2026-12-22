@@ -24,7 +24,7 @@ import {
 import "@fontsource-variable/manrope";
 import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
-import { AccountRefresh, useAccountRefresh } from "./AccountRefresh.jsx";
+import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefresh.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
@@ -77,7 +77,7 @@ function Avatar({ user }) {
     </span>
   );
 }
-export function Accounts({ configured: initialConfigured, pause }) {
+export function Accounts({ configured: initialConfigured, pause, onPauseAcknowledged }) {
   const desktop = Boolean(window.planeDesktop);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
@@ -126,12 +126,12 @@ export function Accounts({ configured: initialConfigured, pause }) {
   const [selected, select] = useState(null);
   const user = visible.find((u) => u.id === selected) || visible[0];
   const id = user?.id;
-  const tab = codesFor === id ? "codes" : "profile";
+  const tab = !pause && codesFor === id ? "codes" : "profile";
   const lastSuccess = user?.sessionHealth?.lastSuccessAt ??
     (user?.sessionHealth?.state === "active" ? user.sessionHealth.checkedAt : null);
   useEffect(() => {
-    if (codesFor !== null && codesFor !== id) setCodesFor(null);
-  }, [codesFor, id]);
+    if (codesFor !== null && (codesFor !== id || pause)) setCodesFor(null);
+  }, [codesFor, id, pause]);
   const checkedIds = list.filter((row) => marked.has(row.id)).map((row) => row.id);
   const reload = useCallback(async () => {
     const version = ++catalogueVersion.current;
@@ -142,7 +142,8 @@ export function Accounts({ configured: initialConfigured, pause }) {
       // Keep locally displayed profiles available when the service connection drops.
     }
   }, []);
-  const refresh = useAccountRefresh(reload, pause);
+  const refresh = useAccountRefresh(reload);
+  const pauseNotice = <TelegramPause pause={pause} onAcknowledged={onPauseAcknowledged} />;
   const inactiveCount = list.filter(isInactive).length;
   const changeProfile = useCallback((accountId, field, value) => {
     catalogueVersion.current++;
@@ -286,6 +287,7 @@ export function Accounts({ configured: initialConfigured, pause }) {
             <div className="setup-icon"><KeyRound aria-hidden="true" /></div>
             <h1>Подключить Telegram</h1>
             <ApiSettings onSaved={() => setConfigured(true)} />
+            {pauseNotice}
           </div>
         ) : loading ? (
           <div className="welcome">
@@ -306,6 +308,7 @@ export function Accounts({ configured: initialConfigured, pause }) {
               <path d="M73 86 151 9 120 127Z" fill="url(#wing)" />
             </svg>
             <h1>Аккаунты Telegram</h1>
+            {pauseNotice}
             <button className="primary" onClick={() => modal("add")}>
               <Plus />
               Добавить аккаунт
@@ -371,7 +374,8 @@ export function Accounts({ configured: initialConfigured, pause }) {
                     nav.current.scrollTop = 0;
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
-              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} />
+              {pauseNotice}
+              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
                 {!visible.length && <p>Ничего не найдено</p>}
                 {visible.map((u, index) => (
@@ -429,12 +433,14 @@ export function Accounts({ configured: initialConfigured, pause }) {
               </button>
               <div className="account-tabs segmented" role="group" aria-label="Раздел аккаунта">
                 <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>Профиль</button>
-                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>Коды входа</button>
+                <button type="button" disabled={Boolean(pause)} aria-pressed={tab === "codes"}
+                  onClick={() => setCodesFor(id)}>Коды входа</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
                   <div className="account-refresh-profile">
-                    <button type="button" disabled={refresh.busy} onClick={() => refresh.start({ ids: [id] })}>Обновить сейчас</button>
+                    <button type="button" disabled={refresh.busy || Boolean(pause)}
+                      onClick={() => refresh.start({ ids: [id] })}>Обновить сейчас</button>
                     {lastSuccess != null && <small>
                       Проверен {new Date(lastSuccess).toLocaleString("ru-RU")}
                     </small>}

@@ -93,6 +93,12 @@ function splitAccountData(db) {
 
 const migrations = [splitAccountData, (db) => {
   db.exec("CREATE TABLE app_settings (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)");
+}, (db) => {
+  db.exec(`
+    ALTER TABLE network_pauses ADD COLUMN resume_after INTEGER;
+    UPDATE network_pauses SET resume_after = 0
+      WHERE scope = 'global' AND code = 'FLOOD_WAIT_UNKNOWN' AND retry_at IS NULL;
+  `);
 }];
 export const schemaVersion = migrations.length;
 

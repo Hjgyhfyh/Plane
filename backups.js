@@ -40,6 +40,7 @@ function accountStore(db) {
   const getTags = db.prepare("SELECT tag FROM account_tags WHERE account_id = ? ORDER BY tag").pluck();
   const readSession = db.prepare("SELECT session, version FROM account_sessions WHERE account_id = ?");
   const sessionVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
+  const allSessionVersions = db.prepare("SELECT account_id, version FROM account_sessions");
   const credentials = db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1");
   const saveCredentials = db.prepare(`INSERT INTO telegram_credentials (id, apiId, apiHash) VALUES (1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET apiId = excluded.apiId, apiHash = excluded.apiHash`);
@@ -75,15 +76,35 @@ function accountStore(db) {
     WHERE session_connections.expires < ?`);
   const renewConnection = db.prepare("UPDATE session_connections SET expires = ? WHERE key = ? AND owner = ? AND expires >= ?");
   const releaseConnection = db.prepare("DELETE FROM session_connections WHERE key = ? AND owner = ?");
-  const readPause = db.prepare("SELECT code, retry_at AS retryAt, scope FROM network_pauses WHERE scope = ?");
+  const readPause = db.prepare("SELECT code, retry_at AS retryAt, scope, resume_after AS resumeAfter FROM network_pauses WHERE scope = ?");
   const writePause = db.prepare(`INSERT INTO network_pauses (scope, code, retry_at) VALUES (?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET code = excluded.code, retry_at = excluded.retry_at
-    WHERE network_pauses.retry_at IS NOT NULL AND
-      (excluded.retry_at IS NULL OR network_pauses.retry_at <= excluded.retry_at)`);
+    WHERE (network_pauses.retry_at IS NOT NULL AND
+      (excluded.retry_at IS NULL OR network_pauses.retry_at <= excluded.retry_at))
+      OR (network_pauses.scope = 'global' AND network_pauses.retry_at IS NULL)`);
+  const writeUnknownPause = db.prepare(`INSERT INTO network_pauses (scope, code, resume_after)
+    VALUES ('global', 'FLOOD_WAIT_UNKNOWN', ?)
+    ON CONFLICT(scope) DO UPDATE SET resume_after = max(coalesce(network_pauses.resume_after, 0), excluded.resume_after)`);
+  const initializeUnknownPause = db.prepare("UPDATE network_pauses SET resume_after = ? WHERE scope = 'global' AND resume_after = 0");
+  const clearUnknownPause = db.prepare(`UPDATE network_pauses SET resume_after = NULL
+    WHERE scope = 'global' AND resume_after <= ? AND (retry_at IS NULL OR retry_at <= ?)`);
   const inactive = "id IN (SELECT account_id FROM account_state WHERE json_extract(health, '$.state') = 'inactive')";
   const removeInactive = db.prepare(`DELETE FROM accounts WHERE ${inactive} RETURNING id`).pluck();
   const removeOneInactive = db.prepare(`DELETE FROM accounts WHERE id = ? AND ${inactive} RETURNING id`).pluck();
   const remove = db.prepare("DELETE FROM accounts WHERE id = ?");
+
+  let accountRevision = 0;
+  let pendingWrites = 0;
+  const removedAt = new Map();
+  function rememberRemoval(ids) {
+    if (!ids.length) return;
+    accountRevision++;
+    // Keep deleted IDs only while an earlier import or sign-in might still return.
+    if (pendingWrites) for (const id of ids) removedAt.set(id, accountRevision);
+  }
+  function canSave(write, id, version) {
+    return write.versions.get(id) === version && (removedAt.get(id) ?? 0) <= write.revision;
+  }
 
   const decode = (row) => ({
     ...JSON.parse(row.profile),
@@ -97,25 +118,47 @@ function accountStore(db) {
     sessionHealth: row.health ? JSON.parse(row.health) : null,
     freshness: JSON.parse(row.freshness),
   });
-  const save = db.transaction((data, session, freshness = {}) => {
+  const saveAccount = db.transaction((data, session, freshness, write) => {
     const {
       sessionHealth, premiumEndsOn, premiumEndsOnSource: _source,
       notes: _notes, tags: _tags, favorite: _favorite, addedAt: _addedAt, freshness: _freshness, ...profile
     } = data;
-    const previous = getAccount.get(profile.id);
     const oldSession = readSession.get(profile.id);
+    if (write && !canSave(write, profile.id, oldSession?.version)) return null;
+    const previous = getAccount.get(profile.id);
     const sameSession = oldSession?.session === session;
+    const version = sameSession ? oldSession.version : randomUUID();
     const date = premiumEndsOn || null;
     const now = Date.now();
     writeAccount.run(profile.id, JSON.stringify({
       ...(previous && JSON.parse(previous.profile)), ...profile,
     }), now);
-    writeSession.run(profile.id, session, randomUUID());
+    writeSession.run(profile.id, session, version);
     ensureLocal.run(profile.id, now, date, date ? "manual" : null);
     const health = sessionHealth ? JSON.stringify(sessionHealth) : sameSession ? previous.health : null;
     setState.run(profile.id, health, JSON.stringify({ ...(sameSession && JSON.parse(previous.freshness)), ...freshness }));
-    return decode(getAccount.get(profile.id));
+    return { profile: decode(getAccount.get(profile.id)), version, sameSession };
   }).immediate;
+  function save(data, session, freshness = {}, write) {
+    const saved = saveAccount(data, session, freshness, write);
+    if (!saved) return null;
+    if (!saved.sameSession) accountRevision++;
+    write?.versions.set(data.id, saved.version);
+    return { profile: saved.profile, version: saved.version };
+  }
+  function beginAccountWrite() {
+    const versions = new Map(allSessionVersions.all().map(({ account_id, version }) => [account_id, version]));
+    const write = { revision: accountRevision, versions };
+    pendingWrites++;
+    return {
+      revision: write.revision,
+      isCurrent: (id) => canSave(write, id, sessionVersion.get(id)),
+      save: (data, session, freshness) => save(data, session, freshness, write),
+      release() {
+        if (--pendingWrites === 0) removedAt.clear();
+      },
+    };
+  }
   const updateProfile = db.transaction((id, version, fields, health, freshness) => {
     const stored = readSession.get(id);
     if (!stored || stored.version !== version) return null;
@@ -132,7 +175,8 @@ function accountStore(db) {
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
     setting: (name) => readSetting.get(name),
     importSettings,
-    save,
+    save: (data, session, freshness) => save(data, session, freshness).profile,
+    beginAccountWrite,
     updateProfile,
     setPremiumEnd: (id, date) => setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0,
     health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
@@ -141,10 +185,23 @@ function accountStore(db) {
     releaseConnection: (key, owner) => releaseConnection.run(key, owner),
     pause(scope, now = Date.now()) {
       const row = readPause.get(scope);
-      return row && (row.retryAt === null || row.retryAt > now) ? row : null;
+      if (!row) return null;
+      const { resumeAfter, ...limit } = row;
+      if (limit.retryAt !== null ? limit.retryAt > now : scope !== "global") return limit;
+      if (resumeAfter !== null) {
+        return { code: "FLOOD_WAIT_UNKNOWN", retryAt: null, scope, resumeAfter };
+      }
+      return null;
     },
     setPause: (scope, code, retryAt) => writePause.run(scope, code, retryAt),
-    removeInactive: (id) => id ? removeOneInactive.all(id) : removeInactive.all(),
+    setUnknownPause: (resumeAfter) => writeUnknownPause.run(resumeAfter),
+    initializeUnknownPause: (resumeAfter) => initializeUnknownPause.run(resumeAfter),
+    clearUnknownPause: (now) => clearUnknownPause.run(now, now),
+    removeInactive(id) {
+      const removed = id ? removeOneInactive.all(id) : removeInactive.all();
+      rememberRemoval(removed);
+      return removed;
+    },
     list: () => allAccounts.all().map(decode),
     profile(id) {
       const row = getAccount.get(id);
@@ -153,7 +210,11 @@ function accountStore(db) {
     sessionEntry: (id) => readSession.get(id),
     sessionVersion: (id) => sessionVersion.get(id),
     session: (id) => readSession.get(id)?.session,
-    remove: (id) => remove.run(id),
+    remove(id) {
+      const result = remove.run(id);
+      rememberRemoval([id]);
+      return result;
+    },
   };
 }
 

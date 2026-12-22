@@ -23,13 +23,13 @@ export function fixtureSession(number = 1) {
   };
 }
 
-export function sessionFile({ pyrogram = false, testMode = false, valid = true } = {}) {
+export function sessionFile({ pyrogram = false, testMode = false, valid = true, number = 1 } = {}) {
   const db = new Database(":memory:");
   try {
     db.exec(pyrogram
       ? "CREATE TABLE sessions (dc_id INTEGER, api_id INTEGER, test_mode INTEGER, auth_key BLOB, date INTEGER, user_id INTEGER, is_bot INTEGER)"
       : "CREATE TABLE sessions (dc_id INTEGER, server_address TEXT, port INTEGER, auth_key BLOB, takeout_id INTEGER)");
-    const key = Buffer.alloc(valid ? 256 : 16, 1);
+    const key = Buffer.alloc(valid ? 256 : 16, number);
     if (pyrogram) {
       db.prepare(`INSERT INTO sessions (dc_id, api_id, test_mode, auth_key, date, user_id, is_bot)
         VALUES (2, 12345, ?, ?, 0, 101, 0)`).run(Number(testMode), key);

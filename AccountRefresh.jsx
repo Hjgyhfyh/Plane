@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { cancelRefresh, refreshStatus, startRefresh } from "./profiles.js";
+import { cancelRefresh, post, refreshStatus, startRefresh } from "./profiles.js";
 
 const fieldNames = [
   ["twoFactor", "2FA"],
@@ -9,11 +9,10 @@ const fieldNames = [
 const resultLabels = { updated: "Обновлён", failed: "Ошибка", partial: "Частично", skipped: "Пропущен" };
 const skippedLabels = { FRESH: "Данные свежие.", INACTIVE: "Сессия неактивна.", SESSION_CHANGED: "Сессия изменилась." };
 
-export function useAccountRefresh(reload, initialPause) {
+export function useAccountRefresh(reload) {
   const [job, setJob] = useState(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [pause, setPause] = useState(initialPause);
   const [fields, setFields] = useState(fieldNames.map(([field]) => field));
   const submitting = useRef(false);
   const id = job?.id;
@@ -32,8 +31,6 @@ export function useAccountRefresh(reload, initialPause) {
           completed = count;
           void reload();
         }
-        const blocked = status.results.find(({ scope }) => scope === "global");
-        if (blocked) setPause(blocked);
         setJob(status);
         setError("");
         if (!status.done) timer = setTimeout(check, 500);
@@ -59,7 +56,6 @@ export function useAccountRefresh(reload, initialPause) {
     setError("");
     try {
       setJob(await startRefresh({ fields, ...options }));
-      if (pause?.retryAt && pause.retryAt <= Date.now()) setPause(null);
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -81,19 +77,54 @@ export function useAccountRefresh(reload, initialPause) {
   }
 
   const active = Boolean(job && !job.done);
-  return { job, pending, active, busy: pending || active, error, pause, fields, setFields, start, cancel };
+  return { job, pending, active, busy: pending || active, error, fields, setFields, start, cancel };
 }
 
-export function AccountRefresh({ refresh, selected, list }) {
-  const { active, busy, pending, job, pause, error, fields, setFields, start, cancel } = refresh;
+export function TelegramPause({ pause, onAcknowledged }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const resumeAfter = pause?.resumeAfter;
+  useEffect(() => setError(""), [resumeAfter]);
+  if (!pause) return null;
+
+  const unknown = pause.code === "FLOOD_WAIT_UNKNOWN";
+  const ready = unknown && Number.isFinite(resumeAfter) && resumeAfter <= Date.now();
+  async function acknowledge() {
+    if (!window.confirm("Возобновить доступ к Telegram? Затем запустите нужную операцию вручную.")) return;
+    setPending(true);
+    setError("");
+    try {
+      await post("telegram/pause/acknowledge", { confirm: true });
+      await onAcknowledged();
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="account-refresh" role="status">
+      {unknown ? (
+        <p>Telegram не указал срок паузы.
+          {!ready && Number.isFinite(resumeAfter) && ` Ручное возобновление с ${new Date(resumeAfter).toLocaleString("ru-RU")}.`}
+        </p>
+      ) : <p>Пауза Telegram до {new Date(pause.retryAt).toLocaleString("ru-RU")}</p>}
+      {unknown && <button type="button" disabled={!ready || pending} onClick={acknowledge}>Возобновить вручную</button>}
+      {error && <p className="form-error">{error}</p>}
+    </div>
+  );
+}
+
+export function AccountRefresh({ refresh, selected, list, blocked }) {
+  const { active, busy, pending, job, error, fields, setFields, start, cancel } = refresh;
   const names = new Map(list.map(({ id, name }) => [id, name || id]));
-  const waiting = pause && (pause.retryAt === null || pause.retryAt > Date.now());
   return (
     <div className="account-refresh">
       <div className="refresh-actions" role="group" aria-label="Обновление аккаунтов">
-        <button type="button" disabled={busy} onClick={() => start({})}>Обновить все</button>
-        <button type="button" disabled={busy} onClick={() => start({ stale: true })}>Обновить устаревшие</button>
-        {selected.length > 0 && <button type="button" disabled={busy} onClick={() => start({ ids: selected })}>
+        <button type="button" disabled={busy || blocked} onClick={() => start({})}>Обновить все</button>
+        <button type="button" disabled={busy || blocked} onClick={() => start({ stale: true })}>Обновить устаревшие</button>
+        {selected.length > 0 && <button type="button" disabled={busy || blocked} onClick={() => start({ ids: selected })}>
           Проверить выбранные ({selected.length})
         </button>}
         {active && <button type="button" disabled={pending} onClick={cancel}>Остановить</button>}
@@ -109,9 +140,6 @@ export function AccountRefresh({ refresh, selected, list }) {
         </div>
       </details>
       <div role="status">
-        {waiting && <p>{pause.retryAt === null
-          ? "Telegram не указал, когда снимет ограничение."
-          : `Пауза Telegram до ${new Date(pause.retryAt).toLocaleString("ru-RU")}`}</p>}
         {error && <p className="form-error">{error}</p>}
         {active && <p>{job.results.length} из {job.total}
           {job.current && ` · ${job.current.name || job.current.id}`}

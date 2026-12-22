@@ -5,6 +5,7 @@ import { test } from "node:test";
 import Database from "better-sqlite3";
 import { openBackups } from "../backups.js";
 import { migrateAccounts, schemaVersion } from "../migrations.js";
+import { createTelegramQueue } from "../telegram-queue.js";
 import { temporaryDirectory } from "./fixtures.js";
 
 function legacy(path) {
@@ -132,10 +133,71 @@ test("stores the maximum Telegram pause independently of profile updates", async
     backups = openBackups(directory);
     assert.deepEqual(backups.pause("global", 19_999), { scope: "global", code: "FLOOD_WAIT", retryAt: 20_000 });
     assert.equal(backups.pause("global", 20_000), null);
-    backups.setPause("global", "FLOOD_WAIT_UNKNOWN", null);
+    backups.setUnknownPause(35_000);
+    backups.setUnknownPause(30_000);
     backups.setPause("global", "FLOOD_WAIT", 40_000);
-    assert.deepEqual(backups.pause("global", 50_000), { scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null });
+    assert.equal(backups.clearUnknownPause(39_999).changes, 0);
+    assert.deepEqual(backups.pause("global", 39_999), { scope: "global", code: "FLOOD_WAIT", retryAt: 40_000 });
+    assert.deepEqual(backups.pause("global", 40_000), {
+      scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: 35_000,
+    });
+    assert.equal(backups.clearUnknownPause(40_000).changes, 1);
+    assert.equal(backups.pause("global", 40_000), null);
   } finally {
+    backups.close();
+  }
+});
+
+test("upgrades an existing unknown pause from schema 2 and starts its cooldown only once", async (t) => {
+  const directory = await temporaryDirectory(t);
+  openBackups(directory).close();
+  const db = new Database(join(directory, "accounts.sqlite"));
+  try {
+    db.exec(`
+      ALTER TABLE network_pauses DROP COLUMN resume_after;
+      PRAGMA user_version = 2;
+      INSERT INTO network_pauses (scope, code, retry_at) VALUES ('global', 'FLOOD_WAIT_UNKNOWN', NULL);
+    `);
+  } finally {
+    db.close();
+  }
+  const now = 1_000_000;
+  for (const startup of [now, now + 60_000]) {
+    const backups = openBackups(directory);
+    const queue = createTelegramQueue({ backups, now: () => startup });
+    try {
+      assert.deepEqual(queue.pause(), {
+        scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: now + 60 * 60_000,
+      });
+    } finally {
+      await queue.stop();
+      backups.close();
+    }
+  }
+});
+
+test("guarded account writes preserve replacements and allow a fresh add after deletion", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const backups = openBackups(directory);
+  backups.save({ id: "101", name: "Original" }, "fixture-old");
+  const pending = backups.beginAccountWrite();
+  try {
+    backups.save({ id: "101", name: "Replacement" }, "fixture-current");
+    assert.equal(pending.save({ id: "101", name: "Late" }, "fixture-old"), null);
+    assert.equal(backups.session("101"), "fixture-current");
+
+    backups.save({ id: "102", name: "Added meanwhile", sessionHealth: { state: "inactive" } }, "fixture-session");
+    assert.deepEqual(backups.removeInactive(), ["102"]);
+    assert.equal(pending.save({ id: "102", name: "Late" }, "fixture-session"), null);
+    const fresh = backups.beginAccountWrite();
+    try {
+      assert.equal(fresh.save({ id: "102", name: "Added again" }, "fixture-new").profile.name, "Added again");
+      assert.equal(pending.save({ id: "102", name: "Late" }, "fixture-session"), null);
+    } finally {
+      fresh.release();
+    }
+  } finally {
+    pending.release();
     backups.close();
   }
 });
