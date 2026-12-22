@@ -74,15 +74,54 @@ export async function cancelRefresh(id) {
   return (await accountRequest(`/refresh/${id}`, { method: "DELETE" })).json();
 }
 
-/** @param {string} [id] @returns {Promise<{ removed: string[] }>} */
-export async function deleteInactive(id) {
-  const path = id ? `/${id}/inactive` : "/inactive";
-  return (await accountRequest(path, { method: "DELETE" })).json();
+/** @param {{ ids: string[] }} options @returns {Promise<RefreshJobView>} */
+export function startPremiumCheck(options) {
+  return post("accounts/premium/check", options);
 }
 
-/** @param {string} id @returns {Promise<void>} */
-export async function deleteProfile(id) {
-  await accountRequest("/" + id, { method: "DELETE" });
+/** @param {string} id @param {AbortSignal} [signal] @returns {Promise<RefreshJobView>} */
+export async function premiumCheckStatus(id, signal) {
+  return (await accountRequest(`/premium/check/${id}`, { signal })).json();
+}
+
+/** @param {string} id @returns {Promise<RefreshJobView>} */
+export async function cancelPremiumCheck(id) {
+  return (await accountRequest(`/premium/check/${id}`, { method: "DELETE" })).json();
+}
+
+/** @param {string} id @param {string} version @returns {Promise<{ removed: string[], skipped: any[] }>} */
+export async function deleteInactiveAccount(id, version) {
+  return (await accountRequest(`/${id}/inactive`, {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version }),
+  })).json();
+}
+
+/** @param {Array<{ id: string, version: string }>} accounts @returns {Promise<{ removed: string[], skipped: any[] }>} */
+export async function deleteInactiveAccounts(accounts) {
+  return (await accountRequest("/inactive", {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accounts }),
+  })).json();
+}
+
+/** @param {Array<{ id: string, version: string }>} accounts @returns {Promise<{ removed: string[], skipped: any[] }>} */
+export async function deleteProfiles(accounts) {
+  return (await accountRequest("", {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accounts }),
+  })).json();
+}
+
+/** @param {string} id @param {string} version @returns {Promise<void>} */
+export async function deleteProfile(id, version) {
+  await accountRequest("/" + id, {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version }),
+  });
+}
+
+/** @param {string} id @param {{ favorite?: boolean, tags?: string[] }} changes @returns {Promise<{ profile: AccountProfile }>} */
+export async function updateAccountLocal(id, changes) {
+  return (await accountRequest(`/${id}/local`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+  })).json();
 }
 
 /** @param {string} id @param {boolean} favorite */
@@ -115,15 +154,63 @@ export async function saveSavedFilters(filters) {
   return Array.isArray(body.filters) ? body.filters : [];
 }
 
-/** @param {string} id @param {"session" | "tdata"} format @returns {Promise<void>} */
-export async function downloadBackup(id, format) {
-  const response = await accountRequest(`/${id}/backup/${format}`, { method: "POST" });
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `plane-${id}.${format === "session" ? "session" : "tdata.zip"}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+/**
+ * @param {string} path
+ * @param {{method?: string, body?: unknown, signal?: AbortSignal}} [options]
+ */
+async function localRequest(path, { method = "GET", body, signal } = {}) {
+  const response = await fetch("/api/" + path, {
+    method,
+    signal,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(result.error || "Не удалось сохранить локальные данные Plane."),
+      { status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope });
+  }
+  return response;
+}
+
+/** @param {AbortSignal} [signal] @returns {Promise<any[]>} */
+export async function listFolders(signal) {
+  return (await localRequest("folders", { signal })).json();
+}
+
+/** @param {string} name @returns {Promise<any>} */
+export async function createFolder(name) {
+  return (await localRequest("folders", { method: "POST", body: { name } })).json();
+}
+
+/** @param {string} id @param {string} name @returns {Promise<any>} */
+export async function renameFolder(id, name) {
+  return (await localRequest("folders/" + encodeURIComponent(id), { method: "PATCH", body: { name } })).json();
+}
+
+/** @param {string} id @returns {Promise<void>} */
+export async function deleteFolder(id) {
+  await localRequest("folders/" + encodeURIComponent(id), { method: "DELETE" });
+}
+
+/** @param {string} id @param {string} notes @returns {Promise<{ id: string, notes: string }>} */
+export async function saveNotes(id, notes) {
+  return (await localRequest(`accounts/${encodeURIComponent(id)}/notes`, { method: "POST", body: { notes } })).json();
+}
+
+/** @param {string} id @param {string | null} folderId @returns {Promise<{ id: string, folderId: string | null }>} */
+export async function moveAccount(id, folderId) {
+  return (await localRequest(`accounts/${encodeURIComponent(id)}/folder`, {
+    method: "POST", body: { folderId },
+  })).json();
+}
+
+/** @param {string} id @param {"session" | "tdata"} format @returns {Promise<any>} */
+export async function exportAccountSession(id, format) {
+  if (!window.planeDesktop?.exportSession) {
+    throw new Error("Экспорт сессий доступен в приложении Plane для Windows.");
+  }
+  const result = await window.planeDesktop.exportSession(id, format);
+  if (result?.error) throw new Error(result.error);
+  return result;
 }

@@ -6,9 +6,9 @@ import {
   SocksProxyConnectionError, SocksProxyTcpTransport, TelegramClient, proxyTransportFromUrl,
 } from "@mtcute/node";
 import { Long } from "@mtcute/core";
-import { desktopBackup, telethonBackup } from "./backups.js";
-import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
+import { BackupInputError, collectBackupSources, createImportBudget, uploadBackups } from "./backup-import.js";
 import { readSavedFilters, validateSavedFilters, validateTags } from "./filters.js";
+import { maxImportDurationMs, sqliteIsolationTimeoutMs } from "./import-formats.js";
 import { validLanguage } from "./language.js";
 import { canRevealLoginCode, loginServiceId, messageId, recognizeLoginEvent } from "./login-events.js";
 import { isCalendarDate } from "./premium.js";
@@ -176,8 +176,47 @@ function requestSignal(res) {
 
 /** @param {unknown} id */
 const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
+export const maxPremiumCheckAccounts = 200;
 const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
 const loginSnapshotLifetime = 90_000;
+
+function confirmedAccounts(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 1000) {
+    throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+  }
+  const seen = new Set();
+  return value.map((entry) => {
+    const id = entry?.id;
+    const version = entry?.version;
+    if (!accountId(id) || typeof version !== "string" || !version || version.length > 100 || seen.has(id)) {
+      throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+    }
+    seen.add(id);
+    return { id, version };
+  });
+}
+
+function confirmedVersion(value) {
+  if (typeof value !== "string" || !value || value.length > 100) {
+    throw new RequestError(400, "Подтвердите выбранный аккаунт.");
+  }
+  return value;
+}
+
+function premiumCheckIds(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RequestError(400, "Выберите аккаунты для проверки Premium.");
+  }
+  const { ids } = body;
+  if (!Array.isArray(ids) || !ids.length || ids.some((id) => !accountId(id))) {
+    throw new RequestError(400, "Выберите аккаунты для проверки Premium.");
+  }
+  const unique = [...new Set(ids)];
+  if (unique.length > maxPremiumCheckAccounts) {
+    throw new RequestError(400, `За один раз можно проверить Premium не более чем у ${maxPremiumCheckAccounts} аккаунтов.`);
+  }
+  return unique;
+}
 
 /**
  * @param {TelegramRoutesOptions} options
@@ -483,52 +522,62 @@ export function telegramRoutes({
   api.get("/accounts", (_, res) => res.json(backups.list()));
   api.get("/accounts/health", (_, res) => res.json(backups.health()));
 
-  api.delete("/accounts/inactive", (_, res) => {
+  api.delete("/accounts", json({ limit: "64kb" }), (req, res) => {
     const started = Date.now();
-    const removed = backups.removeInactive();
-    removed.forEach((id) => queue.cancelAccount(id));
-    observe({
-      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: removed.length, durationMs: elapsed(started),
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeConfirmed(confirmed);
+    result.removed.forEach((id) => {
+      queue.cancelAccount(id);
+      loginSnapshots.delete(id);
     });
-    res.json({ removed });
+    observe({
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: result.removed.length, durationMs: elapsed(started),
+    });
+    res.json(result);
   });
-  api.delete("/accounts/:id/inactive", (req, res) => {
+  api.delete("/accounts/inactive", json({ limit: "64kb" }), (req, res) => {
+    const started = Date.now();
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeInactive(confirmed);
+    result.removed.forEach((id) => queue.cancelAccount(id));
+    observe({
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: result.removed.length, durationMs: elapsed(started),
+    });
+    res.json(result);
+  });
+  api.delete("/accounts/:id/inactive", json({ limit: "4kb" }), (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
     const started = Date.now();
-    const removed = backups.removeInactive(req.params.id);
-    if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
+    const version = confirmedVersion(req.body?.version);
+    const result = backups.removeInactive([{ id: req.params.id, version }]);
+    if (!result.removed.length) {
+      const active = result.skipped[0]?.reason === "active";
+      throw new RequestError(409, active ? "Сессия снова активна." : "Сессия уже отсутствует или изменена.");
+    }
     queue.cancelAccount(req.params.id);
     observe({
-      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: removed.length, durationMs: elapsed(started),
+      module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: result.removed.length, durationMs: elapsed(started),
     });
-    res.json({ removed });
+    res.json({ removed: result.removed });
   });
-  api.delete("/accounts/:id", (req, res) => {
+  api.delete("/accounts/:id", json({ limit: "4kb" }), (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
     const started = Date.now();
+    const version = confirmedVersion(req.body?.version);
+    if (!backups.remove(req.params.id, version).changes) {
+      throw new RequestError(409, "Профиль уже изменён или удалён. Обновите список.");
+    }
     queue.cancelAccount(req.params.id);
-    backups.remove(req.params.id);
     loginSnapshots.delete(req.params.id);
     observe({
       module: "accounts", event: "ACCOUNT_REMOVE", result: "OK", count: 1, durationMs: elapsed(started),
     });
     res.sendStatus(204);
   });
-  api.post("/accounts/:id/backup/:format", async (req, res) => {
-    const { id, format } = req.params;
-    const started = Date.now();
-    if (!accountId(id) || !["session", "tdata"].includes(format)) {
-      throw new RequestError(404, "Формат резервной копии не найден.");
-    }
-    const entry = backups.sessionEntry(id);
-    if (!entry) throw new RequestError(404, "Локальная сессия не найдена.");
-    const desktop = format === "tdata";
-    const bytes = desktop ? await desktopBackup(entry.session) : telethonBackup(entry.session);
-    if (closing || backups.sessionVersion(id) !== entry.version) throw staleSession();
-    observe({
-      module: "backup", event: "BACKUP_EXPORT", result: "OK", count: 1, durationMs: elapsed(started),
+  api.all("/accounts/:id/backup/:format", (_, res) => {
+    res.status(410).json({
+      error: "Экспорт сессии доступен только в приложении Plane для Windows через системный диалог сохранения.",
     });
-    res.attachment(`plane-${id}.${desktop ? "tdata.zip" : "session"}`).send(bytes);
   });
 
   api.get("/accounts/:id/premium", (req, res) => {
@@ -590,12 +639,44 @@ export function telegramRoutes({
     res.json({ profile });
   });
 
+  api.get("/folders", (_, res) => res.json(backups.listFolders()));
+  api.post("/folders", json({ limit: "4kb" }), (req, res) => {
+    res.json(backups.createFolder(req.body?.name));
+  });
+  api.patch("/folders/:id", json({ limit: "4kb" }), (req, res) => {
+    res.json(backups.renameFolder(req.params.id, req.body?.name));
+  });
+  api.delete("/folders/:id", (req, res) => {
+    backups.deleteFolder(req.params.id);
+    res.sendStatus(204);
+  });
+  api.post("/accounts/:id/notes", json({ limit: "24kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (typeof req.body?.notes !== "string") throw new RequestError(400, "Заметка должна быть текстом.");
+    res.json(backups.setNotes(req.params.id, req.body.notes));
+  });
+  api.post("/accounts/:id/folder", json({ limit: "4kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const { folderId } = req.body ?? {};
+    if (folderId !== null && typeof folderId !== "string") {
+      throw new RequestError(400, "Укажите папку или снимите привязку.");
+    }
+    res.json(backups.moveAccount(req.params.id, folderId));
+  });
+
   api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {
     if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
     res.status(202).json(batch.start(req.body ?? {}));
   });
   api.get("/accounts/refresh/:job", (req, res) => res.json(batch.get(req.params.job)));
   api.delete("/accounts/refresh/:job", (req, res) => res.json(batch.cancel(req.params.job)));
+  api.post("/accounts/premium/check", json({ limit: "16kb" }), (req, res) => {
+    if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");
+    const ids = premiumCheckIds(req.body);
+    res.status(202).json(batch.start({ ids, fields: ["premium"], stale: false }));
+  });
+  api.get("/accounts/premium/check/:job", (req, res) => res.json(batch.get(req.params.job)));
+  api.delete("/accounts/premium/check/:job", (req, res) => res.json(batch.cancel(req.params.job)));
 
   api.use((_, res, next) => {
     if (!validCredentials(credentials)) {
@@ -741,14 +822,15 @@ export function telegramRoutes({
   }
 
   /**
-   * @param {ExpressRequest} _req
+   * @param {ExpressRequest} req
    * @param {ExpressResponse} res
    * @param {NextFunction} next
    */
-  function limitImports(_req, res, next) {
+  function limitImports(req, res, next) {
     const pause = queue.pause();
     if (pause) throw pauseFailure(pause);
     if (activeImports >= 2) throw new RequestError(429, "Дождитесь завершения импорта.");
+    /** @type {any} */ (req).importStartedAt ??= Date.now();
     const write = backups.beginAccountWrite();
     res.locals.accountWrite = write;
     res.locals.diagnosticStarted = Date.now();
@@ -764,8 +846,9 @@ export function telegramRoutes({
    * @param {ExpressResponse} res
    * @param {Array<() => any>} jobs
    * @param {string[]} [issues]
+   * @param {{ checkTime: () => void, remainingMs: () => number }} [budget]
    */
-  async function finishImport(res, jobs, issues = []) {
+  async function finishImport(res, jobs, issues = [], budget) {
     const signal = requestSignal(res);
     const write = /** @type {AccountWrite} */ (res.locals.accountWrite);
     /** @type {Map<string, ImportResult>} */
@@ -781,6 +864,7 @@ export function telegramRoutes({
       /** @type {ApiFailure[]} */
       let failures;
       try {
+        budget?.checkTime?.();
         const result = await importProfile(await read(), signal, write);
         profiles.set(result.profile.id, result);
         failures = result.failures.map(({ failure }) => /** @type {ApiFailure} */ (failure));
@@ -788,9 +872,10 @@ export function telegramRoutes({
         lastFailure = readableError(error);
         skipped++;
         failures = [lastFailure];
+        if (lastFailure instanceof BackupInputError) stop = lastFailure;
       }
       issues.push(...failures.map((failure) => failure.message));
-      stop = failures.find((failure) => failure.scope === "global");
+      if (!stop) stop = failures.find((failure) => failure.scope === "global");
       if (!stop && failures.some((failure) => failure.transient) && ++networkFailures >= maxBatchNetworkFailures) {
         stop = new TelegramFailure(502, "GROUP_UNAVAILABLE", "Импорт остановлен после трёх ошибок подключения.");
         issues.push(stop.message);
@@ -818,13 +903,21 @@ export function telegramRoutes({
     });
   }
 
+  function importBudget(req) {
+    const started = Number.isFinite(/** @type {any} */ (req).importStartedAt) ? /** @type {any} */ (req).importStartedAt : Date.now();
+    return createImportBudget({ deadline: started + maxImportDurationMs });
+  }
+
   api.post("/import/session", limitImports, upload(1, 16 * 1024 * 1024, 0).single("session"), async (req, res) => {
-    await finishImport(res, [() => readSession(req.file)]);
+    const budget = importBudget(req);
+    const timeoutMs = Math.max(1, Math.min(sqliteIsolationTimeoutMs, budget.remainingMs()));
+    await finishImport(res, [() => readSession(req.file, { timeoutMs })], [], budget);
   });
   api.post("/import/tdata", limitImports, upload(32, 128 * 1024, 1).array("files", 32), async (req, res) => {
     const passcode = req.body?.passcode ?? "";
     if (typeof passcode !== "string" || passcode.length > 256) throw new RequestError(400, "Проверьте локальный код-пароль.");
-    await finishImport(res, await desktopSessions(req.files || [], passcode));
+    const budget = importBudget(req);
+    await finishImport(res, await desktopSessions(req.files || [], passcode, { budget }), [], budget);
   });
 
   api.post("/import/backups", limitImports, uploadBackups, async (req, res) => {
@@ -832,21 +925,26 @@ export function telegramRoutes({
     if (typeof passcode !== "string" || passcode.length > 256) {
       throw new RequestError(400, "Проверьте локальный код-пароль tdata.");
     }
-    const { sources, issues } = await collectBackupSources(req.files || []);
+    const budget = importBudget(req);
+    const { sources, issues } = await collectBackupSources(req.files || [], { budget });
     /** @type {Array<() => any>} */
     const jobs = [];
     for (const source of sources) {
-      if (source.type === "session") jobs.push(() => readSession(source.file));
-      else {
+      if (source.type === "session") {
+        jobs.push(() => {
+          const timeoutMs = Math.max(1, Math.min(sqliteIsolationTimeoutMs, budget.remainingMs()));
+          return readSession(source.file, { timeoutMs });
+        });
+      } else {
         try {
-          jobs.push(...await desktopSessions(source.files, passcode));
+          jobs.push(...await desktopSessions(source.files, passcode, { budget }));
         } catch (error) {
           issues.push(readableError(error).message);
         }
       }
     }
     if (jobs.length > 100) throw new RequestError(400, "В одной партии можно добавить до 100 аккаунтов.");
-    await finishImport(res, jobs, issues);
+    await finishImport(res, jobs, issues, budget);
   });
 
   /** @param {string | undefined} id @param {boolean} [cancel] @returns {Promise<void> | undefined} */

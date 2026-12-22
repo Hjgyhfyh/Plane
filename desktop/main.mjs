@@ -8,6 +8,11 @@ import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, se
 import { createDiagnostics } from "../diagnostics.js";
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
+import { normalizeBackupOptions } from "../backup-options.js";
+import {
+  backupConfirmation, backupFileName, createExportPermit, ensureExtension, exportOptionsProblem, isSyncedPath,
+  passwordProblem, sessionExportName, sessionsConfirmation,
+} from "./backup-dialogs.mjs";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
 
@@ -27,6 +32,8 @@ const diagnostics = createDiagnostics({ directory: data, version: app.getVersion
 let window;
 /** @type {ChildProcess | null} */
 let service = null;
+/** @type {Buffer | null} */
+let vaultKey = null;
 let stopping = /** @type {Promise<void>} */ (Promise.resolve());
 /** @type {string | null} */
 let origin = null;
@@ -60,13 +67,49 @@ function trustedFrame(event, page) {
     event.senderFrame === contents.mainFrame && page(event.senderFrame.url));
 }
 
+/** @type {Map<string, { resolve: (value: any) => void, reject: (error: Error) => void, timer: ReturnType<typeof setTimeout> }>} */
+const servicePending = new Map();
+
+/** @param {Error} error */
+function rejectServiceRequests(error) {
+  for (const request of servicePending.values()) {
+    clearTimeout(request.timer);
+    request.reject(error);
+  }
+  servicePending.clear();
+}
+
+/**
+ * @param {Record<string, any>} command
+ * @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+function sendServiceCommand(command, timeoutMs = 120_000) {
+  const child = service;
+  if (!child?.connected) return Promise.reject(new Error("Служба Plane не запущена."));
+  const requestId = randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      servicePending.delete(requestId);
+      reject(new Error("Служба Plane не ответила вовремя."));
+    }, timeoutMs);
+    servicePending.set(requestId, { resolve, reject, timer });
+    child.send({ ...command, requestId }, (error) => {
+      if (!error) return;
+      clearTimeout(timer);
+      servicePending.delete(requestId);
+      reject(error);
+    });
+  });
+}
+
 /**
  * @param {string} desktopToken
  * @param {Buffer} key
- * @param {boolean} recover
+ * @param {{recover?: boolean, restore?: {path: string, password: string}}} [options]
  * @returns {Promise<number>}
  */
-function startService(desktopToken, key, recover) {
+function startService(desktopToken, key, { recover = false, restore } = {}) {
   const env = { ...process.env };
   for (const name of ["NODE_OPTIONS", "NODE_PATH", "PLANE_ENV_FILE", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "PLANE_TELEGRAM_PROXY"]) {
     delete env[name];
@@ -89,21 +132,34 @@ function startService(desktopToken, key, recover) {
     };
     const timer = setTimeout(() => finish(new Error("Локальная служба Plane не ответила.")), 120_000);
     child.once("error", (error) => finish(error));
-    child.once("exit", () => {
+    child.once("exit", (exitCode) => {
       finish(new Error("Локальная служба Plane остановилась."));
       if (service !== child) return;
       service = null;
+      rejectServiceRequests(new Error("Локальная служба Plane остановилась."));
       if (origin && !quitting) void lockVault().catch(() => {});
     });
     let sent = false;
     child.on("message", (message) => {
-      const typed = /** @type {{ ready?: boolean, port?: number, error?: string }} */ (message);
+      const typed = /** @type {{ ready?: boolean, port?: number, error?: string, type?: string, requestId?: string, ok?: boolean, result?: any }} */ (message);
+      if (typed?.type === "response" && typeof typed.requestId === "string") {
+        const request = servicePending.get(typed.requestId);
+        if (request) {
+          clearTimeout(request.timer);
+          servicePending.delete(typed.requestId);
+          if (typed.ok) request.resolve(typed.result);
+          else request.reject(new Error(typed.error || "Не удалось выполнить операцию."));
+        }
+        return;
+      }
       if (typed?.ready === true && !sent) {
         sent = true;
         const keyBytes = [...key];
-        child.send({ token: desktopToken, keyBytes, recover }, (error) => {
+        child.send({
+          token: desktopToken, keyBytes, recover,
+          ...(restore ? { restore } : {}),
+        }, (error) => {
           keyBytes.fill(0);
-          key.fill(0);
           if (error) finish(error);
         });
       } else if (Number.isInteger(typed?.port) && /** @type {number} */ (typed.port) > 0) finish(null, typed.port);
@@ -116,6 +172,7 @@ function stopService() {
   const child = service;
   if (!child) return stopping;
   service = null;
+  rejectServiceRequests(new Error("Служба Plane остановлена."));
   stopping = /** @type {Promise<void>} */ (new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve(undefined);
@@ -140,6 +197,10 @@ async function lockVault(navigate = true) {
   generation++;
   origin = null;
   token = null;
+  if (vaultKey) {
+    vaultKey.fill(0);
+    vaultKey = null;
+  }
   const closed = stopService();
   if (navigate && window && !window.isDestroyed()) {
     await window.loadURL(lockedPage).catch(() => {});
@@ -184,9 +245,17 @@ async function unlock(event, password, recover = false) {
     if (attempt !== generation) return {};
     key = await unlockVaultKey({ directory: data, password, safeStorage, allowCreate: !recover });
     if (attempt !== generation) return {};
+    if (vaultKey) vaultKey.fill(0);
+    vaultKey = Buffer.from(key);
     const desktopToken = randomUUID();
-    const port = await startService(desktopToken, key, recover);
-    if (attempt !== generation) return {};
+    const port = await startService(desktopToken, key, { recover });
+    if (attempt !== generation || !key) {
+      if (vaultKey) {
+        vaultKey.fill(0);
+        vaultKey = null;
+      }
+      return {};
+    }
     token = desktopToken;
     origin = `http://127.0.0.1:${port}`;
     lastActivity = Date.now();
@@ -197,6 +266,10 @@ async function unlock(event, password, recover = false) {
     const restoreScreen = Boolean(origin);
     origin = null;
     token = null;
+    if (vaultKey) {
+      vaultKey.fill(0);
+      vaultKey = null;
+    }
     await stopService();
     if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
     diagnostics.record({ module: "desktop", event: "VAULT_UNLOCK", result: "ERROR", count: 1, durationMs: unlockDuration() });
@@ -204,6 +277,164 @@ async function unlock(event, password, recover = false) {
   } finally {
     key?.fill(0);
     unlocking = false;
+  }
+}
+
+async function confirmSyncedPath(filePath) {
+  if (!isSyncedPath(filePath)) return true;
+  const answer = await dialog.showMessageBox(window, {
+    type: "warning", title: "Синхронизируемая папка",
+    message: "Выбранная папка синхронизируется с облаком",
+    detail: "Файл может попасть на другие устройства и в облачные резервные копии. Храните действующие сессии и копии отдельно.",
+    buttons: ["Выбрать другую папку", "Продолжить"], cancelId: 0, defaultId: 0,
+  });
+  return answer.response === 1;
+}
+
+async function exportSession(id, format) {
+  if (typeof id !== "string" || !/^\d{1,20}$/.test(id) || !["session", "tdata"].includes(format) || !service?.connected) {
+    return { error: "Экспорт сессии доступен только в приложении Plane для Windows." };
+  }
+  const confirmation = await dialog.showMessageBox(window, {
+    type: "warning", title: "Экспорт сессии Telegram",
+    message: format === "tdata"
+      ? "Экспортировать действующую авторизацию в папку tdata для Telegram Desktop?"
+      : "Экспортировать действующую авторизацию в файл .session для Telethon или Pyrogram?",
+    detail: "Файл даёт полный доступ к выбранному аккаунту Telegram. Это независимая копия для другого клиента: храните её отдельно и не подключайтесь к одной сессии из двух клиентов одновременно.",
+    buttons: ["Отмена", "Экспортировать"], cancelId: 0, defaultId: 0,
+  });
+  if (confirmation.response !== 1) return { canceled: true };
+  const extension = format === "session" ? ".session" : ".zip";
+  const saved = await dialog.showSaveDialog(window, {
+    title: "Экспорт сессии Telegram",
+    defaultPath: join(app.getPath("documents"), sessionExportName(format)),
+    filters: format === "session"
+      ? [{ name: "Сессия Telethon или Pyrogram", extensions: ["session"] }]
+      : [{ name: "Архив tdata для Telegram Desktop", extensions: ["zip"] }],
+  });
+  if (saved.canceled || !saved.filePath) return { canceled: true };
+  const filePath = ensureExtension(saved.filePath, extension);
+  if (!await confirmSyncedPath(filePath)) return { canceled: true };
+  const permit = createExportPermit({
+    action: format === "tdata" ? "export-tdata" : "export-session",
+    path: filePath, accountId: id, format,
+  });
+  try {
+    return await sendServiceCommand({ type: "export-session", permit, accountId: id, format });
+  } catch (error) {
+    return { error: error.message || "Не удалось экспортировать сессию." };
+  }
+}
+
+async function exportBackup(options) {
+  const problem = exportOptionsProblem(options, options?.password);
+  if (problem) return { error: problem };
+  if (!service?.connected) return { error: "Служба Plane не запущена." };
+  const normalized = normalizeBackupOptions(options);
+  const confirmation = await dialog.showMessageBox(window, {
+    type: "question", ...backupConfirmation(normalized),
+    buttons: ["Отмена", "Создать копию"], cancelId: 0, defaultId: 0,
+  });
+  if (confirmation.response !== 1) return { canceled: true };
+  if (normalized.sessions) {
+    const sessionsReply = await dialog.showMessageBox(window, {
+      type: "warning", ...sessionsConfirmation(normalized),
+      buttons: ["Отмена", "Включить сессии"], cancelId: 0, defaultId: 0,
+    });
+    if (sessionsReply.response !== 1) return { canceled: true };
+  }
+  const saved = await dialog.showSaveDialog(window, {
+    title: "Резервная копия Plane",
+    defaultPath: join(app.getPath("documents"), backupFileName()),
+    filters: [{ name: "Резервная копия Plane", extensions: ["planebackup"] }],
+  });
+  if (saved.canceled || !saved.filePath) return { canceled: true };
+  const filePath = ensureExtension(saved.filePath, ".planebackup");
+  if (!await confirmSyncedPath(filePath)) return { canceled: true };
+  const permit = createExportPermit({
+    action: "export-backup", path: filePath,
+    ...(normalized.accounts ? { accounts: normalized.accounts } : {}),
+  });
+  try {
+    return await sendServiceCommand({
+      type: "export-backup", permit, options: normalized, password: options.password,
+    }, 180_000);
+  } catch (error) {
+    return { error: error.message || "Не удалось создать резервную копию Plane." };
+  }
+}
+
+async function restoreBackup(password) {
+  const problem = passwordProblem(password);
+  if (problem) return { error: problem };
+  if (!service?.connected || !vaultKey) return { error: "Служба Plane не запущена." };
+  const picked = await dialog.showOpenDialog(window, {
+    title: "Восстановление Plane", properties: ["openFile"],
+    filters: [{ name: "Резервная копия Plane", extensions: ["planebackup"] }],
+  });
+  if (picked.canceled || !picked.filePaths?.[0]) return { canceled: true };
+  const confirmation = await dialog.showMessageBox(window, {
+    type: "warning", title: "Восстановление Plane",
+    message: "Заменить данные Plane данными из резервной копии?",
+    detail: "Текущие профили, метки и настройки будут заменены. Перед заменой текущая база сохраняется отдельным файлом. Для восстановления нужен пароль копии; без него восстановление невозможно.",
+    buttons: ["Отмена", "Восстановить"], cancelId: 0, defaultId: 0,
+  });
+  if (confirmation.response !== 1) return { canceled: true };
+  const newToken = randomUUID();
+  const attemptKey = Buffer.from(vaultKey);
+  token = null;
+  origin = null;
+  let restored = false;
+  await stopService();
+  try {
+    const port = await startService(newToken, attemptKey, { restore: { path: picked.filePaths[0], password } });
+    restored = true;
+    token = newToken;
+    origin = `http://127.0.0.1:${port}`;
+    lastActivity = Date.now();
+    await window.loadURL(origin);
+    return { ok: true };
+  } catch (error) {
+    const restoreError = error?.message || "Не удалось восстановить резервную копию.";
+    let recoveryError = null;
+    if (restored) {
+      recoveryError = error;
+    } else {
+      await stopService();
+      try {
+        const fallbackToken = randomUUID();
+        const fallbackKey = vaultKey ? Buffer.from(vaultKey) : null;
+        if (!fallbackKey || fallbackKey.length !== 32) throw new Error("Ключ хранилища недоступен. Разблокируйте Plane заново.");
+        try {
+          const port = await startService(fallbackToken, fallbackKey, {});
+          token = fallbackToken;
+          origin = `http://127.0.0.1:${port}`;
+          lastActivity = Date.now();
+        } finally {
+          fallbackKey.fill(0);
+        }
+        await window.loadURL(origin);
+      } catch (fallbackFailure) {
+        recoveryError = fallbackFailure;
+        origin = null;
+        token = null;
+        await stopService();
+        if (window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
+      }
+    }
+    if (window && !window.isDestroyed()) {
+      await dialog.showMessageBox(window, {
+        type: "error", title: "Восстановление Plane", message: restoreError,
+        detail: restored
+          ? "Резервная копия применена, но окно Plane не удалось обновить. Перезапустите Plane."
+          : recoveryError
+            ? "Не удалось снова открыть хранилище. Разблокируйте Plane мастер-паролем."
+            : "Текущая база Plane не изменена.",
+      });
+    }
+    return { error: restoreError };
+  } finally {
+    attemptKey.fill(0);
   }
 }
 
@@ -345,6 +576,18 @@ if (!app.requestSingleInstanceLock()) {
     if (!trustedFrame(event, isAppPage) || typeof protect !== "boolean" || process.platform !== "win32") return false;
     window.setContentProtection(protect);
     return window.isContentProtected() === protect;
+  });
+  ipcMain.handle("plane:export-session", (event, id, format) => {
+    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для экспорта." };
+    return exportSession(id, format);
+  });
+  ipcMain.handle("plane:export-backup", (event, options) => {
+    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для резервной копии." };
+    return exportBackup(options);
+  });
+  ipcMain.handle("plane:restore-backup", (event, password) => {
+    if (!trustedFrame(event, isAppPage)) return { error: "Окно Plane недоступно для восстановления." };
+    return restoreBackup(password);
   });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;

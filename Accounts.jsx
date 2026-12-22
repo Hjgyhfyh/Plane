@@ -14,6 +14,9 @@ import {
   UserRound,
   FileKey,
   FolderArchive,
+  Folder,
+  FolderPlus,
+  Pencil,
   ArrowDownWideNarrow,
   KeyRound,
   Settings,
@@ -24,6 +27,7 @@ import {
   Tag,
   ScrollText,
 } from "lucide-react";
+import LiquidGlass from "liquid-glass-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
@@ -32,10 +36,12 @@ import { ApiSettings } from "./ApiSettings.jsx";
 import { DiagnosticsPanel } from "./DiagnosticsPanel.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
+import { GroupExport } from "./GroupExport.jsx";
 import { languages, validLanguage } from "./language.js";
 import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
+import { PlaneBackup } from "./PlaneBackup.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
 import { WindowControls } from "./WindowControls.jsx";
 import {
@@ -54,9 +60,28 @@ import {
   validateSavedFilters,
 } from "./filters.js";
 import {
-  deleteInactive, deleteProfile, downloadBackup, listProfiles, listSavedFilters, post, saveSavedFilters,
-  setFavorite as saveFavorite, setTags as saveTags,
+  createFolder,
+  deleteFolder,
+  deleteInactiveAccount,
+  deleteInactiveAccounts,
+  deleteProfile,
+  deleteProfiles,
+  exportAccountSession,
+  listFolders,
+  listProfiles,
+  listSavedFilters,
+  moveAccount,
+  post,
+  renameFolder,
+  saveNotes,
+  saveSavedFilters,
+  setFavorite as saveFavorite,
+  setTags as saveTags,
+  updateAccountLocal,
 } from "./profiles.js";
+import {
+  inactiveSnapshot, localBatchSummary, mergeProfiles, runLocalBatch, sameConfirmation, selectionSnapshot,
+} from "./local-accounts.js";
 
 /**
  * @typedef {import("./types/contracts.js").AccountProfile} AccountProfile
@@ -78,6 +103,8 @@ function Username({ user }) {
   );
 }
 
+const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
+const sortedFolders = (rows) => [...rows].sort((first, second) => names.compare(first.name, second.name));
 /** @param {{ dataTransfer?: DataTransfer | null }} event */
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 /** @param {AccountProfile | null | undefined} profile */
@@ -88,6 +115,11 @@ const errorMessage = (error) => error instanceof TypeError
 const triOptions = [["any", "Все"], ["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]];
 const sessionOptions = [["any", "Все"], ["active", "Активна"], ["inactive", "Неактивна"], ["unknown", "Нет данных"]];
 const freshnessOptions = [["any", "Все"], ["fresh", "За 24 ч"], ["stale", "Более 24 ч"], ["unknown", "Нет данных"]];
+const removalSummary = ({ removed, skipped }, note, targets = []) => {
+  const labels = new Map(targets.map(({ id, name }) => [id, name || id]));
+  return `Удалено: ${removed.length}. Пропущено: ${skipped.length} (${note}): ${skipped
+    .map(({ id }) => labels.get(id) || id).join(", ")}.`;
+};
 
 function PlaneBrand() {
   return (
@@ -114,6 +146,44 @@ function Avatar({ user }) {
         />
       ) : initials ? <span aria-hidden="true">{initials}</span> : <UserRound aria-hidden="true" />}
     </span>
+  );
+}
+function AccountNote({ account, onSaved, onError }) {
+  const saved = account.notes ?? "";
+  const [draft, setDraft] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const pending = draft.trim() !== saved;
+  async function save() {
+    if (!pending || saving) return;
+    setSaving(true);
+    try {
+      const result = await saveNotes(account.id, draft);
+      setDraft(result.notes);
+      onSaved(result.notes);
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="account-notes-wrap">
+      <LiquidGlass className="account-notes-glass" cornerRadius={16} padding="0" blurAmount={0.06}
+        displacementScale={10} saturation={115} aberrationIntensity={1} elasticity={0} mode="standard">
+        <div className="account-notes">
+          <label htmlFor={`account-note-${account.id}`}>Заметка</label>
+          <textarea id={`account-note-${account.id}`} rows={3} maxLength={4000} value={draft}
+            placeholder="Только на этом компьютере" disabled={saving}
+            onChange={(event) => setDraft(event.target.value)} />
+          <div className="account-notes-footer">
+            <small>Локально, не отправляется в Telegram</small>
+            <button type="button" className="notes-save" disabled={!pending || saving} onClick={save}>
+              {saving ? "Сохранение…" : "Сохранить"}
+            </button>
+          </div>
+        </div>
+      </LiquidGlass>
+    </div>
   );
 }
 /**
@@ -148,14 +218,35 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [tagInput, setTagInput] = useState("");
   const [savingTags, setSavingTags] = useState(false);
   const [savingFavorite, setSavingFavorite] = useState(false);
+  const [folders, setFolders] = useState(/** @type {Array<{id: string, name: string, createdAt: number}>} */ ([]));
+  const [folderFilter, setFolderFilter] = useState("all");
+  const [folderName, setFolderName] = useState("");
+  const [folderError, setFolderError] = useState("");
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [renaming, setRenaming] = useState(/** @type {{ id: string, name: string } | null} */ (null));
+  const [movingFolder, setMovingFolder] = useState(false);
   const [initialFiles, setInitialFiles] = useState(/** @type {BackupFile[] | null} */ (null));
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(/** @type {Set<string> | null} */ (null));
+  const [removeTarget, setRemoveTarget] = useState(/** @type {{ id: string, name: string, version: string | undefined } | null} */ (null));
+  const [inactiveTargets, setInactiveTargets] = useState(/** @type {any[] | null} */ (null));
+  const [selectedTargets, setSelectedTargets] = useState(/** @type {any[] | null} */ (null));
+  const [dialogResult, setDialogResult] = useState(/** @type {string | null} */ (null));
+  const [dialogError, setDialogError] = useState("");
+  const [localJob, setLocalJob] = useState(/** @type {{ label: string, done: number, total: number } | null} */ (null));
+  const [localResult, setLocalResult] = useState("");
+  const [bulkTagInput, setBulkTagInput] = useState("");
+  const [groupSelection, setGroupSelection] = useState(/** @type {Array<{id: string, name: string}> | null} */ (null));
   const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
-  const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
+  const localAbort = useRef(null);
+  const activeFolderFilter = folderFilter === "all" || folderFilter === "none" ||
+    folders.some((folder) => folder.id === folderFilter) ? folderFilter : "all";
+  const folderList = activeFolderFilter === "all" ? list
+    : list.filter((row) => activeFolderFilter === "none" ? !row.folderId : row.folderId === activeFolderFilter);
+  const visible = filterAccounts(folderList, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
   const tagOptions = Array.from(new Set([
     ...list.flatMap((row) => Array.isArray(row.tags) ? row.tags : []),
@@ -207,6 +298,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     if (codesFor !== null && codesFor !== id) setCodesFor(null);
   }, [codesFor, id]);
   const checkedIds = list.filter((row) => marked.has(row.id)).map((row) => row.id);
+  const selectedProfiles = list.filter((row) => marked.has(row.id));
+  const visibleIds = new Set(visible.map((row) => row.id));
+  const hiddenSelectedCount = selectedProfiles.filter((row) => !visibleIds.has(row.id)).length;
+  const allVisibleMarked = visible.length > 0 && visible.every((row) => marked.has(row.id));
   const reload = useCallback(async () => {
     const result = await guard.run(() => listProfiles());
     if (result.ok) set(result.value);
@@ -214,6 +309,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const refresh = useAccountRefresh(reload);
   const pauseNotice = <TelegramPause pause={pause} onAcknowledged={onPauseAcknowledged} />;
   const inactiveCount = list.filter(isInactive).length;
+  const liveInactive = inactiveSnapshot(list);
   /**
    * @param {string} accountId
    * @param {string} field
@@ -223,6 +319,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     guard.invalidate();
     set((rows) => applyLocalProfileChange(rows, accountId, field, value));
   }, [guard]);
+  function applyLocalProfiles(profiles) {
+    if (!profiles.length) return;
+    guard.invalidate();
+    set((rows) => mergeProfiles(rows, profiles));
+  }
   useEffect(() => {
     void filtersStore.load();
   }, [filtersStore]);
@@ -233,6 +334,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     dialog = useRef(null),
     [note, say] = useState(""),
     timer = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const inactiveStale = mode === "remove-inactive" && inactiveTargets !== null && !dialogResult &&
+    !sameConfirmation(inactiveTargets, liveInactive);
   /** @param {string} msg */
   function toast(msg) {
     say(msg);
@@ -259,17 +362,43 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     });
     return () => {
       active = false;
+      localAbort.current?.abort();
       clearTimeout(timer.current);
       clearTimeout(animationTimer.current);
     };
   }, [guard]);
+  useEffect(() => {
+    let active = true;
+    listFolders().then((rows) => {
+      if (active) setFolders(sortedFolders(rows));
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   /** @param {string} m @param {BackupFile[] | null} [files] */
   function modal(m, files = null) {
     say("");
     setCodesFor(null);
     setInitialFiles(files);
+    setDialogError("");
+    setDialogResult(null);
+    if (m === "remove") {
+      setRemoveTarget(user ? { id: user.id, name: user.name || user.id, version: user.sessionVersion } : null);
+    } else if (m === "remove-inactive") {
+      setInactiveTargets(inactiveSnapshot(list));
+    } else if (m === "remove-selected") {
+      setSelectedTargets(selectionSnapshot(list, marked, visibleIds));
+    }
     show(m);
     dialog.current.showModal();
+  }
+  function openGroupExport() {
+    const chosen = new Set(checkedIds);
+    setGroupSelection(list.filter((row) => chosen.has(row.id)).map(({ id: accountId, name }) => ({
+      id: accountId, name: name || accountId,
+    })));
+    modal("export-selected");
   }
   /** @param {{ profiles: AccountProfile[], skipped?: number }} result @param {boolean} [keepOpen] */
   function added({ profiles, skipped }, keepOpen = false) {
@@ -309,7 +438,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     if (!id) return;
     setBackup(format);
     try {
-      await downloadBackup(id, format);
+      const result = await exportAccountSession(id, format);
+      if (result && !result.canceled) toast("Файл сохранён");
     } catch (error) {
       toast(/** @type {{ message: string }} */ (error).message);
     } finally {
@@ -318,6 +448,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   }
   /** @param {string[]} removed */
   function removeRows(removed) {
+    if (!removed.length) return;
     guard.invalidate();
     const ids = new Set(removed);
     set((rows) => rows.filter((row) => !ids.has(row.id)));
@@ -325,22 +456,154 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     setCodesFor(null);
     setMarked((current) => new Set([...current].filter((value) => !ids.has(value))));
   }
+  function selectVisible() {
+    setMarked((current) => {
+      const next = new Set(current);
+      for (const row of visible) next.add(row.id);
+      return next;
+    });
+  }
+  function clearSelection() {
+    setMarked(new Set());
+  }
+  function cancelLocal() {
+    localAbort.current?.abort();
+  }
+  async function runLocal(label, changes) {
+    if (localJob || busy) return;
+    const targets = selectionSnapshot(list, marked, visibleIds);
+    if (!targets.length) return;
+    const rowsById = new Map(list.map((row) => [row.id, row]));
+    const controller = new AbortController();
+    localAbort.current = controller;
+    setLocalResult("");
+    setLocalJob({ label, done: 0, total: targets.length });
+    try {
+      const summary = await runLocalBatch(targets, async (target) => {
+        const row = rowsById.get(target.id);
+        const payload = {};
+        if (changes.favorite !== undefined) payload.favorite = changes.favorite;
+        if (changes.addTag !== undefined) {
+          const current = Array.isArray(row?.tags) ? row.tags : [];
+          if (!current.includes(changes.addTag) && current.length >= TAG_LIMIT) {
+            throw new Error(`Можно указать не более ${TAG_LIMIT} тегов.`);
+          }
+          payload.tags = [...current, changes.addTag];
+        } else if (changes.removeTag !== undefined) {
+          const current = Array.isArray(row?.tags) ? row.tags : [];
+          payload.tags = current.filter((tag) => tag !== changes.removeTag);
+        }
+        const { profile } = await updateAccountLocal(target.id, payload);
+        return profile;
+      }, {
+        signal: controller.signal,
+        onProgress: (done, total) => setLocalJob((current) => current ? { ...current, done, total } : current),
+      });
+      applyLocalProfiles(summary.done.map(({ value }) => value));
+      setLocalResult(localBatchSummary(summary));
+      if (summary.skipped.length) await reload();
+    } catch (error) {
+      setLocalResult(error?.message || "Не удалось выполнить локальную операцию.");
+    } finally {
+      localAbort.current = null;
+      setLocalJob(null);
+    }
+  }
+  function applySelectedTag(add) {
+    const tag = bulkTagInput.trim();
+    if (!tag) {
+      setLocalResult("Введите тег.");
+      return;
+    }
+    if (tag.length > TAG_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(tag)) {
+      setLocalResult(`Тег должен быть одной строкой не длиннее ${TAG_MAX_LENGTH} символов.`);
+      return;
+    }
+    setBulkTagInput("");
+    void runLocal(add ? "Добавление тега" : "Удаление тега", add ? { addTag: tag } : { removeTag: tag });
+  }
   /** @param {string} [quickId] */
   async function remove(quickId) {
-    setBusy(true);
-    try {
-      if (quickId || mode === "remove-inactive") {
-        const { removed } = await deleteInactive(quickId);
+    if (quickId) {
+      const row = list.find((item) => item.id === quickId);
+      if (!row) return;
+      setBusy(true);
+      try {
+        const { removed } = await deleteInactiveAccount(row.id, row.sessionVersion);
         removeRows(removed);
         toast(`Удалено: ${removed.length}`);
-      } else {
-        if (!id) return;
-        await deleteProfile(id);
-        removeRows([id]);
+      } catch (error) {
+        if (error.status === 409) await reload();
+        toast(error.message);
+      } finally {
+        setBusy(false);
       }
-      if (!quickId) dialog.current.close();
+      return;
+    }
+    if (mode === "remove-inactive") {
+      if (!inactiveTargets?.length || inactiveStale) return;
+      const targets = inactiveTargets;
+      const confirmed = targets.map(({ id: accountId, version }) => ({ id: accountId, version }));
+      setBusy(true);
+      setDialogError("");
+      try {
+        const result = await deleteInactiveAccounts(confirmed);
+        removeRows(result.removed);
+        if (result.skipped.length) {
+          setInactiveTargets(null);
+          setDialogResult(removalSummary(result, "часть аккаунтов изменилась или снова активна", targets));
+          await reload();
+        } else {
+          dialog.current.close();
+          toast(`Удалено: ${result.removed.length}`);
+        }
+      } catch (error) {
+        setDialogError(error.message);
+        if (error.status === 409) await reload();
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (mode === "remove-selected") {
+      if (!selectedTargets?.length) return;
+      const targets = selectedTargets;
+      const confirmed = targets.map(({ id: accountId, version }) => ({ id: accountId, version }));
+      setBusy(true);
+      setDialogError("");
+      try {
+        const result = await deleteProfiles(confirmed);
+        removeRows(result.removed);
+        if (result.skipped.length) {
+          setSelectedTargets(null);
+          setDialogResult(removalSummary(result, "часть аккаунтов уже изменилась или удалена", targets));
+          await reload();
+        } else {
+          dialog.current.close();
+          toast(`Удалено: ${result.removed.length}`);
+        }
+      } catch (error) {
+        setDialogError(error.message);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (!removeTarget) return;
+    const target = removeTarget;
+    setBusy(true);
+    setDialogError("");
+    try {
+      await deleteProfile(target.id, target.version);
+      removeRows([target.id]);
+      dialog.current.close();
     } catch (error) {
-      toast(/** @type {{ message: string }} */ (error).message);
+      if (error.status === 409) {
+        setDialogResult(`Профиль ${target.name || target.id}: ${error.message} Удаление отменено, список обновлён.`);
+        await reload();
+      } else {
+        setDialogError(error.message);
+      }
     } finally {
       setBusy(false);
     }
@@ -468,6 +731,80 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       setSavingLanguage(false);
     }
   }
+  function openFolders() {
+    setFolderName("");
+    setFolderError("");
+    setRenaming(null);
+    modal("folders");
+  }
+  async function addFolder(event) {
+    event.preventDefault();
+    const name = folderName.trim();
+    if (!name) {
+      setFolderError("Введите название папки.");
+      return;
+    }
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      const folder = await createFolder(name);
+      setFolders((rows) => sortedFolders([...rows.filter((row) => row.id !== folder.id), folder]));
+      setFolderName("");
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function saveFolderRename(event) {
+    event.preventDefault();
+    if (!renaming) return;
+    const name = renaming.name.trim();
+    if (!name) {
+      setFolderError("Введите название папки.");
+      return;
+    }
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      const folder = await renameFolder(renaming.id, name);
+      setFolders((rows) => sortedFolders(rows.map((row) => row.id === folder.id ? folder : row)));
+      setRenaming(null);
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function removeFolder(folderId) {
+    setFolderBusy(true);
+    setFolderError("");
+    try {
+      await deleteFolder(folderId);
+      setFolders((rows) => rows.filter((row) => row.id !== folderId));
+      guard.invalidate();
+      set((rows) => rows.map((row) => row.folderId === folderId ? { ...row, folderId: null } : row));
+      setFolderFilter((current) => current === folderId ? "all" : current);
+      setRenaming((current) => current?.id === folderId ? null : current);
+      toast("Папка удалена");
+    } catch (error) {
+      setFolderError(error.message);
+    } finally {
+      setFolderBusy(false);
+    }
+  }
+  async function changeAccountFolder(folderId) {
+    if (!id || movingFolder) return;
+    setMovingFolder(true);
+    try {
+      const result = await moveAccount(id, folderId);
+      changeProfile(id, "folderId", result.folderId);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      setMovingFolder(false);
+    }
+  }
   const settings = (
     <div className="app-tools">
       <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
@@ -476,6 +813,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       </select>
       <button type="button" className="api-settings-button" aria-label="Журнал диагностики"
         title="Журнал диагностики" onClick={() => modal("diagnostics")}><ScrollText aria-hidden="true" /></button>
+      {desktop && (
+        <button type="button" className="api-settings-button" aria-label="Резервные копии Plane"
+          title="Резервные копии Plane" onClick={() => modal("backup")}><Shield aria-hidden="true" /></button>
+      )}
       {configured && (
         <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
           title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -578,6 +919,24 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     <X />
                   </button>
                 )}
+              </div>
+              <div className="folder-bar">
+                <label className="folder-filter">
+                  <Folder aria-hidden="true" />
+                  <select aria-label="Папка" value={activeFolderFilter} onChange={(event) => {
+                    setFolderFilter(event.target.value);
+                    nav.current.scrollTop = 0;
+                  }}>
+                    <option value="all">Все аккаунты</option>
+                    <option value="none">Без папки</option>
+                    {folders.map((folder) => (
+                      <option key={folder.id} value={folder.id}>{folder.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" className="folder-manage" aria-label="Папки" title="Папки" onClick={openFolders}>
+                  <FolderPlus aria-hidden="true" />
+                </button>
               </div>
               <div className="account-list-controls">
                 <label className="account-sort">
@@ -684,14 +1043,70 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </div>
                 </div>
               </details>
+              <div className="local-selection" role="group" aria-label="Выбор аккаунтов для локальных операций">
+                <div className="selection-tools">
+                  <button type="button" disabled={allVisibleMarked || !visible.length || busy} onClick={selectVisible}>
+                    Выбрать все видимые ({visible.length})
+                  </button>
+                  {selectedProfiles.length > 0 && (
+                    <button type="button" disabled={Boolean(localJob)} onClick={clearSelection}>Снять выбор</button>
+                  )}
+                </div>
+                {selectedProfiles.length > 0 && (
+                  <div className="bulk-actions">
+                    <p className="selection-count" role="status">
+                      Выбрано: {selectedProfiles.length}
+                      {hiddenSelectedCount > 0 && ` · скрыто фильтром: ${hiddenSelectedCount}`}
+                    </p>
+                    <div className="bulk-buttons">
+                      <button type="button" disabled={Boolean(localJob) || busy}
+                        onClick={() => void runLocal("Избранное", { favorite: true })}>
+                        <Star aria-hidden="true" />В избранное
+                      </button>
+                      <button type="button" disabled={Boolean(localJob) || busy}
+                        onClick={() => void runLocal("Без избранного", { favorite: false })}>
+                        Убрать из избранного
+                      </button>
+                      <form className="bulk-tag-form" onSubmit={(event) => {
+                        event.preventDefault();
+                        applySelectedTag(true);
+                      }}>
+                        <input aria-label="Тег для выбранных аккаунтов" placeholder="Тег" maxLength={TAG_MAX_LENGTH}
+                          value={bulkTagInput} disabled={Boolean(localJob) || busy}
+                          onChange={(event) => setBulkTagInput(event.target.value)} />
+                        <button type="submit" disabled={Boolean(localJob) || busy || !bulkTagInput.trim()}>Добавить тег</button>
+                        <button type="button" disabled={Boolean(localJob) || busy || !bulkTagInput.trim()}
+                          onClick={() => applySelectedTag(false)}>Убрать тег</button>
+                      </form>
+                      <button type="button" className="danger-action" disabled={Boolean(localJob) || busy}
+                        onClick={() => modal("remove-selected")}>
+                        <Trash2 aria-hidden="true" />Удалить выбранные ({selectedProfiles.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {localJob && (
+                  <div className="local-progress" role="status" aria-live="polite">
+                    <p>{localJob.label}: {localJob.done} из {localJob.total}</p>
+                    <progress max={localJob.total} value={localJob.done} aria-label="Прогресс локальной операции" />
+                    <button type="button" onClick={cancelLocal}>Отменить</button>
+                  </div>
+                )}
+                {localResult && <p className="local-result" role="status">{localResult}</p>}
+              </div>
               {pauseNotice}
-              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
+              <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)}
+                onGroupExport={desktop ? openGroupExport : null} />
               <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
-                {!visible.length && <p>Ничего не найдено</p>}
+                {!visible.length && (
+                  <p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки"
+                    : activeFolderFilter !== "all" ? "В папке пока нет аккаунтов"
+                      : "Ничего не найдено"}</p>
+                )}
                 {visible.map((u, index) => (
                   <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
                     <input type="checkbox" className="refresh-account-select" checked={marked.has(u.id)}
-                      aria-label={`Выбрать для проверки ${u.name || u.id}`} onChange={(event) => {
+                      aria-label={`Выбрать ${u.name || u.id}`} onChange={(event) => {
                         const checked = event.target.checked;
                         setMarked((current) => checked ? new Set([...current, u.id])
                           : new Set([...current].filter((item) => item !== u.id)));
@@ -820,22 +1235,49 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
                       <dd>{formatStars(user.stars)}</dd>
                     </div>
+                    <div className="account-folder-row">
+                      <dt><Folder aria-hidden="true" />Папка</dt>
+                      <dd>
+                        <select className="account-folder-select" aria-label="Папка аккаунта"
+                          value={folders.some((folder) => folder.id === user.folderId) ? user.folderId : ""}
+                          disabled={movingFolder}
+                          onChange={(event) => changeAccountFolder(event.target.value || null)}>
+                          <option value="">Без папки</option>
+                          {folders.map((folder) => (
+                            <option key={folder.id} value={folder.id}>{folder.name}</option>
+                          ))}
+                        </select>
+                      </dd>
+                    </div>
                     {!isInactive(user) && <PremiumDetails user={user} onProfileChange={changeProfile} />}
                   </dl>
-                  <div className="account-backups" role="group" aria-label="Резервные копии">
-                    <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
-                      <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Скачать .session"}
-                    </button>
-                    <button disabled={Boolean(backup)} onClick={() => exportAccount("tdata")}>
-                      <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Скачать tdata"}
-                    </button>
-                  </div>
+                  <AccountNote key={id} account={user} onSaved={(notes) => {
+                    changeProfile(id, "notes", notes);
+                    toast("Заметка сохранена");
+                  }} onError={toast} />
+                  {desktop && (
+                    <>
+                      <div className="account-backups" role="group" aria-label="Экспорт для другого клиента">
+                        <button disabled={Boolean(backup)} title="Файл .session для Telethon или Pyrogram даёт доступ к аккаунту"
+                          onClick={() => exportAccount("session")}>
+                          <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Экспорт .session"}
+                        </button>
+                        <button disabled={Boolean(backup)} title="Архив tdata для Telegram Desktop даёт доступ к аккаунту"
+                          onClick={() => exportAccount("tdata")}>
+                          <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Экспорт tdata"}
+                        </button>
+                      </div>
+                      <p className="account-backup-help">Экспорт действующей авторизации для другого клиента. Подключайтесь из одного клиента за раз.</p>
+                    </>
+                  )}
                 </div>
                 <div className="account-panel account-panel-codes" inert={tab !== "codes"}>
                   {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
                 </div>
               </div>
-            </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
+            </section> : <section><p>{activeFolderFilter === "none" ? "Нет аккаунтов без папки."
+              : activeFolderFilter !== "all" ? "В этой папке пока нет аккаунтов."
+                : premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
           </div>
         )}
         {dragging && (
@@ -868,6 +1310,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           setBusy(false);
           setDialogDragging(false);
           setInitialFiles(null);
+          setFolderName("");
+          setFolderError("");
+          setRenaming(null);
+          setFolderBusy(false);
+          setDialogError("");
+          setDialogResult(null);
+          setRemoveTarget(null);
+          setInactiveTargets(null);
+          setSelectedTargets(null);
+          setGroupSelection(null);
         }}
       >
         <button
@@ -878,19 +1330,149 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         >
           <X />
         </button>
-        {mode === "remove" || mode === "remove-inactive" ? (
+        {mode === "remove" || mode === "remove-inactive" || mode === "remove-selected" ? (
           <div className="confirm-dialog">
-            <h2 id="account-dialog-title">{mode === "remove-inactive" ? "Удалить неактивные сессии?" : "Удалить профиль?"}</h2>
-            <p>{mode === "remove-inactive"
-              ? `Из Plane будут удалены неактивные сессии и их профили (${inactiveCount}).`
-              : `Профиль ${user?.name || id} и его сессия будут удалены из Plane.`}</p>
-            <div className="dialog-actions">
-              <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
-              <button className="danger-action" type="button" disabled={busy} onClick={() => remove()}>Удалить</button>
-            </div>
+            <h2 id="account-dialog-title">
+              {mode === "remove-inactive" ? "Удалить неактивные сессии?"
+                : mode === "remove-selected" ? "Удалить выбранные аккаунты?" : "Удалить профиль?"}
+            </h2>
+            {dialogResult ? (
+              <>
+                <p role="status">{dialogResult}</p>
+                <div className="dialog-actions single-action">
+                  <button type="button" onClick={() => dialog.current.close()}>Закрыть</button>
+                </div>
+              </>
+            ) : mode === "remove" ? (
+              <>
+                <p>Профиль {removeTarget?.name || removeTarget?.id} и его сессия будут удалены из Plane.
+                  Восстановить удалённые данные будет нельзя.</p>
+                {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
+                <div className="dialog-actions">
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button className="danger-action" type="button" disabled={busy || !removeTarget}
+                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить"}</button>
+                </div>
+              </>
+            ) : mode === "remove-inactive" ? (
+              <>
+                <p>Из Plane будут удалены неактивные сессии и их профили ({inactiveTargets?.length ?? 0}).
+                  Восстановить их будет нельзя.</p>
+                {inactiveTargets?.length > 0 && (
+                  <ul className="confirm-list" aria-label="Подтверждаемый состав">
+                    {inactiveTargets.map((target) => <li key={target.id}>{target.name}</li>)}
+                  </ul>
+                )}
+                {inactiveStale && (
+                  <div className="dialog-warning" role="alert">
+                    <p>Состав неактивных аккаунтов изменился. Проверьте новый список и подтвердите удаление снова.</p>
+                    <button type="button" disabled={busy} onClick={() => setInactiveTargets(inactiveSnapshot(list))}>
+                      Обновить состав
+                    </button>
+                  </div>
+                )}
+                {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
+                <div className="dialog-actions">
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button className="danger-action" type="button" disabled={busy || inactiveStale || !inactiveTargets?.length}
+                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить"}</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>Будут удалены выбранные профили и их сессии ({selectedTargets?.length ?? 0}).
+                  Скрыто фильтром: {selectedTargets?.filter((target) => target.hidden).length ?? 0}.
+                  Сессии и профили будут удалены из Plane без возможности восстановления.</p>
+                <ul className="confirm-list" aria-label="Состав выбранных аккаунтов">
+                  {selectedTargets?.map((target) => (
+                    <li key={target.id}>{target.name}{target.hidden ? " · скрыт фильтром" : ""}</li>
+                  ))}
+                </ul>
+                {dialogError && <p className="form-error" role="alert">{dialogError}</p>}
+                <div className="dialog-actions">
+                  <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
+                  <button className="danger-action" type="button" disabled={busy || !selectedTargets?.length}
+                    onClick={() => remove()}>{busy ? "Удаление…" : "Удалить выбранные"}</button>
+                </div>
+              </>
+            )}
           </div>
         ) : mode === "add" && (
           <AddAccount initialFiles={initialFiles} onDropHandled={() => setInitialFiles(null)} busy={busy} setBusy={setBusy} onAdded={added} />
+        )}
+        {mode === "folders" && (
+          <div className="folders-dialog">
+            <h2 id="account-dialog-title">Папки</h2>
+            <p className="account-help">Папки и заметки хранятся в Plane локально и не отправляются в Telegram.</p>
+            <form className="folder-create" onSubmit={addFolder}>
+              <input aria-label="Название новой папки" placeholder="Название папки" maxLength={60}
+                value={folderName} disabled={folderBusy}
+                onChange={(event) => {
+                  setFolderName(event.target.value);
+                  setFolderError("");
+                }} />
+              <button type="submit" className="folder-submit" disabled={folderBusy || !folderName.trim()}>
+                Создать
+              </button>
+            </form>
+            {folderError && <p className="form-error" role="alert">{folderError}</p>}
+            {folders.length ? (
+              <ul className="folder-list">
+                {folders.map((folder) => (
+                  <li key={folder.id}>
+                    {renaming?.id === folder.id ? (
+                      <form className="folder-rename" onSubmit={saveFolderRename}>
+                        <input aria-label={`Новое название папки ${folder.name}`} maxLength={60} autoFocus
+                          value={renaming.name} disabled={folderBusy}
+                          onChange={(event) => {
+                            setRenaming({ id: folder.id, name: event.target.value });
+                            setFolderError("");
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Escape") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setRenaming(null);
+                            setFolderError("");
+                          }} />
+                        <button type="submit" aria-label="Сохранить название"
+                          disabled={folderBusy || !renaming.name.trim()}>
+                          <Check aria-hidden="true" />
+                        </button>
+                        <button type="button" aria-label="Отмена" disabled={folderBusy}
+                          onClick={() => {
+                            setRenaming(null);
+                            setFolderError("");
+                          }}>
+                          <X aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="folder-name">
+                          <Folder aria-hidden="true" />
+                          {folder.name}
+                        </span>
+                        <button type="button" aria-label={`Переименовать папку ${folder.name}`}
+                          title="Переименовать" disabled={folderBusy}
+                          onClick={() => {
+                            setRenaming({ id: folder.id, name: folder.name });
+                            setFolderError("");
+                          }}>
+                          <Pencil aria-hidden="true" />
+                        </button>
+                        <button type="button" aria-label={`Удалить папку ${folder.name}`}
+                          title="Удалить" disabled={folderBusy}
+                          onClick={() => removeFolder(folder.id)}>
+                          <Trash2 aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="folders-empty">Папок пока нет</p>}
+          </div>
         )}
         {mode === "settings" && (
           <>
@@ -905,6 +1487,18 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           <>
             <h2 id="account-dialog-title">Журнал диагностики</h2>
             <DiagnosticsPanel />
+          </>
+        )}
+        {mode === "backup" && (
+          <>
+            <h2 id="account-dialog-title">Резервные копии Plane</h2>
+            <PlaneBackup onBusy={setBusy} />
+          </>
+        )}
+        {mode === "export-selected" && (
+          <>
+            <h2 id="account-dialog-title">Архив выбранных профилей</h2>
+            <GroupExport profiles={groupSelection ?? []} onBusy={setBusy} />
           </>
         )}
         <div role="status">{note}</div>

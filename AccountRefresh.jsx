@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { cancelRefresh, post, refreshStatus, startRefresh } from "./profiles.js";
+import {
+  cancelPremiumCheck, cancelRefresh, post, premiumCheckStatus, refreshStatus, startPremiumCheck, startRefresh,
+} from "./profiles.js";
 
 /** @typedef {import("./types/contracts.js").Pause} Pause */
 /** @typedef {import("./types/contracts.js").RefreshJobView} RefreshJobView */
@@ -15,10 +17,16 @@ const fieldNames = [
 const resultLabels = { updated: "Обновлён", failed: "Ошибка", partial: "Частично", skipped: "Пропущен" };
 /** @type {Record<string, string>} */
 const skippedLabels = { FRESH: "Данные свежие.", INACTIVE: "Сессия неактивна.", SESSION_CHANGED: "Сессия изменилась." };
+const resultDetail = ({ state, reason, code }) => {
+  if (state === "updated") return "";
+  const detail = reason || skippedLabels[code] || (code && code !== "OK" ? code : "");
+  return detail ? ` · ${detail}` : "";
+};
 
 /** @param {() => Promise<void> | void} reload */
 export function useAccountRefresh(reload) {
   const [job, setJob] = useState(/** @type {RefreshJobView | null} */ (null));
+  const [kind, setKind] = useState("refresh");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState(fieldNames.map(([field]) => field));
@@ -32,9 +40,10 @@ export function useAccountRefresh(reload) {
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     let completed = 0;
+    const readStatus = kind === "premium" ? premiumCheckStatus : refreshStatus;
     async function check() {
       try {
-        const status = await refreshStatus(currentId, controller.signal);
+        const status = await readStatus(currentId, controller.signal);
         if (controller.signal.aborted) return;
         const count = status.results.filter(({ state }) => state !== "skipped").length;
         if (count > completed) {
@@ -58,16 +67,21 @@ export function useAccountRefresh(reload) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [id, done, reload]);
+  }, [id, done, kind, reload]);
 
-  /** @param {Record<string, unknown>} options */
-  async function start(options) {
+  /**
+   * @param {"refresh" | "premium"} nextKind
+   * @param {() => Promise<RefreshJobView>} work
+   */
+  async function launch(nextKind, work) {
     if (submitting.current || (job && !job.done)) return;
     submitting.current = true;
     setPending(true);
     setError("");
     try {
-      setJob(await startRefresh({ fields, ...options }));
+      const nextJob = await work();
+      setKind(nextKind);
+      setJob(nextJob);
     } catch (failure) {
       setError(/** @type {UiFailure} */ (failure).message ?? "");
     } finally {
@@ -76,11 +90,20 @@ export function useAccountRefresh(reload) {
     }
   }
 
+  /** @param {Record<string, unknown>} options */
+  async function start(options) {
+    await launch("refresh", () => startRefresh({ fields, ...options }));
+  }
+
+  async function startPremium(ids) {
+    await launch("premium", () => startPremiumCheck({ ids }));
+  }
+
   async function cancel() {
     if (!job || job.done || pending) return;
     setPending(true);
     try {
-      await cancelRefresh(job.id);
+      await (kind === "premium" ? cancelPremiumCheck(job.id) : cancelRefresh(job.id));
     } catch (failure) {
       setError(/** @type {UiFailure} */ (failure).message ?? "");
     } finally {
@@ -89,7 +112,7 @@ export function useAccountRefresh(reload) {
   }
 
   const active = Boolean(job && !job.done);
-  return { job, pending, active, busy: pending || active, error, fields, setFields, start, cancel };
+  return { job, kind, pending, active, busy: pending || active, error, fields, setFields, start, startPremium, cancel };
 }
 
 /** @param {{ pause: Pause | null | undefined, onAcknowledged: () => Promise<void> | void }} props */
@@ -129,10 +152,17 @@ export function TelegramPause({ pause, onAcknowledged }) {
   );
 }
 
-/** @param {{ refresh: ReturnType<typeof useAccountRefresh>, selected: string[], list: AccountProfile[], blocked: boolean }} props */
-export function AccountRefresh({ refresh, selected, list, blocked }) {
-  const { active, busy, pending, job, error, fields, setFields, start, cancel } = refresh;
+/**
+ * @param {{
+ *   refresh: ReturnType<typeof useAccountRefresh>, selected: string[], list: AccountProfile[],
+ *   blocked: boolean, onGroupExport?: (() => void) | null,
+ * }} props
+ */
+export function AccountRefresh({ refresh, selected, list, blocked, onGroupExport }) {
+  const { active, busy, pending, job, kind, error, fields, setFields, start, startPremium, cancel } = refresh;
   const names = new Map(list.map(({ id, name }) => [id, name || id]));
+  const premium = kind === "premium";
+  const resultsTitle = premium ? `Результаты Premium (${job?.results.length ?? 0})` : `Результаты (${job?.results.length ?? 0})`;
   return (
     <div className="account-refresh">
       <div className="refresh-actions" role="group" aria-label="Обновление аккаунтов">
@@ -140,6 +170,12 @@ export function AccountRefresh({ refresh, selected, list, blocked }) {
         <button type="button" disabled={busy || blocked} onClick={() => start({ stale: true })}>Обновить устаревшие</button>
         {selected.length > 0 && <button type="button" disabled={busy || blocked} onClick={() => start({ ids: selected })}>
           Проверить выбранные ({selected.length})
+        </button>}
+        {selected.length > 0 && <button type="button" disabled={busy || blocked} onClick={() => startPremium(selected)}>
+          Проверить Premium выбранных ({selected.length})
+        </button>}
+        {selected.length > 0 && onGroupExport && <button type="button" disabled={busy} onClick={onGroupExport}>
+          Экспортировать выбранные в архив ({selected.length})
         </button>}
         {active && <button type="button" disabled={pending} onClick={cancel}>Остановить</button>}
       </div>
@@ -158,12 +194,14 @@ export function AccountRefresh({ refresh, selected, list, blocked }) {
         {active && job && <p>{job.results.length} из {job.total}
           {job.current && ` · ${job.current.name || job.current.id}`}
           {job.etaMs > 0 && ` · примерно ${Math.ceil(job.etaMs / 1000)} с`}</p>}
+        {active && <progress max={Math.max(1, job.total)} value={job.results.length}
+          aria-label={premium ? "Прогресс проверки Premium" : "Прогресс обновления"} />}
       </div>
-      {job?.done && <details>
-        <summary>Результаты ({job.results.length})</summary>
+      {job?.done && <details open={premium}>
+        <summary>{resultsTitle}</summary>
         <ul className="refresh-results">
           {job.results.map(({ id, state, reason, code }) => <li key={id}>
-            {names.get(id) || id} · {resultLabels[state]}{(reason || skippedLabels[code ?? ""]) ? ` · ${reason || skippedLabels[code ?? ""]}` : ""}
+            {names.get(id) || id} · {resultLabels[state]}{resultDetail({ state, reason, code })}
           </li>)}
         </ul>
       </details>}

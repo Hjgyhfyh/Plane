@@ -219,6 +219,12 @@ function serviceMessage(id, text, fields = {}) {
   return { raw: { _: "message", id, date: 958, message: text, peerId: { _: "peerUser", userId: 777000 }, ...fields } };
 }
 
+async function deleteAccount(plane, id) {
+  const profile = (await plane.api("accounts")).body.find((row) => row.id === id);
+  assert.ok(profile, `Account ${id} is missing`);
+  return plane.api("accounts/" + id, { method: "DELETE", data: { version: profile.sessionVersion } });
+}
+
 test("only the selected recent event reveals a value, and history stores only times and event types", async (t) => {
   const calls = [];
   const code = serviceMessage(17, "Login code: 7305942. Synthetic message.");
@@ -340,14 +346,19 @@ test("deleting accounts explicitly or through inactive cleanup removes their his
       enabled: true, events: [{ type: "login_code", receivedAt: 958_000 }],
     });
   }
-  assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  const versions = Object.fromEntries((await plane.api("accounts")).body.map(({ id, sessionVersion }) => [id, sessionVersion]));
+  assert.ok(versions["101"] && versions["102"] && versions["103"]);
+  assert.equal((await plane.api("accounts/101", { method: "DELETE", data: { version: versions["101"] } })).status, 204);
   assert.equal((await history(101)).status, 404);
   revoked = true;
   assert.equal((await read("102")).status, 401);
   assert.equal((await read("103")).status, 401);
   revoked = false;
-  assert.deepEqual((await plane.api("accounts/102/inactive", { method: "DELETE" })).body, { removed: ["102"] });
-  assert.deepEqual((await plane.api("accounts/inactive", { method: "DELETE" })).body, { removed: ["103"] });
+  assert.deepEqual((await plane.api("accounts/102/inactive", { method: "DELETE", data: { version: versions["102"] } })).body,
+    { removed: ["102"] });
+  assert.deepEqual((await plane.api("accounts/inactive", {
+    method: "DELETE", data: { accounts: [{ id: "103", version: versions["103"] }] },
+  })).body, { removed: ["103"], skipped: [] });
   for (const [id, number] of /** @type {[string, number][]} */ ([["101", 1], ["102", 2], ["103", 3]])) {
     const form = new FormData();
     form.append("session", blobOf(sessionFile({ number }).buffer), `fixture-${number}.session`);
@@ -666,7 +677,7 @@ test("deduplicates batches and aborts active SDK work when the account is delete
   assert.equal(job.id, copy.id);
   await eventually(() => sdkSignal);
   const current = (await plane.api("accounts/refresh/" + job.id)).body.current;
-  assert.equal((await plane.api("accounts/" + current.id, { method: "DELETE" })).status, 204);
+  assert.equal((await deleteAccount(plane, current.id)).status, 204);
   await plane.api("accounts/refresh/" + job.id, { method: "DELETE" });
   assert.equal(sdkSignal.aborted, true);
   resolveMe({ id: Number(current.id), firstName: "Late result", raw: {} });
@@ -761,7 +772,7 @@ test("does not restore a deleted account when a repeating import finishes late",
   const pending = plane.api("import/session", { method: "POST", data: form });
   try {
     await eventually(() => release);
-    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+    assert.equal((await deleteAccount(plane, "101")).status, 204);
   } finally {
     release?.();
   }
@@ -787,7 +798,7 @@ test("omits an already saved profile deleted while another file in the import is
   try {
     await eventually(() => release);
     assert.deepEqual((await plane.api("accounts")).body.map(({ id }) => id), ["101"]);
-    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+    assert.equal((await deleteAccount(plane, "101")).status, 204);
   } finally {
     release?.();
   }
@@ -810,7 +821,7 @@ test("does not restore a deleted account when phone verification finishes late",
   const pending = plane.api("phone/verify", { method: "POST", data: { id: login.id, value: "00000" } });
   try {
     await eventually(() => release);
-    assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+    assert.equal((await deleteAccount(plane, "101")).status, 204);
   } finally {
     release?.();
   }
@@ -826,7 +837,7 @@ test("sign-in uses the account versions from when the user requested the code", 
   const login = () => plane.api("phone/start", { method: "POST", data: { phone: "+12025550123" } });
   const verify = (id) => plane.api("phone/verify", { method: "POST", data: { id, value: "00000" } });
   const { body: first } = await login();
-  assert.equal((await plane.api("accounts/101", { method: "DELETE" })).status, 204);
+  assert.equal((await deleteAccount(plane, "101")).status, 204);
   assert.equal((await verify(first.id)).body.code, "SESSION_CHANGED");
   assert.deepEqual((await plane.api("accounts")).body, []);
   const { body: second } = await login();

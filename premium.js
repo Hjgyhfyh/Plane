@@ -86,7 +86,7 @@ export function premiumDateView(user) {
   const details = user?.premiumDetails;
   const knownDate = premiumDetailsDate(details);
   const rawManual = user?.premiumEndsOn;
-  const manual = isCalendarDate(rawManual) ? rawManual : null;
+  const manual = typeof rawManual === "string" && isCalendarDate(rawManual) ? rawManual : null;
   return {
     knownDate,
     manual,

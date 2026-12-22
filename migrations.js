@@ -129,6 +129,19 @@ const migrations = [splitAccountData, (db) => {
     .all().filter(({ premium_ends_on: date }) => !isCalendarDate(date));
   const clear = db.prepare("UPDATE account_local SET premium_ends_on = NULL, premium_source = NULL WHERE account_id = ?");
   for (const { account_id: id } of invalid) clear.run(id);
+}, (db) => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS folders (
+      id TEXT NOT NULL PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS account_folders (
+      account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS account_folders_folder ON account_folders(folder_id, account_id);
+  `);
 }];
 export const schemaVersion = migrations.length;
 

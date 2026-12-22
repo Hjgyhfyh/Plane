@@ -138,6 +138,12 @@ test("packaged Windows application opens an isolated catalogue at 125% and 150%"
 
       const prior = new URL("/api/accounts", page.url()).href;
       const exportUrl = new URL("/api/accounts/101/backup/session", page.url()).href;
+      const closedExport = await page.evaluate(async () => {
+        const response = await fetch("/api/accounts/101/backup/session", { method: "POST" });
+        return { status: response.status, type: response.headers.get("content-type") };
+      });
+      assert.equal(closedExport.status, 410);
+      assert.match(closedExport.type, /application\/json/);
       if (scale === 1.25) await lockVault(page);
       else await app.evaluate(({ powerMonitor }) => powerMonitor.emit("suspend"));
       await page.waitForURL(/\/locked\.html$/);

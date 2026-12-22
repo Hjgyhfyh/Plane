@@ -156,6 +156,7 @@ declare module "express" {
     put(path: string, ...handlers: RequestHandler[]): Router;
     patch(path: string, ...handlers: RequestHandler[]): Router;
     delete(path: string, ...handlers: RequestHandler[]): Router;
+    all(path: string, ...handlers: RequestHandler[]): Router;
   }
   export function Router(): Router;
   export function json(options?: { limit?: string | number }): RequestHandler;

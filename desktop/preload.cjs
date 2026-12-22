@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld("planeDesktop", {
   openReleases: () => ipcRenderer.invoke("plane:open-releases"),
   saveDiagnostics: () => ipcRenderer.invoke("plane:save-diagnostics"),
   protectLoginCodes: (/** @type {boolean} */ enabled) => ipcRenderer.invoke("plane:protect-login-codes", enabled),
+  exportSession: (/** @type {string} */ id, /** @type {string} */ format) =>
+    ipcRenderer.invoke("plane:export-session", id, format),
+  exportBackup: (/** @type {any} */ options) => ipcRenderer.invoke("plane:export-backup", options),
+  restoreBackup: (/** @type {string} */ password) => ipcRenderer.invoke("plane:restore-backup", password),
   vaultState: () => ipcRenderer.invoke("plane:vault-state"),
   unlock: (/** @type {string} */ password) => ipcRenderer.invoke("plane:unlock", password),
   recover: (/** @type {string} */ password) => ipcRenderer.invoke("plane:recover", password),

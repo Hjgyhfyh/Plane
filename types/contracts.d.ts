@@ -57,11 +57,13 @@ export interface AccountProfile {
   addedAt?: number;
   favorite?: boolean;
   notes?: string;
+  folderId?: string | null;
   tags?: string[];
   premiumEndsOn?: IsoDate | null;
   premiumEndsOnSource?: "manual" | null;
   sessionHealth?: SessionHealth | null;
   freshness?: Freshness;
+  sessionVersion?: string;
 }
 
 /** Сохранённая сессия и её версия для защиты от поздних ответов. */
@@ -179,9 +181,23 @@ export interface TelegramCredentials {
   apiHash: string;
 }
 
+/** Локальная папка аккаунтов Plane. */
+export interface Folder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+/** Результат версионированного удаления аккаунтов. */
+export interface RemovalResult {
+  removed: AccountId[];
+  skipped: Array<{ id: AccountId; reason: "changed" | "active" }>;
+}
+
 /** Публичный контракт локального хранилища аккаунтов. */
 export interface BackupStore {
   close(): void;
+  exportSnapshot(options?: any): any;
   credentials(): TelegramCredentials | undefined;
   saveCredentials(apiId: number, apiHash: string): unknown;
   setting(name: string): string | undefined;
@@ -212,13 +228,20 @@ export interface BackupStore {
   setUnknownPause(resumeAfter: number): unknown;
   initializeUnknownPause(resumeAfter: number): unknown;
   clearUnknownPause(now: number): { changes: number };
-  removeInactive(id?: AccountId): AccountId[];
+  removeInactive(entries: Array<{ id: AccountId; version: string }>): RemovalResult;
+  removeConfirmed(entries: Array<{ id: AccountId; version: string }>): RemovalResult;
   list(): AccountProfile[];
+  listFolders(): Folder[];
+  createFolder(name: unknown): Folder;
+  renameFolder(id: unknown, name: unknown): Folder;
+  deleteFolder(id: unknown): void;
+  setNotes(id: AccountId, notes: unknown): { id: AccountId; notes: string };
+  moveAccount(id: AccountId, folderId: unknown): { id: AccountId; folderId: string | null };
   profile(id: AccountId): AccountProfile | null;
   sessionEntry(id: AccountId): SessionEntry | undefined;
   sessionVersion(id: AccountId): string | undefined;
   session(id: AccountId): string | undefined;
-  remove(id: AccountId): { changes: number };
+  remove(id: AccountId, version?: string): { changes: number };
 }
 
 /** Запись обновления Plane из GitHub Releases. */

@@ -7,8 +7,10 @@ import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
+import { exportPlainSnapshot } from "./backup-database.js";
 import { validateTags } from "./filters.js";
 import { isCalendarDate } from "./premium.js";
+import { RequestError } from "./request-error.js";
 import { vaultPaths } from "./vault-paths.js";
 
 /**
@@ -51,12 +53,25 @@ export function bindBackups(db) {
 /** @param {SqliteDatabase} db @returns {BackupStore} */
 function accountStore(db) {
   const accountColumns = `a.id, a.profile, l.added_at, l.favorite, l.notes, l.premium_ends_on, l.premium_source,
-    st.health, st.freshness`;
+    f.folder_id, st.health, st.freshness, s.version AS session_version`;
   const accountTables = `FROM accounts a JOIN account_local l ON l.account_id = a.id
-    JOIN account_state st ON st.account_id = a.id`;
+    JOIN account_state st ON st.account_id = a.id
+    LEFT JOIN account_folders f ON f.account_id = a.id
+    JOIN account_sessions s ON s.account_id = a.id`;
   const getAccount = db.prepare(`SELECT ${accountColumns} ${accountTables} WHERE a.id = ?`);
   const allAccounts = db.prepare(`SELECT ${accountColumns} ${accountTables} ORDER BY l.added_at DESC, a.rowid DESC`);
   const getTags = db.prepare("SELECT tag FROM account_tags WHERE account_id = ? ORDER BY tag").pluck();
+  const folderColumns = "id, name, created_at AS createdAt";
+  const allFolders = db.prepare(`SELECT ${folderColumns} FROM folders ORDER BY created_at, rowid`);
+  const getFolder = db.prepare(`SELECT ${folderColumns} FROM folders WHERE id = ?`);
+  const folderNames = db.prepare("SELECT id, name FROM folders");
+  const insertFolder = db.prepare("INSERT INTO folders (id, name, created_at) VALUES (?, ?, ?)");
+  const renameFolderRow = db.prepare("UPDATE folders SET name = ? WHERE id = ?");
+  const removeFolderRow = db.prepare("DELETE FROM folders WHERE id = ?");
+  const assignFolder = db.prepare(`INSERT INTO account_folders (account_id, folder_id) VALUES (?, ?)
+    ON CONFLICT(account_id) DO UPDATE SET folder_id = excluded.folder_id`);
+  const unassignFolder = db.prepare("DELETE FROM account_folders WHERE account_id = ?");
+  const updateNotes = db.prepare("UPDATE account_local SET notes = ? WHERE account_id = ?");
   const readSession = db.prepare("SELECT session, version FROM account_sessions WHERE account_id = ?");
   const sessionVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
   const allSessionVersions = db.prepare("SELECT account_id, version FROM account_sessions");
@@ -165,10 +180,13 @@ function accountStore(db) {
   const initializeUnknownPause = db.prepare("UPDATE network_pauses SET resume_after = ? WHERE scope = 'global' AND resume_after = 0");
   const clearUnknownPause = db.prepare(`UPDATE network_pauses SET resume_after = NULL
     WHERE scope = 'global' AND resume_after <= ? AND (retry_at IS NULL OR retry_at <= ?)`);
-  const inactive = "id IN (SELECT account_id FROM account_state WHERE json_extract(health, '$.state') = 'inactive')";
-  const removeInactive = db.prepare(`DELETE FROM accounts WHERE ${inactive} RETURNING id`).pluck();
-  const removeOneInactive = db.prepare(`DELETE FROM accounts WHERE id = ? AND ${inactive} RETURNING id`).pluck();
+  const readRemovalTarget = db.prepare(`SELECT s.version AS version, json_extract(st.health, '$.state') AS state
+    FROM accounts a JOIN account_sessions s ON s.account_id = a.id
+    LEFT JOIN account_state st ON st.account_id = a.id WHERE a.id = ?`);
+  const readVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
   const remove = db.prepare("DELETE FROM accounts WHERE id = ?");
+  const removeVersioned = db.prepare(`DELETE FROM accounts WHERE id = ? AND
+    (SELECT version FROM account_sessions WHERE account_id = accounts.id) = ?`);
 
   let accountRevision = 0;
   let pendingWrites = 0;
@@ -192,12 +210,18 @@ function accountStore(db) {
     addedAt: row.added_at,
     favorite: Boolean(row.favorite),
     notes: row.notes,
+    folderId: row.folder_id ?? null,
     tags: getTags.all(row.id),
     premiumEndsOn: row.premium_ends_on,
     premiumEndsOnSource: row.premium_source,
     sessionHealth: row.health ? JSON.parse(row.health) : null,
     freshness: JSON.parse(row.freshness),
+    sessionVersion: row.session_version,
   });
+  const localProfileFields = new Set([
+    "notes", "folderId", "favorite", "tags", "addedAt", "premiumEndsOn", "premiumEndsOnSource", "sessionHealth", "freshness",
+    "sessionVersion",
+  ]);
   /**
    * @param {Partial<AccountProfile> & { id: string }} data
    * @param {string} session
@@ -206,8 +230,8 @@ function accountStore(db) {
    */
   function saveAccountTx(data, session, freshness, write) {
     const {
-      sessionHealth, premiumEndsOn, premiumEndsOnSource: _source,
-      notes: _notes, tags: _tags, favorite: _favorite, addedAt: _addedAt, freshness: _freshness, ...profile
+      sessionHealth, premiumEndsOn, premiumEndsOnSource: _source, sessionVersion: _version,
+      notes: _notes, folderId: _folderId, tags: _tags, favorite: _favorite, addedAt: _addedAt, freshness: _freshness, ...profile
     } = data;
     const oldSession = readSession.get(profile.id);
     if (write && !canSave(write, profile.id, oldSession?.version)) return null;
@@ -268,7 +292,10 @@ function accountStore(db) {
     const stored = readSession.get(id);
     if (!stored || stored.version !== version) return null;
     const current = getAccount.get(id);
-    updateStoredProfile.run(JSON.stringify({ ...JSON.parse(current.profile), ...fields }), Date.now(), id);
+    const telegramFields = Object.fromEntries(
+      Object.entries(fields ?? {}).filter(([name]) => !localProfileFields.has(name)),
+    );
+    updateStoredProfile.run(JSON.stringify({ ...JSON.parse(current.profile), ...telegramFields }), Date.now(), id);
     setState.run(id, health === undefined ? current.health : JSON.stringify(health),
       JSON.stringify({ ...JSON.parse(current.freshness), ...freshness }));
     return decode(getAccount.get(id));
@@ -295,8 +322,102 @@ function accountStore(db) {
     return row ? decode(row) : null;
   }).immediate;
 
+  function cleanFolderName(value) {
+    if (typeof value !== "string") throw new RequestError(400, "Введите название папки.");
+    const name = value.trim().normalize("NFC");
+    if (!name) throw new RequestError(400, "Введите название папки.");
+    if (/[\u0000-\u001f\u007f]/.test(name)) throw new RequestError(400, "Название папки не должно содержать переводы строк.");
+    if (Array.from(name).length > 60) throw new RequestError(400, "Название папки может быть до 60 символов.");
+    return name;
+  }
+  function assertUniqueFolder(name, exceptId = null) {
+    const key = name.toLowerCase();
+    for (const folder of folderNames.all()) {
+      if (folder.id !== exceptId && folder.name.trim().normalize("NFC").toLowerCase() === key) {
+        throw new RequestError(409, "Папка с таким названием уже есть.");
+      }
+    }
+  }
+  function listFolders() {
+    return allFolders.all().map((folder) => ({ ...folder }));
+  }
+  const createFolderTx = db.transaction((name) => {
+    assertUniqueFolder(name);
+    const folder = { id: randomUUID(), name, createdAt: Date.now() };
+    insertFolder.run(folder.id, folder.name, folder.createdAt);
+    return folder;
+  }).immediate;
+  function createFolder(value) {
+    return createFolderTx(cleanFolderName(value));
+  }
+  const renameFolderTx = db.transaction((id, name) => {
+    if (typeof id !== "string" || !getFolder.get(id)) throw new RequestError(404, "Папка не найдена.");
+    assertUniqueFolder(name, id);
+    renameFolderRow.run(name, id);
+    return { ...getFolder.get(id) };
+  }).immediate;
+  function renameFolder(id, value) {
+    const name = cleanFolderName(value);
+    return renameFolderTx(id, name);
+  }
+  function deleteFolder(id) {
+    if (typeof id !== "string" || removeFolderRow.run(id).changes === 0) {
+      throw new RequestError(404, "Папка не найдена.");
+    }
+  }
+  function setNotes(id, value) {
+    if (typeof value !== "string") throw new RequestError(400, "Заметка должна быть текстом.");
+    const note = value.replace(/\r\n?/g, "\n").trim();
+    if (note.includes("\u0000")) throw new RequestError(400, "Заметка содержит недопустимые символы.");
+    if (Array.from(note).length > 4000) throw new RequestError(400, "Заметка может быть до 4000 символов.");
+    if (updateNotes.run(note, id).changes === 0) throw new RequestError(404, "Аккаунт не найден.");
+    return { id, notes: note };
+  }
+  const moveAccountTx = db.transaction((id, folderId) => {
+    if (!getAccount.get(id)) throw new RequestError(404, "Аккаунт не найден.");
+    if (folderId === null) {
+      unassignFolder.run(id);
+      return { id, folderId: null };
+    }
+    if (typeof folderId !== "string" || !getFolder.get(folderId)) throw new RequestError(404, "Папка не найдена.");
+    assignFolder.run(id, folderId);
+    return { id, folderId };
+  }).immediate;
+  function moveAccount(id, folderId) {
+    if (folderId !== null && typeof folderId !== "string") {
+      throw new RequestError(400, "Укажите папку или снимите привязку.");
+    }
+    return moveAccountTx(id, folderId);
+  }
+
+  const applyConfirmedRemoval = db.transaction((entries, requireInactive) => {
+    const removed = [];
+    const skipped = [];
+    for (const { id, version } of entries) {
+      if (requireInactive) {
+        const current = readRemovalTarget.get(id);
+        if (!current || current.version !== version) {
+          skipped.push({ id, reason: "changed" });
+          continue;
+        }
+        if (current.state !== "inactive") {
+          skipped.push({ id, reason: "active" });
+          continue;
+        }
+      } else if (readVersion.get(id) !== version) {
+        skipped.push({ id, reason: "changed" });
+        continue;
+      }
+      remove.run(id);
+      removed.push(id);
+    }
+    rememberRemoval(removed);
+    return { removed, skipped };
+  }).immediate;
+
   return {
     close: () => db.close(),
+    exportSnapshot: (options) => exportPlainSnapshot(db, options),
     credentials: () => credentials.get(),
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
     setting: (name) => readSetting.get(name),
@@ -336,12 +457,21 @@ function accountStore(db) {
     setUnknownPause: (resumeAfter) => writeUnknownPause.run(resumeAfter),
     initializeUnknownPause: (resumeAfter) => initializeUnknownPause.run(resumeAfter),
     clearUnknownPause: (now) => clearUnknownPause.run(now, now),
-    removeInactive(id) {
-      const removed = id ? removeOneInactive.all(id) : removeInactive.all();
-      rememberRemoval(removed);
-      return removed;
+    removeInactive(entries) {
+      if (!Array.isArray(entries)) throw new TypeError("Укажите подтверждённые аккаунты.");
+      return applyConfirmedRemoval(entries, true);
+    },
+    removeConfirmed(entries) {
+      if (!Array.isArray(entries)) throw new TypeError("Укажите подтверждённые аккаунты.");
+      return applyConfirmedRemoval(entries, false);
     },
     list: () => allAccounts.all().map(decode),
+    listFolders,
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    setNotes,
+    moveAccount,
     profile(id) {
       const row = getAccount.get(id);
       return row ? decode(row) : null;
@@ -349,9 +479,9 @@ function accountStore(db) {
     sessionEntry: (id) => readSession.get(id),
     sessionVersion: (id) => sessionVersion.get(id),
     session: (id) => readSession.get(id)?.session,
-    remove(id) {
-      const result = remove.run(id);
-      rememberRemoval([id]);
+    remove(id, version) {
+      const result = version === undefined ? remove.run(id) : removeVersioned.run(id, version);
+      if (result.changes) rememberRemoval([id]);
       return result;
     },
   };
