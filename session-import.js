@@ -3,7 +3,7 @@ import { convertFromTdata, DC_MAPPING_PROD, Tdata } from "@mtcute/convert";
 import { RequestError } from "./request-error.js";
 
 export function readSession(file) {
-  const formatError = new RequestError(400, "Выберите SQLite-файл .session от Telethon или Pyrogram.");
+  const formatError = new RequestError(400, "SESSION_FORMAT");
   if (!file?.originalname.toLowerCase().endsWith(".session") ||
       file.buffer.subarray(0, 16).toString() !== "SQLite format 3\0") {
     throw formatError;
@@ -21,7 +21,7 @@ export function readSession(file) {
     ).get();
     const primaryDcs = Number.isInteger(row?.dc_id) && DC_MAPPING_PROD[row.dc_id];
     if (!primaryDcs || !Buffer.isBuffer(row.auth_key) || row.test_mode) {
-      throw new RequestError(400, "В файле нет активной сессии для основного сервера Telegram.");
+      throw new RequestError(400, "SESSION_PRIMARY_REQUIRED");
     }
     return { version: 3, primaryDcs, authKey: row.auth_key };
   } catch (error) {
@@ -34,7 +34,7 @@ export function readSession(file) {
 async function openTdata(files, passcode) {
   const entries = new Map(files.map((file) => [file.originalname.toLowerCase(), file.buffer]));
   if (!["key_datas", "key_data0", "key_data1"].some((name) => entries.has(name))) {
-    throw new RequestError(400, "Выберите папку tdata с файлом key_datas.");
+    throw new RequestError(400, "TDATA_KEY_MISSING");
   }
   const lookup = (path) => entries.get(path.split("/").at(-1).toLowerCase());
   try {
@@ -54,9 +54,9 @@ async function openTdata(files, passcode) {
     });
   } catch (error) {
     if (/invalid password/.test(error?.message)) {
-      throw new RequestError(400, "Укажите верный локальный код-пароль Telegram Desktop.");
+      throw new RequestError(400, "TDATA_PASSWORD_INVALID");
     }
-    throw new RequestError(400, "Не удалось прочитать папку tdata. Проверьте её содержимое.");
+    throw new RequestError(400, "TDATA_UNREADABLE");
   }
 }
 
@@ -64,7 +64,7 @@ export async function desktopSessions(files, passcode) {
   const tdata = await openTdata(files, passcode);
   const indices = [...new Set(tdata.keyData.order)];
   if (!indices.length || indices.length > 10 || indices.some((id) => !Number.isInteger(id) || id < 0 || id >= 10)) {
-    throw new RequestError(400, "В папке tdata нет корректного списка аккаунтов.");
+    throw new RequestError(400, "TDATA_ACCOUNTS_INVALID");
   }
   return indices.map((index) => async () => {
     try {
@@ -72,7 +72,7 @@ export async function desktopSessions(files, passcode) {
       if (!session.primaryDcs) throw new Error();
       return session;
     } catch {
-      throw new RequestError(400, "Проверьте, что в папке tdata есть файлы всех сессий.");
+      throw new RequestError(400, "TDATA_SESSION_MISSING");
     }
   });
 }

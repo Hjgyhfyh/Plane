@@ -1,16 +1,15 @@
 export class RequestError extends Error {
   /**
    * @param {number} status
-   * @param {string} message
-   * @param {{code?: string, retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}} [details]
+   * @param {string} code
+   * @param {Record<string, unknown>} [params]
+   * @param {string} [message]
    */
-  constructor(status, message, details = {}) {
+  constructor(status, code, params = {}, message = code) {
     super(message);
+    this.name = "RequestError";
     this.status = status;
-    this.code = details.code;
-    this.retryAt = details.retryAt;
-    this.scope = details.scope;
-    this.transient = details.transient;
-    this.resumeAfter = details.resumeAfter;
+    this.code = code;
+    this.params = params;
   }
 }

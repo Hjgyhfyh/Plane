@@ -1,13 +1,15 @@
-export const loginEventText = {
+// The templates are the single source for both the legacy helper functions and
+// the i18next resources (see i18n.js). Keys use {{...}} interpolation.
+export const loginEventTemplates = {
   ru: {
     tab: "Коды входа", group: "Раздел аккаунта", profile: "Профиль", list: "События входа",
     start: "Начать проверку", stop: "Остановить проверку", waiting: "Ждём события входа…", empty: "Событий пока нет.",
     instructions: "Проверяйте события входа на своём аккаунте.", hidden: "Проверка остановлена при скрытии окна.",
     login_code: "Код входа", new_login: "Новый вход", settings_changed: "Настройки входа изменены",
-    show: "Показать код", hide: "Скрыть код", showing: "Получаем код…", received: (age) => `Получено ${age}`,
+    show: "Показать код", hide: "Скрыть код", showing: "Получаем код…", received: "Получено {{age}}",
     desktopOnly: "Краткий показ кодов доступен в Plane для Windows.",
     protectionError: "Защита окна недоступна. Показывать коды нельзя.",
-    paused: "Telegram приостановил запросы.", pausedUntil: (date) => `Telegram приостановил запросы до ${date}.`,
+    paused: "Telegram приостановил запросы.", pausedUntil: "Telegram приостановил запросы до {{date}}.",
     inactive: "Сессия неактивна. Войдите заново.", missing: "Этот код больше недоступен в Plane.",
     failed: "Не удалось получить события входа. Проверка остановлена.",
     history: "Локальная история входов", historyOptIn: "Сохранять историю", historyEmpty: "История пуста.",
@@ -19,10 +21,10 @@ export const loginEventText = {
     start: "Start checking", stop: "Stop checking", waiting: "Waiting for sign-in events…", empty: "No sign-in events yet.",
     instructions: "Check sign-in events for your own account.", hidden: "Checking stopped when the window was hidden.",
     login_code: "Sign-in code", new_login: "New sign-in", settings_changed: "Sign-in settings changed",
-    show: "Show code", hide: "Hide code", showing: "Retrieving code…", received: (age) => `Received ${age}`,
+    show: "Show code", hide: "Hide code", showing: "Retrieving code…", received: "Received {{age}}",
     desktopOnly: "Codes can be shown briefly in Plane for Windows.",
     protectionError: "Window protection is unavailable. Codes cannot be shown.",
-    paused: "Telegram has paused requests.", pausedUntil: (date) => `Telegram has paused requests until ${date}.`,
+    paused: "Telegram has paused requests.", pausedUntil: "Telegram has paused requests until {{date}}.",
     inactive: "The session is inactive. Sign in again.", missing: "This code is no longer available in Plane.",
     failed: "Sign-in events could not be retrieved. Checking stopped.",
     history: "Local sign-in history", historyOptIn: "Keep history", historyEmpty: "The history is empty.",
@@ -35,10 +37,10 @@ export const loginEventText = {
     empty: "Aún no hay eventos de inicio de sesión.", instructions: "Consulta los eventos de inicio de sesión de tu propia cuenta.",
     hidden: "La comprobación se detuvo al ocultar la ventana.", login_code: "Código de inicio de sesión",
     new_login: "Nuevo inicio de sesión", settings_changed: "Se cambió la configuración de inicio de sesión",
-    show: "Mostrar código", hide: "Ocultar código", showing: "Obteniendo el código…", received: (age) => `Recibido ${age}`,
+    show: "Mostrar código", hide: "Ocultar código", showing: "Obteniendo el código…", received: "Recibido {{age}}",
     desktopOnly: "Puedes mostrar los códigos brevemente en Plane para Windows.",
     protectionError: "La protección de la ventana no está disponible. No se pueden mostrar los códigos.",
-    paused: "Telegram ha pausado las solicitudes.", pausedUntil: (date) => `Telegram ha pausado las solicitudes hasta el ${date}.`,
+    paused: "Telegram ha pausado las solicitudes.", pausedUntil: "Telegram ha pausado las solicitudes hasta el {{date}}.",
     inactive: "La sesión está inactiva. Vuelve a iniciar sesión.", missing: "Este código ya no está disponible en Plane.",
     failed: "No se pudieron consultar los eventos de inicio de sesión. Se detuvo la comprobación.",
     history: "Historial local de inicios de sesión", historyOptIn: "Guardar el historial", historyEmpty: "El historial está vacío.",
@@ -49,9 +51,9 @@ export const loginEventText = {
     tab: "登录事件", group: "账号选项", profile: "资料", list: "登录事件", start: "开始检查", stop: "停止检查",
     waiting: "正在等待登录事件…", empty: "暂无登录事件。", instructions: "请仅查看您自己账号的登录事件。",
     hidden: "窗口隐藏时已停止检查。", login_code: "登录验证码", new_login: "新的登录", settings_changed: "登录设置已更改",
-    show: "显示验证码", hide: "隐藏验证码", showing: "正在获取验证码…", received: (age) => `${age}收到`,
+    show: "显示验证码", hide: "隐藏验证码", showing: "正在获取验证码…", received: "{{age}}收到",
     desktopOnly: "可在 Windows 版 Plane 中短暂显示验证码。", protectionError: "窗口保护不可用，无法显示验证码。",
-    paused: "Telegram 已暂停请求。", pausedUntil: (date) => `Telegram 已暂停请求，直到 ${date}。`,
+    paused: "Telegram 已暂停请求。", pausedUntil: "Telegram 已暂停请求，直到 {{date}}。",
     inactive: "会话已失效，请重新登录。", missing: "此验证码在 Plane 中已不可用。", failed: "无法获取登录事件，已停止检查。",
     history: "本地登录历史", historyOptIn: "保留历史记录", historyEmpty: "没有历史记录。",
     historyInfo: "保留该账号最近 7 天内最多 100 条事件，仅保存时间和类型。关闭后将清除该账号的记录。",
@@ -59,6 +61,24 @@ export const loginEventText = {
   },
 };
 
+/** @param {string} text @param {Record<string, unknown>} params */
+const template = (text, params) => text.replace(/\{\{(\w+)\}\}/g, (match, name) =>
+  name in params ? String(params[name]) : match);
+
+/** @type {Record<string, any>} */
+export const loginEventText = Object.fromEntries(
+  Object.entries(loginEventTemplates).map(([locale, values]) => [locale, {
+    ...values,
+    received: (/** @type {string} */ age) => template(values.received, { age }),
+    pausedUntil: (/** @type {string} */ date) => template(values.pausedUntil, { date }),
+  }]),
+);
+
+/**
+ * @param {number} now
+ * @param {number} receivedAt
+ * @param {Intl.RelativeTimeFormat} relative
+ */
 export function loginEventAge(now, receivedAt, relative) {
   const seconds = Math.max(0, Math.floor((now - receivedAt) / 1_000));
   if (seconds < 60) return relative.format(-seconds, "second");

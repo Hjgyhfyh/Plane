@@ -17,7 +17,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
     let stop = null;
     for (const [index, account] of accounts.entries()) {
       if (job.controller.signal.aborted) {
-        stop = { code: "CANCELLED", reason: "Операция отменена." };
+        stop = { code: "CANCELLED", reason: "CANCELLED" };
       }
       if (stop) {
         job.results.push({ id: account.id, state: "skipped", ...stop });
@@ -30,7 +30,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
         result = await refresh(account, job.controller.signal);
       } catch (error) {
         result = {
-          state: "skipped", code: error.code ?? "CHECK_FAILED", reason: error.status ? error.message : "Проверка прервана.",
+          state: "skipped", code: error.code ?? "CHECK_FAILED", reason: error.code ?? "CHECK_INTERRUPTED",
           scope: error.scope ?? null, retryAt: error.retryAt ?? null, lastSuccessAt: account.lastSuccessAt,
         };
       }
@@ -38,7 +38,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
       if (result.scope === "global") {
         stop = { code: result.code, reason: result.reason, scope: result.scope, retryAt: result.retryAt };
       } else if (result.transient && ++failed >= maxBatchNetworkFailures) {
-        stop = { code: "GROUP_UNAVAILABLE", reason: "Проверка остановлена после трёх ошибок подключения." };
+        stop = { code: "GROUP_UNAVAILABLE", reason: "GROUP_UNAVAILABLE" };
       }
     }
     job.current = null;
@@ -48,7 +48,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
 
   function find(id) {
     const job = jobs.get(id);
-    if (!job) throw new RequestError(404, "Проверка не найдена.");
+    if (!job) throw new RequestError(404, "REFRESH_NOT_FOUND");
     return job;
   }
 
@@ -56,14 +56,14 @@ export function createRefreshJobs({ backups, queue, refresh }) {
     /** @param {any} [body] */
     start(body = {}) {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new RequestError(400, "Укажите аккаунты и поля для проверки.");
+        throw new RequestError(400, "REFRESH_INVALID");
       }
       const { ids, stale = false, fields = Object.keys(profileFields) } = body;
       if (typeof stale !== "boolean" ||
           (ids !== undefined && (!Array.isArray(ids) || !ids.length ||
             ids.some((id) => typeof id !== "string" || !/^\d{1,20}$/.test(id)))) ||
           !Array.isArray(fields) || fields.some((field) => typeof field !== "string" || !Object.hasOwn(profileFields, field))) {
-        throw new RequestError(400, "Укажите аккаунты и поля для проверки.");
+        throw new RequestError(400, "REFRESH_INVALID");
       }
       const chosen = [...new Set(["profile", ...fields])].sort();
       const selected = ids && new Set(ids);
@@ -94,7 +94,7 @@ export function createRefreshJobs({ backups, queue, refresh }) {
       ]);
       if (active && !active.done) {
         if (active.signature === snapshot) return view(active);
-        throw new RequestError(409, "Состав, версии сессий или поля проверки изменились. Дождитесь завершения текущей проверки и повторите.");
+        throw new RequestError(409, "REFRESH_BUSY");
       }
       const job = {
         id: randomUUID(), signature: snapshot, controller: new AbortController(), total: accounts.length + results.length,

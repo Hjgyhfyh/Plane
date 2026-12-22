@@ -1,3 +1,33 @@
+const renewalPattern = /\b(?:renews?|renewal|next (?:payment|billing)|se renueva|renovaci[oó]n)\b|продл|следующ.{0,12}плат[её]ж|续订|下次扣款/giu;
+const expiryPattern = /\b(?:ends?|expires?|until|caduca|vence|expira|vencimiento)\b|действует до|истекает|заканчивается|до окончания|到期|截止/giu;
+
+/** @param {string} text @param {number} index @param {number} [length] */
+function clauseBefore(text, index, length = 28) {
+  const start = Math.max(0, index - length);
+  const before = text.slice(start, index);
+  const boundary = Math.max(...[".", "!", "?", ";", ":", ",", "，", "。", "！", "？", "；", "：", "\n"]
+    .map((mark) => before.lastIndexOf(mark)));
+  return before.slice(boundary + 1);
+}
+
+/** @param {string} text @param {number} index */
+function negated(text, index) {
+  const before = clauseBefore(text, index);
+  return /(?:\b(?:not|never|no|without|cannot|can't|won't|doesn't|don't|isn't|aren't|wasn't|weren't)\b|n['’]t\b)/iu.test(before) ||
+    /(?<![\p{L}])(?:не|нет|без|никогда)(?![\p{L}])/iu.test(before) ||
+    /(?:\bno\b|\bnunca\b|\bsin\b)/iu.test(before) ||
+    /(?:不会|不再|不可|不能|不|未|没|无)/u.test(before);
+}
+
+/** @param {RegExp} pattern @param {string} text */
+function unnegatedMatch(pattern, text) {
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    if (!negated(text, match.index)) return true;
+  }
+  return false;
+}
+
 /**
  * @param {{periodOptions: {current?: boolean, months: number}[],
  *   statusText: string, statusEntities: {_ : string, offset: number, length: number, date?: number}[]}} promo
@@ -15,8 +45,8 @@ export function premiumDetails(promo, active) {
   if (status && dates.length === 1) {
     const entity = dates[0];
     const context = promo.statusText.slice(Math.max(0, entity.offset - 64), entity.offset + entity.length + 36);
-    const renewal = /\b(?:renews?|renewal|next (?:payment|billing)|se renueva|renovaci[oó]n)\b|продл|следующ.{0,12}плат[её]ж|续订|下次扣款/iu.test(context);
-    const expiry = /\b(?:ends?|expires?|until|caduca|vence|expira|vencimiento)\b|действует до|истекает|заканчивается|до окончания|到期|截止/iu.test(context);
+    const renewal = unnegatedMatch(renewalPattern, context);
+    const expiry = unnegatedMatch(expiryPattern, context);
     if (renewal !== expiry && entity.date !== undefined) {
       date = { timestamp: entity.date * 1000, kind: renewal ? "renewal" : "expiry" };
     }

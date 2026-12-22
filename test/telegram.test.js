@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { tl } from "@mtcute/core";
 import { readStringSession, writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
+import { i18next, refreshResultDetail } from "../i18n.js";
 import { loginHistoryWindow } from "../login-events.js";
 import { schemaVersion } from "../migrations.js";
 import { startPlane } from "../plane-server.js";
@@ -645,6 +646,24 @@ test("does not merge refresh-all when an account is added while the batch is act
     [["101", "updated"], ["102", "updated"]]);
 });
 
+test("a Premium flood wait uses the FLOOD_PREMIUM_WAIT code and skips further refreshes", async (t) => {
+  const calls = [];
+  const plane = await setup(t, 1, fakeTelegram(calls, (method) => {
+    if (method === "getMe") throw new tl.RpcError(420, "FLOOD_PREMIUM_WAIT_30");
+  }));
+  const job = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  const first = (await plane.done(job.id)).results[0];
+  assert.equal(first.state, "failed");
+  assert.equal(first.code, "FLOOD_PREMIUM_WAIT");
+  assert.equal(first.retryAt, plane.now() + 30_000);
+  const paused = await plane.refresh({ ids: ["101"], fields: ["profile"] });
+  const skipped = (await plane.done(paused.id)).results[0];
+  assert.equal(skipped.state, "skipped");
+  assert.equal(skipped.code, "FLOOD_PREMIUM_WAIT");
+  assert.equal(skipped.reason, "FLOOD_PREMIUM_WAIT");
+  assert.equal(calls.filter((method) => method === "getMe").length, 1);
+});
+
 test("deduplicates batches and aborts active SDK work when the account is deleted", async (t) => {
   const calls = [];
   let sdkSignal;
@@ -692,7 +711,11 @@ test("refreshes stale fields only and refuses an unexpected Telegram ID", async 
     if (method === "getMe" && mismatch) return { id: 987, firstName: "Wrong ID", raw: {} };
   }));
   const stale = await plane.refresh({ ids: ["101"], fields: ["stars", "twoFactor"], stale: true });
-  assert.equal((await plane.done(stale.id)).results[0].state, "updated");
+  const updated = (await plane.done(stale.id)).results[0];
+  assert.equal(updated.state, "updated");
+  assert.equal("code" in updated, false);
+  assert.equal("reason" in updated, false);
+  assert.equal(refreshResultDetail(updated.code, updated.reason, i18next.getFixedT("en")), "");
   assert.deepEqual(calls, ["open", "getMe", "payments.getStarsStatus", "close"]);
   const fresh = await plane.refresh({ ids: ["101"], fields: ["stars", "twoFactor"], stale: true });
   assert.equal((await plane.done(fresh.id)).results[0].code, "FRESH");
@@ -982,7 +1005,7 @@ test("shares identical SDK work until the last subscriber cancels", async (t) =>
     const b = queue.run({ key: "shared", target: "fixture" }, work);
     await eventually(() => complete);
     first.abort(interrupted());
-    await assert.rejects(a, /отменена/);
+    await assert.rejects(a, { code: "CANCELLED" });
     complete("done");
     assert.equal(await b, "done");
     assert.equal(executions, 1);

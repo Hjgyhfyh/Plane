@@ -1,3 +1,12 @@
+function requestError(result, status) {
+  const raw = result?.code ?? result?.error;
+  const code = typeof raw === "string" && raw ? raw : "UNKNOWN_ERROR";
+  const error = new Error(code);
+  return Object.assign(error, {
+    status, code, params: result?.params, retryAt: result?.retryAt, scope: result?.scope,
+  });
+}
+
 export async function post(path, body) {
   const isForm = body instanceof FormData;
   const response = await fetch("/api/" + path, {
@@ -7,11 +16,7 @@ export async function post(path, body) {
   });
   if (response.status === 204) return;
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(result.error || "Не удалось связаться с Plane.");
-    Object.assign(error, { status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope });
-    throw error;
-  }
+  if (!response.ok) throw requestError(result, response.status);
   return result;
 }
 
@@ -19,8 +24,7 @@ async function accountRequest(path = "", options) {
   const response = await fetch("/api/accounts" + path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(body.error || "Не удалось связаться с локальным хранилищем Plane."),
-      { status: response.status, code: body.code, retryAt: body.retryAt, scope: body.scope });
+    throw requestError(body, response.status);
   }
   return response;
 }

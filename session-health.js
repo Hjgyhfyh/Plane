@@ -1,15 +1,5 @@
-const inactiveReasons = {
-  SESSION_REVOKED: "Сессия отозвана в Telegram. Войдите заново.",
-  SESSION_EXPIRED: "Срок действия сессии истёк. Войдите заново.",
-  AUTH_KEY_UNREGISTERED: "Telegram больше не распознаёт ключ этой сессии.",
-  AUTH_KEY_INVALID: "Telegram считает ключ сессии недействительным.",
-  AUTH_KEY_DUPLICATED: "Telegram аннулировал ключ сессии из-за одновременного использования.",
-  USER_DEACTIVATED: "Аккаунт удалён или деактивирован в Telegram.",
-  USER_DEACTIVATED_BAN: "Аккаунт заблокирован Telegram.",
-};
-
 export function inactiveSession(error) {
   const text = [error?.code, error?.text, error?.message].filter(Boolean).join(" ");
   const code = text.match(/\b(?:SESSION_REVOKED|SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|AUTH_KEY_DUPLICATED|USER_DEACTIVATED(?:_BAN)?)\b/)?.[0];
-  return code ? { state: "inactive", code, reason: inactiveReasons[code] } : null;
+  return code ? { state: "inactive", code, reason: code } : null;
 }

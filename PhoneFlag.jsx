@@ -1,11 +1,16 @@
-import React from "react";
+import React, { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { AsYouType, getCountries, getCountryCallingCode } from "libphonenumber-js";
 import * as flags from "country-flag-icons/react/3x2";
 
 const countriesByCallingCode = Map.groupBy(getCountries(), (country) => getCountryCallingCode(country));
-const countryNames = new Intl.DisplayNames("ru", { type: "region" });
 
 export function PhoneFlag({ phone }) {
+  const { i18n } = useTranslation();
+  const countryNames = useMemo(
+    () => new Intl.DisplayNames(i18n.resolvedLanguage || i18n.language || "ru", { type: "region" }),
+    [i18n.resolvedLanguage, i18n.language],
+  );
   const parsed = new AsYouType();
   parsed.input(phone.trim());
   const candidates = countriesByCallingCode.get(parsed.getCallingCode());

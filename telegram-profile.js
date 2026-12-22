@@ -17,7 +17,7 @@ export function sessionStatus(previous, now, success, failure) {
       code: inactive?.code ?? failure.code ?? "CHECK_FAILED",
       retryAt: failure.retryAt ?? null,
       scope: failure.scope ?? null,
-      reason: inactive?.reason ?? failure.message,
+      reason: inactive?.reason ?? failure.code ?? "CHECK_FAILED",
     }),
   };
 }
@@ -31,9 +31,9 @@ export async function getProfile(client, context, { expectedId, readPrevious, fi
   const read = (action) => context.read((options) => action(client.withParams(options), options));
   const me = await read((sdk) => sdk.getMe());
   const id = String(me.id);
-  if (me.isBot) throw new RequestError(400, "Выберите сессию личного аккаунта Telegram.");
+  if (me.isBot) throw new RequestError(400, "BOT_SESSION");
   if (!/^\d+$/.test(id) || (expectedId && id !== expectedId)) {
-    throw new TelegramFailure(409, "PROFILE_MISMATCH", "Сессия принадлежит другому аккаунту.");
+    throw new TelegramFailure(409, "PROFILE_MISMATCH");
   }
   const previous = readPrevious(id);
   const checkedAt = context.now();
@@ -59,7 +59,7 @@ export async function getProfile(client, context, { expectedId, readPrevious, fi
   if (fields.includes("stars")) {
     steps.push(["stars", async () => {
       const { balance } = await read((sdk) => sdk.call({ _: "payments.getStarsStatus", peer: { _: "inputPeerSelf" } }));
-      if (balance?._ !== "starsAmount") throw new RequestError(502, "Баланс Stars недоступен.");
+      if (balance?._ !== "starsAmount") throw new RequestError(502, "STARS_UNAVAILABLE");
       profile.stars = { amount: balance.amount.toString(), nanos: balance.nanos };
     }]);
   }
@@ -81,7 +81,7 @@ export async function getProfile(client, context, { expectedId, readPrevious, fi
       const bytes = await read((sdk, options) => sdk.downloadChunk({
         ...options, location, offset: 0, limit: 1024 * 1024,
       }));
-      if (!bytes.length) throw new RequestError(502, "Не удалось загрузить фото профиля.");
+      if (!bytes.length) throw new RequestError(502, "PHOTO_UNAVAILABLE");
       profile.photoId = photoId;
       profile.photo = "data:image/jpeg;base64," + Buffer.from(bytes).toString("base64");
     }]);

@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("planeDesktop", {
   vaultState: () => ipcRenderer.invoke("plane:vault-state"),
   unlock: (password) => ipcRenderer.invoke("plane:unlock", password),
   recover: (password) => ipcRenderer.invoke("plane:recover", password),
+  setLocale: (locale) => ipcRenderer.invoke("plane:set-locale", locale),
   onMaximized(callback) {
     const listener = (_, maximized) => callback(maximized);
     ipcRenderer.on("plane:maximized", listener);

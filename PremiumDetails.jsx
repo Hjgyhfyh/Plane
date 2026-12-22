@@ -1,27 +1,33 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { CalendarDays, Check, Sparkles, X } from "lucide-react";
-import { post } from "./profiles.js";
 import { daysUntil } from "./catalog-values.js";
-import { formatPremiumDate, premiumDateView } from "./premium.js";
-
-const monthsLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "month", unitDisplay: "long" });
-const daysLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
+import { failureMessage } from "./i18n.js";
+import { premiumDateView } from "./premium.js";
+import { post } from "./profiles.js";
 
 export function PremiumDetails({ user, onProfileChange }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || i18n.language || "ru";
+  const formatters = useMemo(() => ({
+    date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric" }),
+    months: new Intl.NumberFormat(locale, { style: "unit", unit: "month", unitDisplay: "long" }),
+    days: new Intl.NumberFormat(locale, { style: "unit", unit: "day", unitDisplay: "long" }),
+  }), [locale]);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
 
   async function save(date) {
     if (saving) return;
     setSaving(true);
-    setError("");
+    setError(null);
     try {
       await post(`accounts/${user.id}/premium-end`, { date });
       onProfileChange(user.id, "premiumEndsOn", date);
       setEditing(false);
     } catch (failure) {
-      setError(failure instanceof TypeError ? "Не удалось связаться с Plane." : failure.message);
+      setError(failure);
     } finally {
       setSaving(false);
     }
@@ -29,27 +35,30 @@ export function PremiumDetails({ user, onProfileChange }) {
 
   const details = user.premiumDetails;
   const active = user.premium;
-  const { knownDate, manual, hasManual, date, prefix: datePrefix } = premiumDateView(user);
+  const { knownDate, manual, hasManual, date } = premiumDateView(user);
   const days = date ? daysUntil(date) : null;
-  const dateText = formatPremiumDate(date);
+  const dateText = date && Number.isFinite(date.getTime()) ? formatters.date.format(date) : null;
+  const datePrefix = knownDate
+    ? (details?.date?.kind === "renewal" ? t("premium.renewal") : t("premium.expiry"))
+    : t("premium.manual");
 
   return (
     <div className="premium-row">
       <dt><Sparkles className={active ? "premium-sparkles" : undefined} aria-hidden="true" />Premium</dt>
       <dd className={active ? "premium-active" : undefined}>
-        {active ? "Активен" : "Нет подписки"}
+        {active ? t("premium.active") : t("premium.inactive")}
       </dd>
       {active && (
         <dd className="premium-detail">
           {dateText && (
             <div className="premium-date-line">
               <span>{datePrefix} {dateText}</span>
-              <span>{days > 0 ? daysLabel.format(days) : days === 0 ? "Сегодня" : "Дата прошла"}</span>
+              <span>{days > 0 ? formatters.days.format(days) : days === 0 ? t("premium.today") : t("premium.passed")}</span>
             </div>
           )}
-          {details?.months && <p>Период подписки · {monthsLabel.format(details.months)}</p>}
+          {details?.months && <p>{t("premium.period")} · {formatters.months.format(details.months)}</p>}
           {details?.status && !knownDate && <p>{details.status}</p>}
-          {!dateText && !details?.months && !details?.status && <p>Срок недоступен</p>}
+          {!dateText && !details?.months && !details?.status && <p>{t("premium.unavailable")}</p>}
           {!knownDate && (
             editing ? (
               <form className="premium-date-form" onSubmit={(event) => {
@@ -57,21 +66,21 @@ export function PremiumDetails({ user, onProfileChange }) {
                 const value = new FormData(event.currentTarget).get("date");
                 if (value) void save(value);
               }}>
-                <input type="date" name="date" aria-label="Дата окончания Premium" defaultValue={manual || ""} required />
-                <button type="submit" disabled={saving} aria-label="Сохранить дату"><Check aria-hidden="true" /></button>
-                <button type="button" disabled={saving} aria-label="Отменить" onClick={() => setEditing(false)}>
+                <input type="date" name="date" aria-label={t("premium.endDateAria")} defaultValue={manual || ""} required />
+                <button type="submit" disabled={saving} aria-label={t("premium.saveDate")}><Check aria-hidden="true" /></button>
+                <button type="button" disabled={saving} aria-label={t("premium.cancelDate")} onClick={() => setEditing(false)}>
                   <X aria-hidden="true" />
                 </button>
                 {hasManual && <button className="premium-date-clear" type="button" disabled={saving}
-                  onClick={() => save(null)}>Убрать дату</button>}
+                  onClick={() => save(null)}>{t("premium.removeDate")}</button>}
               </form>
             ) : (
-              <button type="button" className="premium-date-button" onClick={() => { setError(""); setEditing(true); }}>
-                <CalendarDays aria-hidden="true" />{hasManual ? "Изменить дату" : "Указать дату"}
+              <button type="button" className="premium-date-button" onClick={() => { setError(null); setEditing(true); }}>
+                <CalendarDays aria-hidden="true" />{hasManual ? t("premium.editDate") : t("premium.setDate")}
               </button>
             )
           )}
-          {error && <p className="form-error" role="alert">{error}</p>}
+          {error && <p className="form-error" role="alert">{failureMessage(error, t)}</p>}
         </dd>
       )}
     </div>

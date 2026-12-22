@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   Plus,
@@ -30,8 +31,8 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
+import { applyLocale, failureMessage, hasTextKey } from "./i18n.js";
 import { languages, validLanguage } from "./language.js";
-import { loginEventText } from "./login-event-text.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
@@ -57,11 +58,12 @@ import {
 } from "./profiles.js";
 
 function Username({ user }) {
+  const { t } = useTranslation();
   return (
     <span className="account-username">
       <span>{user.username ? "@" + user.username : user.id}</span>
       {user.premium && (
-        <svg className="premium-star" viewBox="0 0 24 24" role="img" aria-label="Telegram Premium">
+        <svg className="premium-star" viewBox="0 0 24 24" role="img" aria-label={t("accounts.premiumAria")}>
           <path d="M10.9 2.8a1.2 1.2 0 0 1 2.2 0l2.4 5.3 5.8.7a1.2 1.2 0 0 1 .7 2.1l-4.3 3.9 1.2 5.8a1.2 1.2 0 0 1-1.8 1.3L12 19l-5.1 2.9a1.2 1.2 0 0 1-1.8-1.3l1.2-5.8L2 10.9a1.2 1.2 0 0 1 .7-2.1l5.8-.7Z" />
         </svg>
       )}
@@ -71,12 +73,16 @@ function Username({ user }) {
 
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
-const errorMessage = (error) => error instanceof TypeError
-  ? "Не удалось связаться с Plane."
-  : error?.message || "Не удалось выполнить действие.";
 const triOptions = [["any", "Все"], ["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]];
 const sessionOptions = [["any", "Все"], ["active", "Активна"], ["inactive", "Неактивна"], ["unknown", "Нет данных"]];
 const freshnessOptions = [["any", "Все"], ["fresh", "За 24 ч"], ["stale", "Более 24 ч"], ["unknown", "Нет данных"]];
+
+function sessionIssue(health, t) {
+  if (!health) return "";
+  if (health.code && hasTextKey(t, `errors.${health.code}`)) return t(`errors.${health.code}`);
+  if (health.reason && hasTextKey(t, `errors.${health.reason}`)) return t(`errors.${health.reason}`);
+  return health.reason || health.code || "";
+}
 
 function PlaneBrand() {
   return (
@@ -105,6 +111,7 @@ function Avatar({ user }) {
   );
 }
 export function Accounts({ configured: initialConfigured, pause, initialLocale, onPauseAcknowledged }) {
+  const { t, i18n } = useTranslation();
   const desktop = Boolean(window.planeDesktop);
   const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
   const [savingLanguage, setSavingLanguage] = useState(false);
@@ -134,8 +141,19 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [dragging, setDragging] = useState(false);
   const [dialogDragging, setDialogDragging] = useState(false);
   const [importedRows, setImportedRows] = useState(null);
+  const dragDepth = useRef(0);
   const animationTimer = useRef(null);
   const [guard] = useState(createRequestGuard);
+  const dateTime = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
+    [locale],
+  );
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = t("accounts.title");
+    window.planeDesktop?.setLocale?.(locale);
+    void applyLocale(locale);
+  }, [locale, i18n.resolvedLanguage]);
   const visible = filterAccounts(list, { query, premiumOnly, filters, sort });
   const activeFilterCount = countActiveFilters({ query, premiumOnly, filters });
   const tagOptions = Array.from(new Set([
@@ -178,7 +196,6 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const user = selectedProfile(visible, selected);
   const id = user?.id;
   const tab = codesFor === id ? "codes" : "profile";
-  const loginText = loginEventText[locale];
   const lastSuccess = user?.sessionHealth?.lastSuccessAt ??
     (user?.sessionHealth?.state === "active" ? user.sessionHealth.checkedAt : null);
   useEffect(() => {
@@ -216,7 +233,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       await navigator.clipboard.writeText(value);
       toast(confirmation);
     } catch {
-      toast("Копирование недоступно");
+      toast(t("accounts.copyUnavailable"));
     }
   }
   useEffect(() => {
@@ -224,7 +241,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     guard.run(() => listProfiles()).then((result) => {
       if (!active) return;
       if (result.ok) set(result.value);
-      else if (!result.stale) toast(result.error?.message);
+      else if (!result.stale) toast(failureMessage(result.error, t));
     }).finally(() => {
       if (active) setLoading(false);
     });
@@ -233,7 +250,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       clearTimeout(timer.current);
       clearTimeout(animationTimer.current);
     };
-  }, [guard]);
+  }, [guard, t]);
   function modal(m, files = null) {
     say("");
     setCodesFor(null);
@@ -254,7 +271,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     animationTimer.current = setTimeout(() => setImportedRows(null), 1200);
     if (keepOpen) return;
     dialog.current.close();
-    toast(skipped ? `Добавлено: ${profiles.length}. Пропущено: ${skipped}.` : `Добавлено: ${profiles.length}`);
+    toast(skipped
+      ? t("accounts.addedSkipped", { count: profiles.length, skipped })
+      : t("accounts.added", { count: profiles.length }));
   }
   async function dropFiles(event, insideDialog = false) {
     if (!hasFiles(event)) return;
@@ -265,11 +284,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     if (!configured || busy || (insideDialog ? mode !== "add" : dialog.current.open)) return;
     try {
       const files = await droppedBackups(event.dataTransfer);
-      if (!files.length) throw new Error("Перетащите .session, ZIP или папку tdata.");
+      if (!files.length) throw Object.assign(new Error("DROP_NO_FILES"), { code: "DROP_NO_FILES" });
       if (insideDialog && dialog.current.open) setInitialFiles(files);
       else if (!insideDialog && !dialog.current.open) modal("add", files);
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
     }
   }
   async function exportAccount(format) {
@@ -277,7 +296,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     try {
       await downloadBackup(id, format);
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
     } finally {
       setBackup(null);
     }
@@ -296,14 +315,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       if (quickId || mode === "remove-inactive") {
         const { removed } = await deleteInactive(quickId);
         removeRows(removed);
-        toast(`Удалено: ${removed.length}`);
+        toast(t("accounts.removed", { count: removed.length }));
       } else {
         await deleteProfile(id);
         removeRows([id]);
       }
       if (!quickId) dialog.current.close();
     } catch (error) {
-      toast(error.message);
+      toast(failureMessage(error, t));
     } finally {
       setBusy(false);
     }
@@ -323,7 +342,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     try {
       const result = await filtersStore.persist(next);
       if (!result.ok) {
-        toast(errorMessage(result.error));
+        toast(failureMessage(result.error, t));
         return false;
       }
       return true;
@@ -373,7 +392,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       const profile = await saveFavorite(accountId, next);
       changeProfile(accountId, "favorite", Boolean(profile?.favorite));
     } catch (error) {
-      toast(errorMessage(error));
+      toast(failureMessage(error, t));
     } finally {
       setSavingFavorite(false);
     }
@@ -387,7 +406,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       changeProfile(accountId, "tags", Array.isArray(profile?.tags) ? profile.tags : nextTags);
       return true;
     } catch (error) {
-      toast(errorMessage(error));
+      toast(failureMessage(error, t));
       return false;
     } finally {
       setSavingTags(false);
@@ -417,31 +436,32 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     const current = Array.isArray(user.tags) ? user.tags : [];
     await updateTags(current.filter((item) => item !== tag));
   }
-  const language = languages.find((entry) => entry.locale === locale);
   async function changeLanguage(event) {
     const next = event.target.value;
     setSavingLanguage(true);
     try {
       await post("preferences/language", { locale: next });
       setLocale(next);
+      await applyLocale(next);
     } catch {
-      toast(language.saveError);
+      toast(t("language.saveError"));
     } finally {
       setSavingLanguage(false);
     }
   }
   const settings = (
     <div className="app-tools">
-      <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
-        onChange={changeLanguage} disabled={savingLanguage}>
+      <select className="app-language" lang={locale} aria-label={t("language.label")} title={t("language.label")}
+        value={locale} onChange={changeLanguage} disabled={savingLanguage}>
         {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
       </select>
       {configured && (
-        <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
-          title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
+        <button type="button" className="api-settings-button" aria-label={t("api.settingsTitle")}
+          title={t("api.settingsTitle")} onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
       )}
     </div>
   );
+  const issue = sessionIssue(user?.sessionHealth, t);
   return (
     <>
       <main className="plane-window" aria-busy={loading}
@@ -470,13 +490,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         {!configured ? (
           <div className="welcome api-welcome">
             <div className="setup-icon"><KeyRound aria-hidden="true" /></div>
-            <h1>Подключить Telegram</h1>
+            <h1>{t("accounts.connectTelegram")}</h1>
             <ApiSettings onSaved={() => setConfigured(true)} />
             {pauseNotice}
           </div>
         ) : loading ? (
           <div className="welcome">
-            <p>Загрузка аккаунтов…</p>
+            <p>{t("accounts.loading")}</p>
           </div>
         ) : !list.length ? (
           <div className="welcome">
@@ -492,14 +512,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <path d="M67 119 73 86 109 88Z" fill="#444" />
               <path d="M73 86 151 9 120 127Z" fill="url(#wing)" />
             </svg>
-            <h1>Аккаунты Telegram</h1>
+            <h1>{t("accounts.title")}</h1>
             {pauseNotice}
             <button className="primary" onClick={() => modal("add")}>
               <Plus />
-              Добавить аккаунт
+              {t("accounts.add")}
             </button>
             <button className="welcome-import" type="button" onClick={() => modal("add", [])}>
-              <UploadCloud aria-hidden="true" />Импортировать файлы
+              <UploadCloud aria-hidden="true" />{t("accounts.importFiles")}
             </button>
           </div>
         ) : (
@@ -507,16 +527,16 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
             <aside>
               {desktop && <div className="sidebar-brand"><PlaneBrand />{settings}</div>}
               <div className="accounts-heading">
-                <h1>Аккаунты <small>{list.length}</small></h1>
+                <h1>{t("accounts.heading")} <small>{list.length}</small></h1>
                 <button type="button" className="purge-inactive" disabled={!inactiveCount || busy}
-                  aria-label="Удалить все неактивные сессии" title="Удалить все неактивные сессии"
+                  aria-label={t("accounts.purgeInactive")} title={t("accounts.purgeInactive")}
                   onClick={() => modal("remove-inactive")}><Trash2 aria-hidden="true" /></button>
               </div>
               <div className="search">
                 <Search size={17} />
                 <input
-                  aria-label="Поиск аккаунтов"
-                  placeholder="Имя, @ник или ID"
+                  aria-label={t("accounts.searchLabel")}
+                  placeholder={t("accounts.searchPlaceholder")}
                   value={query}
                   onChange={(e) => {
                     search(e.target.value);
@@ -534,7 +554,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   }}
                 />
                 {query && (
-                  <button aria-label="Очистить" onClick={() => search("")}>
+                  <button aria-label={t("accounts.clearSearch")} onClick={() => search("")}>
                     <X />
                   </button>
                 )}
@@ -542,22 +562,22 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <div className="account-list-controls">
                 <label className="account-sort">
                   <ArrowDownWideNarrow aria-hidden="true" />
-                  <select aria-label="Сортировка аккаунтов" value={sort} onChange={(event) => {
+                  <select aria-label={t("accounts.sortLabel")} value={sort} onChange={(event) => {
                     setSort(event.target.value);
                     nav.current.scrollTop = 0;
                   }}>
-                    <option value="recent">Сначала новые</option>
-                    <option value="oldest">Сначала старые</option>
-                    <option value="az">По имени А–Я</option>
-                    <option value="za">По имени Я–А</option>
-                    <option value="stars">По балансу Stars</option>
+                    <option value="recent">{t("accounts.sortRecent")}</option>
+                    <option value="oldest">{t("accounts.sortOldest")}</option>
+                    <option value="az">{t("accounts.sortAz")}</option>
+                    <option value="za">{t("accounts.sortZa")}</option>
+                    <option value="stars">{t("accounts.sortStars")}</option>
                   </select>
                 </label>
                 <button className="premium-filter" type="button" aria-pressed={premiumOnly}
-                  aria-label="Только Premium" onClick={() => {
+                  aria-label={t("accounts.premiumOnlyAria")} onClick={() => {
                     setPremiumOnly(!premiumOnly);
                     nav.current.scrollTop = 0;
-                  }}><Star aria-hidden="true" />Premium</button>
+                  }}><Star aria-hidden="true" />{t("accounts.premiumOnly")}</button>
               </div>
               <details className="account-filters" ref={filtersPanel} onToggle={(event) => {
                 if (!event.currentTarget.open) return;
@@ -646,12 +666,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               </details>
               {pauseNotice}
               <AccountRefresh refresh={refresh} selected={checkedIds} list={list} blocked={Boolean(pause)} />
-              <nav ref={nav} aria-label="Аккаунты" onKeyDown={navigate}>
-                {!visible.length && <p>Ничего не найдено</p>}
+              <nav ref={nav} aria-label={t("accounts.navLabel")} onKeyDown={navigate}>
+                {!visible.length && <p>{t("accounts.noResults")}</p>}
                 {visible.map((u, index) => (
                   <div className="account-list-row" key={u.id} data-inactive={isInactive(u)}>
                     <input type="checkbox" className="refresh-account-select" checked={marked.has(u.id)}
-                      aria-label={`Выбрать для проверки ${u.name || u.id}`} onChange={(event) => {
+                      aria-label={t("accounts.selectForCheck", { name: u.name || u.id })} onChange={(event) => {
                         const checked = event.target.checked;
                         setMarked((current) => checked ? new Set([...current, u.id])
                           : new Set([...current].filter((item) => item !== u.id)));
@@ -670,13 +690,14 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                           <span className="account-name-text">{u.name || u.id}</span>
                           {u.favorite && <Star className="favorite-mark" aria-hidden="true" />}
                         </span>
-                        {isInactive(u) ? <em className="inactive-label">Сессия неактивна</em> : <em><Username user={u} /></em>}
+                        {isInactive(u) ? <em className="inactive-label">{t("accounts.inactive")}</em> : <em><Username user={u} /></em>}
                       </span>
                       {id === u.id && !isInactive(u) && <Check aria-hidden="true" />}
                     </button>
                     {isInactive(u) && (
                       <button type="button" className="quick-remove" disabled={busy}
-                        aria-label={`Удалить ${u.name || u.id}`} title={u.sessionHealth.reason}
+                        aria-label={t("accounts.removeNamed", { name: u.name || u.id })}
+                        title={sessionIssue(u.sessionHealth, t)}
                         onClick={() => remove(u.id)}><X aria-hidden="true" /></button>
                     )}
                   </div>
@@ -684,13 +705,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               </nav>
               <button className="add" onClick={() => modal("add")}>
                 <Plus />
-                Добавить аккаунт
+                {t("accounts.add")}
               </button>
             </aside>
             {user ? <section key={id}>
               <button
                 className="remove"
-                aria-label="Убрать из списка"
+                aria-label={t("accounts.removeFromList")}
                 onClick={() => modal("remove")}
               >
                 <Trash2 />
@@ -714,8 +735,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               <div className="account-meta">
                 <button
                   className="id"
-                  title="Скопировать ID"
-                  onClick={() => copyProfileValue(id, "ID скопирован")}
+                  title={t("accounts.copyIdTitle")}
+                  onClick={() => copyProfileValue(id, t("accounts.idCopied"))}
                 >
                   ID <b>{id}</b>
                   <Copy />
@@ -736,58 +757,59 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   </form>
                 </div>
               </div>
-              <div className="account-tabs segmented" role="group" lang={locale} aria-label={loginText.group}>
-                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{loginText.profile}</button>
-                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{loginText.tab}</button>
+              <div className="account-tabs segmented" role="group" lang={locale} aria-label={t("login.group")}>
+                <button type="button" aria-pressed={tab === "profile"} onClick={() => setCodesFor(null)}>{t("login.profile")}</button>
+                <button type="button" aria-pressed={tab === "codes"} onClick={() => setCodesFor(id)}>{t("login.tab")}</button>
               </div>
               <div className="account-panels">
                 <div className="account-panel" inert={tab !== "profile"}>
                   <div className="account-refresh-profile">
                     <button type="button" disabled={refresh.busy || Boolean(pause)}
-                      onClick={() => refresh.start({ ids: [id] })}>Обновить сейчас</button>
+                      onClick={() => refresh.start({ ids: [id] })}>{t("accounts.refreshNow")}</button>
                     {lastSuccess != null && <small>
-                      Проверен {new Date(lastSuccess).toLocaleString("ru-RU")}
+                      {t("accounts.checkedAt", { date: dateTime.format(lastSuccess) })}
                     </small>}
                   </div>
-                  {user.sessionHealth?.reason && (
+                  {issue && (
                     <div className="account-health" data-inactive={isInactive(user)}>
                       <CircleAlert aria-hidden="true" />
-                      <span>{user.sessionHealth.reason}{user.sessionHealth.code && <small>{user.sessionHealth.code}</small>}</span>
+                      <span>{issue}{user.sessionHealth.code && <small>{user.sessionHealth.code}</small>}</span>
                     </div>
                   )}
                   <dl className="account-details">
                     <div className="account-phone-row">
-                      <dt><Phone aria-hidden="true" />Номер</dt>
+                      <dt><Phone aria-hidden="true" />{t("accounts.phone")}</dt>
                       <dd>
                         {user.phone ? (
-                          <button className="account-phone" type="button" title="Скопировать номер"
-                            aria-label={`Скопировать номер ${user.phone}`}
-                            onClick={() => copyProfileValue(user.phone, "Номер скопирован")}>
+                          <button className="account-phone" type="button" title={t("accounts.copyPhoneTitle")}
+                            aria-label={t("accounts.copyPhoneAria", { phone: user.phone })}
+                            onClick={() => copyProfileValue(user.phone, t("accounts.phoneCopied"))}>
                             <PhoneFlag phone={user.phone} />
                             {user.phone}
                             <Copy aria-hidden="true" />
                           </button>
-                        ) : "Недоступен"}
+                        ) : t("accounts.unavailablePhone")}
                       </dd>
                     </div>
                     <div>
                       <dt><Shield aria-hidden="true" />2FA</dt>
                       <dd className="two-factor-status" data-enabled={user.twoFactor ?? undefined}>
-                        {user.twoFactor == null ? "Недоступно" : user.twoFactor ? "Включена" : "Выключена"}
+                        {user.twoFactor == null ? t("common.unavailable")
+                          : user.twoFactor ? t("accounts.twoFactorOn") : t("accounts.twoFactorOff")}
                       </dd>
                     </div>
                     <div>
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
-                      <dd>{formatStars(user.stars)}</dd>
+                      <dd>{user.stars ? formatStars(user.stars, locale) : t("common.unavailable")}</dd>
                     </div>
                     {!isInactive(user) && <PremiumDetails user={user} onProfileChange={changeProfile} />}
                   </dl>
-                  <div className="account-backups" role="group" aria-label="Резервные копии">
+                  <div className="account-backups" role="group" aria-label={t("accounts.backups")}>
                     <button disabled={Boolean(backup)} onClick={() => exportAccount("session")}>
-                      <FileKey aria-hidden="true" />{backup === "session" ? "Подготовка…" : "Скачать .session"}
+                      <FileKey aria-hidden="true" />{backup === "session" ? t("common.preparing") : t("accounts.downloadSession")}
                     </button>
                     <button disabled={Boolean(backup)} onClick={() => exportAccount("tdata")}>
-                      <FolderArchive aria-hidden="true" />{backup === "tdata" ? "Подготовка…" : "Скачать tdata"}
+                      <FolderArchive aria-hidden="true" />{backup === "tdata" ? t("common.preparing") : t("accounts.downloadTdata")}
                     </button>
                   </div>
                 </div>
@@ -795,13 +817,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                   {tab === "codes" && <LoginMessages key={id} accountId={id} locale={locale} pause={pause} inactive={isInactive(user)} />}
                 </div>
               </div>
-            </section> : <section><p>{premiumOnly ? "Нет подходящих аккаунтов с Premium." : "Аккаунты не найдены."}</p></section>}
+            </section> : <section><p>{premiumOnly ? t("accounts.noPremiumProfiles") : t("accounts.noProfiles")}</p></section>}
           </div>
         )}
         {dragging && (
           <div className="window-drop-overlay" aria-hidden="true">
             <UploadCloud />
-            <span>Отпустите, чтобы добавить аккаунты</span>
+            <span>{t("accounts.dropToAdd")}</span>
           </div>
         )}
       </main>
@@ -831,7 +853,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
       >
         <button
           className="remove"
-          aria-label="Закрыть"
+          aria-label={t("common.close")}
           disabled={busy}
           onClick={() => dialog.current.close()}
         >
@@ -839,13 +861,13 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         </button>
         {mode === "remove" || mode === "remove-inactive" ? (
           <div className="confirm-dialog">
-            <h2 id="account-dialog-title">{mode === "remove-inactive" ? "Удалить неактивные сессии?" : "Удалить профиль?"}</h2>
+            <h2 id="account-dialog-title">{mode === "remove-inactive" ? t("accounts.removeInactiveTitle") : t("accounts.removeTitle")}</h2>
             <p>{mode === "remove-inactive"
-              ? `Из Plane будут удалены неактивные сессии и их профили (${inactiveCount}).`
-              : `Профиль ${user?.name || id} и его сессия будут удалены из Plane.`}</p>
+              ? t("accounts.removeInactiveBody", { count: inactiveCount })
+              : t("accounts.removeBody", { name: user?.name || id })}</p>
             <div className="dialog-actions">
-              <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>Отмена</button>
-              <button className="danger-action" type="button" disabled={busy} onClick={() => remove()}>Удалить</button>
+              <button type="button" disabled={busy} onClick={() => dialog.current.close()} autoFocus>{t("common.cancel")}</button>
+              <button className="danger-action" type="button" disabled={busy} onClick={() => remove()}>{t("common.delete")}</button>
             </div>
           </div>
         ) : mode === "add" && (
@@ -853,10 +875,10 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         )}
         {mode === "settings" && (
           <>
-            <h2 id="account-dialog-title">Настройки Telegram API</h2>
+            <h2 id="account-dialog-title">{t("api.settingsTitle")}</h2>
             <ApiSettings onBusy={setBusy} onSaved={() => {
               dialog.current.close();
-              toast("Настройки сохранены");
+              toast(t("api.saved"));
             }} />
           </>
         )}
