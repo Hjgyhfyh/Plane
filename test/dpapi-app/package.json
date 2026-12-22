@@ -1,0 +1,5 @@
+{
+  "name": "plane-synthetic-dpapi-test",
+  "private": true,
+  "main": "main.cjs"
+}

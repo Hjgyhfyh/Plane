@@ -27,4 +27,18 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run desktop:build
-      - run: npm run test:desktop
+      - name: Verify the installed application
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -LiteralPath release -Filter 'Plane-Setup-*-x64.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Plane installer is missing.' }
+          $install = Join-Path $env:RUNNER_TEMP 'plane-installed'
+          $env:PLANE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'plane-unconfigured'
+          $installer = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Plane installer returned $($installer.ExitCode)." }
+          $env:PLANE_TEST_EXECUTABLE = Join-Path $install 'Plane.exe'
+          npm run test:desktop
+          exit $LASTEXITCODE
+      - name: Verify DPAPI isolation across Windows profiles
+        shell: powershell
+        run: .\test\windows-profile-smoke.ps1
