@@ -71,13 +71,13 @@ export function formatPremiumDate(date) {
 
 /**
  * Resolves the Premium date shown and edited in PremiumDetails without trusting stored strings.
- * @param {{premiumDetails?: {date?: {timestamp?: unknown, kind?: unknown} | null} | null, premiumEndsOn?: unknown} | null | undefined} user
+ * @param {{premium?: unknown, premiumDetails?: {date?: {timestamp?: unknown, kind?: unknown} | null} | null, premiumEndsOn?: unknown} | null | undefined} user
  */
 export function premiumDateView(user) {
   const details = user?.premiumDetails;
   const knownDate = premiumDetailsDate(details);
   const rawManual = user?.premiumEndsOn;
-  const manual = isCalendarDate(rawManual) ? rawManual : null;
+  const manual = typeof rawManual === "string" && isCalendarDate(rawManual) ? rawManual : null;
   return {
     knownDate,
     manual,

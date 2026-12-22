@@ -198,6 +198,10 @@ test("local folders and notes API never opens Telegram and stays out of session 
     },
   });
   const origin = "http://127.0.0.1:" + server.address().port;
+  /**
+   * @param {string} path
+   * @param {{method?: string, body?: unknown}} [options]
+   */
   async function request(path, { method = "GET", body } = {}) {
     const headers = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";

@@ -36,10 +36,11 @@ export function bindBackups(db) {
 
 function accountStore(db) {
   const accountColumns = `a.id, a.profile, l.added_at, l.favorite, l.notes, l.premium_ends_on, l.premium_source,
-    f.folder_id, st.health, st.freshness`;
+    f.folder_id, st.health, st.freshness, s.version AS session_version`;
   const accountTables = `FROM accounts a JOIN account_local l ON l.account_id = a.id
     JOIN account_state st ON st.account_id = a.id
-    LEFT JOIN account_folders f ON f.account_id = a.id`;
+    LEFT JOIN account_folders f ON f.account_id = a.id
+    JOIN account_sessions s ON s.account_id = a.id`;
   const getAccount = db.prepare(`SELECT ${accountColumns} ${accountTables} WHERE a.id = ?`);
   const allAccounts = db.prepare(`SELECT ${accountColumns} ${accountTables} ORDER BY l.added_at DESC, a.rowid DESC`);
   const getTags = db.prepare("SELECT tag FROM account_tags WHERE account_id = ? ORDER BY tag").pluck();
@@ -145,10 +146,13 @@ function accountStore(db) {
   const initializeUnknownPause = db.prepare("UPDATE network_pauses SET resume_after = ? WHERE scope = 'global' AND resume_after = 0");
   const clearUnknownPause = db.prepare(`UPDATE network_pauses SET resume_after = NULL
     WHERE scope = 'global' AND resume_after <= ? AND (retry_at IS NULL OR retry_at <= ?)`);
-  const inactive = "id IN (SELECT account_id FROM account_state WHERE json_extract(health, '$.state') = 'inactive')";
-  const removeInactive = db.prepare(`DELETE FROM accounts WHERE ${inactive} RETURNING id`).pluck();
-  const removeOneInactive = db.prepare(`DELETE FROM accounts WHERE id = ? AND ${inactive} RETURNING id`).pluck();
+  const readRemovalTarget = db.prepare(`SELECT s.version AS version, json_extract(st.health, '$.state') AS state
+    FROM accounts a JOIN account_sessions s ON s.account_id = a.id
+    LEFT JOIN account_state st ON st.account_id = a.id WHERE a.id = ?`);
+  const readVersion = db.prepare("SELECT version FROM account_sessions WHERE account_id = ?").pluck();
   const remove = db.prepare("DELETE FROM accounts WHERE id = ?");
+  const removeVersioned = db.prepare(`DELETE FROM accounts WHERE id = ? AND
+    (SELECT version FROM account_sessions WHERE account_id = accounts.id) = ?`);
 
   let accountRevision = 0;
   let pendingWrites = 0;
@@ -175,13 +179,15 @@ function accountStore(db) {
     premiumEndsOnSource: row.premium_source,
     sessionHealth: row.health ? JSON.parse(row.health) : null,
     freshness: JSON.parse(row.freshness),
+    sessionVersion: row.session_version,
   });
   const localProfileFields = new Set([
     "notes", "folderId", "favorite", "tags", "addedAt", "premiumEndsOn", "premiumEndsOnSource", "sessionHealth", "freshness",
+    "sessionVersion",
   ]);
   const saveAccount = db.transaction((data, session, freshness, write) => {
     const {
-      sessionHealth, premiumEndsOn, premiumEndsOnSource: _source,
+      sessionHealth, premiumEndsOn, premiumEndsOnSource: _source, sessionVersion: _version,
       notes: _notes, folderId: _folderId, tags: _tags, favorite: _favorite, addedAt: _addedAt, freshness: _freshness, ...profile
     } = data;
     const oldSession = readSession.get(profile.id);
@@ -316,6 +322,31 @@ function accountStore(db) {
     return moveAccountTx(id, folderId);
   }
 
+  const applyConfirmedRemoval = db.transaction((entries, requireInactive) => {
+    const removed = [];
+    const skipped = [];
+    for (const { id, version } of entries) {
+      if (requireInactive) {
+        const current = readRemovalTarget.get(id);
+        if (!current || current.version !== version) {
+          skipped.push({ id, reason: "changed" });
+          continue;
+        }
+        if (current.state !== "inactive") {
+          skipped.push({ id, reason: "active" });
+          continue;
+        }
+      } else if (readVersion.get(id) !== version) {
+        skipped.push({ id, reason: "changed" });
+        continue;
+      }
+      remove.run(id);
+      removed.push(id);
+    }
+    rememberRemoval(removed);
+    return { removed, skipped };
+  }).immediate;
+
   return {
     close: () => db.close(),
     credentials: () => credentials.get(),
@@ -354,10 +385,13 @@ function accountStore(db) {
     setUnknownPause: (resumeAfter) => writeUnknownPause.run(resumeAfter),
     initializeUnknownPause: (resumeAfter) => initializeUnknownPause.run(resumeAfter),
     clearUnknownPause: (now) => clearUnknownPause.run(now, now),
-    removeInactive(id) {
-      const removed = id ? removeOneInactive.all(id) : removeInactive.all();
-      rememberRemoval(removed);
-      return removed;
+    removeInactive(entries) {
+      if (!Array.isArray(entries)) throw new TypeError("Укажите подтверждённые аккаунты.");
+      return applyConfirmedRemoval(entries, true);
+    },
+    removeConfirmed(entries) {
+      if (!Array.isArray(entries)) throw new TypeError("Укажите подтверждённые аккаунты.");
+      return applyConfirmedRemoval(entries, false);
     },
     list: () => allAccounts.all().map(decode),
     listFolders,
@@ -373,9 +407,9 @@ function accountStore(db) {
     sessionEntry: (id) => readSession.get(id),
     sessionVersion: (id) => sessionVersion.get(id),
     session: (id) => readSession.get(id)?.session,
-    remove(id) {
-      const result = remove.run(id);
-      rememberRemoval([id]);
+    remove(id, version) {
+      const result = version === undefined ? remove.run(id) : removeVersioned.run(id, version);
+      if (result.changes) rememberRemoval([id]);
       return result;
     },
   };

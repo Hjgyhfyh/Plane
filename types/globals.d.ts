@@ -1,5 +1,25 @@
 declare module "*.css";
 
+declare module "liquid-glass-react" {
+  import type { ComponentType, CSSProperties, ReactNode } from "react";
+  interface LiquidGlassProps {
+    children?: ReactNode;
+    className?: string;
+    displacementScale?: number;
+    blurAmount?: number;
+    saturation?: number;
+    aberrationIntensity?: number;
+    elasticity?: number;
+    cornerRadius?: number;
+    padding?: string;
+    mode?: "standard" | "polar" | "prominent" | "shader";
+    style?: CSSProperties;
+    [key: string]: unknown;
+  }
+  const LiquidGlass: ComponentType<LiquidGlassProps>;
+  export default LiquidGlass;
+}
+
 interface PlaneDesktopBridge {
   minimize(): void;
   toggleMaximize(): void;

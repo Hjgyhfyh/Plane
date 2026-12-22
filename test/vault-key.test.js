@@ -75,14 +75,14 @@ test("never creates a replacement key while a vault marker or recovery snapshot 
 });
 
 test("rejects damaged or incompatible key envelopes with a clear error", async (t) => {
-  const envelopes = [
+  const envelopes = /** @type {[string, RegExp][]} */ ([
     ["{not json", /Повреждён заголовок ключа Plane/],
     ["null", /Повреждён заголовок ключа Plane/],
     ["[]", /Повреждён заголовок ключа Plane/],
     [JSON.stringify({ version: 1, kdf: { memory: 65_536, passes: 3, parallelism: 1, tagLength: 32 }, salt: 1 }), /Повреждён заголовок ключа Plane/],
     [JSON.stringify({ version: 2 }), /несовместима/],
     [JSON.stringify({ version: 1, kdf: { memory: 1024, passes: 3, parallelism: 1, tagLength: 32 } }), /несовместима/],
-  ];
+  ]);
   for (const [result, expected] of envelopes) {
     const directory = await temporaryDirectory(t);
     await writeFile(vaultPaths(directory).key, JSON.stringify({ version: 1, encrypted: randomBytes(24).toString("base64") }));

@@ -303,7 +303,7 @@ test("distinguishes GitHub rate limits from other failures", async (t) => {
     () => new Response(null, { status: 403 }),
   ];
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, fetcher: async () => responses.shift()(),
   });
   const baseline = { currentVersion: "1.1.0", lastCheckedAt: null, availableVersion: null, releases: [] };
   for (const error of ["limited", "limited", "unavailable"]) {
@@ -325,7 +325,7 @@ test("an interrupted GitHub reply keeps the last success and can be retried", as
   ];
   let time = 100;
   const checker = createReleaseChecker({
-    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: async () => responses.shift()(),
   });
   const baseline = await checker.check();
   assert.equal(baseline.availableVersion, "1.2.0");

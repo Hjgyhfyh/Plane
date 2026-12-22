@@ -74,6 +74,29 @@ const accountId = (id) => typeof id === "string" && /^\d{1,20}$/.test(id);
 const loginService = { _: "inputPeerUser", userId: loginServiceId, accessHash: Long.ZERO };
 const loginSnapshotLifetime = 90_000;
 
+function confirmedAccounts(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 1000) {
+    throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+  }
+  const seen = new Set();
+  return value.map((entry) => {
+    const id = entry?.id;
+    const version = entry?.version;
+    if (!accountId(id) || typeof version !== "string" || !version || version.length > 100 || seen.has(id)) {
+      throw new RequestError(400, "Подтвердите точный состав аккаунтов.");
+    }
+    seen.add(id);
+    return { id, version };
+  });
+}
+
+function confirmedVersion(value) {
+  if (typeof value !== "string" || !value || value.length > 100) {
+    throw new RequestError(400, "Подтвердите выбранный аккаунт.");
+  }
+  return value;
+}
+
 export function telegramRoutes({
   backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
   queueOptions, allowCodeReveal = false,
@@ -218,22 +241,39 @@ export function telegramRoutes({
   api.get("/accounts", (_, res) => res.json(backups.list()));
   api.get("/accounts/health", (_, res) => res.json(backups.health()));
 
-  api.delete("/accounts/inactive", (_, res) => {
-    const removed = backups.removeInactive();
-    removed.forEach((id) => queue.cancelAccount(id));
-    res.json({ removed });
+  api.delete("/accounts", json({ limit: "64kb" }), (req, res) => {
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeConfirmed(confirmed);
+    result.removed.forEach((id) => {
+      queue.cancelAccount(id);
+      loginSnapshots.delete(id);
+    });
+    res.json(result);
   });
-  api.delete("/accounts/:id/inactive", (req, res) => {
-    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
-    const removed = backups.removeInactive(req.params.id);
-    if (!removed.length) throw new RequestError(409, "Сессия уже отсутствует или снова активна.");
-    queue.cancelAccount(req.params.id);
-    res.json({ removed });
+  api.delete("/accounts/inactive", json({ limit: "64kb" }), (req, res) => {
+    const confirmed = confirmedAccounts(req.body?.accounts);
+    const result = backups.removeInactive(confirmed);
+    result.removed.forEach((id) => queue.cancelAccount(id));
+    res.json(result);
   });
-  api.delete("/accounts/:id", (req, res) => {
+  api.delete("/accounts/:id/inactive", json({ limit: "4kb" }), (req, res) => {
     if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const version = confirmedVersion(req.body?.version);
+    const result = backups.removeInactive([{ id: req.params.id, version }]);
+    if (!result.removed.length) {
+      const active = result.skipped[0]?.reason === "active";
+      throw new RequestError(409, active ? "Сессия снова активна." : "Сессия уже отсутствует или изменена.");
+    }
     queue.cancelAccount(req.params.id);
-    backups.remove(req.params.id);
+    res.json({ removed: result.removed });
+  });
+  api.delete("/accounts/:id", json({ limit: "4kb" }), (req, res) => {
+    if (!accountId(req.params.id)) throw new RequestError(404, "Аккаунт не найден.");
+    const version = confirmedVersion(req.body?.version);
+    if (!backups.remove(req.params.id, version).changes) {
+      throw new RequestError(409, "Профиль уже изменён или удалён. Обновите список.");
+    }
+    queue.cancelAccount(req.params.id);
     loginSnapshots.delete(req.params.id);
     res.sendStatus(204);
   });

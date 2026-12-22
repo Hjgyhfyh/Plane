@@ -123,6 +123,11 @@ test("equal added_at ordering is stable through reimport, restart and UI merge",
   }
 });
 
+/**
+ * @param {number} port
+ * @param {string} path
+ * @param {{method?: string, headers?: Record<string, string>, body?: string}} [options]
+ */
 function http(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const requestHeaders = { Connection: "close", ...headers };
@@ -148,6 +153,10 @@ async function launch(directory, clientFactory) {
   });
   const port = server.address().port;
   const origin = `http://127.0.0.1:${port}`;
+  /**
+   * @param {string} path
+   * @param {{method?: string, data?: unknown, writeOrigin?: string}} [options]
+   */
   function api(path, { method = "GET", data, writeOrigin = origin } = {}) {
     const headers = {};
     if (data !== undefined) {
