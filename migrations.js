@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isCalendarDate } from "./premium.js";
 
 const legacyTables = {
   accounts: ["id", "profile", "session", "updated"],
@@ -22,7 +23,8 @@ function createLegacyTables(db) {
 
 function splitAccountData(db) {
   const tables = db.pragma("table_list").filter(({ schema, name }) => schema === "main" && !name.startsWith("sqlite_"));
-  if (tables.length && !tables.some(({ name, type }) => name === "accounts" && type === "table")) {
+  if (tables.length && (!tables.some(({ name, type }) => name === "accounts" && type === "table") ||
+      tables.some(({ name }) => !Object.hasOwn(legacyTables, name)))) {
     throw new Error("Неизвестная схема базы Plane версии 0.");
   }
   for (const [table, required] of Object.entries(legacyTables)) {
@@ -75,7 +77,7 @@ function splitAccountData(db) {
       premiumEndsOn, premiumEndsOnSource: _source, favorite, notes, note, tags, addedAt, sessionHealth,
       ...profile
     } = JSON.parse(row.profile);
-    const date = typeof premiumEndsOn === "string" && premiumEndsOn ? premiumEndsOn : null;
+    const date = isCalendarDate(premiumEndsOn) ? premiumEndsOn : null;
     const added = Number.isSafeInteger(row.added_at) ? row.added_at : Number.isSafeInteger(addedAt) ? addedAt : row.updated;
     const memo = [row.notes, row.note, notes, note].find((item) => typeof item === "string") ?? "";
     insertLocal.run(row.id, added, Number(Boolean(favorite ?? row.favorite)), memo, date, date ? "manual" : null);
@@ -116,6 +118,11 @@ const migrations = [splitAccountData, (db) => {
     db.exec("INSERT INTO account_login_history_settings (account_id) SELECT id FROM accounts");
   }
   db.exec("DELETE FROM app_settings WHERE name = 'login-event-history'");
+}, (db) => {
+  const invalid = db.prepare("SELECT account_id, premium_ends_on FROM account_local WHERE premium_ends_on IS NOT NULL")
+    .all().filter(({ premium_ends_on: date }) => !isCalendarDate(date));
+  const clear = db.prepare("UPDATE account_local SET premium_ends_on = NULL, premium_source = NULL WHERE account_id = ?");
+  for (const { account_id: id } of invalid) clear.run(id);
 }];
 export const schemaVersion = migrations.length;
 

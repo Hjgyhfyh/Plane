@@ -337,12 +337,12 @@ test("deleting accounts explicitly or through inactive cleanup removes their his
   }
 });
 
-test("migrates schema 3 global history to schema 4 without assigning old events or adding secret fields", async (t) => {
+test("migrates schema 3 global history to the current schema without assigning old events or adding secret fields", async (t) => {
   let server;
   t.after(() => server?.shutdown());
   const directory = await temporaryDirectory(t);
   const beforeColumns = legacyHistoryDatabase(directory);
-  assert.equal(schemaVersion, 4);
+  assert.ok(schemaVersion >= 4);
   const calls = [];
   const desktopToken = "synthetic-desktop-token";
   server = await startPlane({
@@ -366,7 +366,7 @@ test("migrates schema 3 global history to schema 4 without assigning old events 
   server = undefined;
   const db = new Database(join(directory, "accounts.sqlite"), { readonly: true });
   try {
-    assert.equal(db.pragma("user_version", { simple: true }), 4);
+    assert.equal(db.pragma("user_version", { simple: true }), schemaVersion);
     const added = schemaColumns(db).filter((column) => !beforeColumns.includes(column));
     assert.deepEqual(added.filter((column) =>
       /code|secret|token|password|message|text|content|session|auth|hash|phone/i.test(column)), []);

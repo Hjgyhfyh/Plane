@@ -7,6 +7,7 @@ import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 import { trimLoginHistory } from "./login-events.js";
 import { migrateAccounts } from "./migrations.js";
+import { isCalendarDate } from "./premium.js";
 import { vaultPaths } from "./vault-paths.js";
 
 export function openBackups(directory) {
@@ -165,7 +166,7 @@ function accountStore(db) {
     const previous = getAccount.get(profile.id);
     const sameSession = oldSession?.session === session;
     const version = sameSession ? oldSession.version : randomUUID();
-    const date = premiumEndsOn || null;
+    const date = isCalendarDate(premiumEndsOn) ? premiumEndsOn : null;
     const now = Date.now();
     writeAccount.run(profile.id, JSON.stringify({
       ...(previous && JSON.parse(previous.profile)), ...profile,
@@ -219,7 +220,10 @@ function accountStore(db) {
     save: (data, session, freshness) => save(data, session, freshness).profile,
     beginAccountWrite,
     updateProfile,
-    setPremiumEnd: (id, date) => setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0,
+    setPremiumEnd(id, date) {
+      if (date !== null && !isCalendarDate(date)) return false;
+      return setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0;
+    },
     health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
     acquireConnection: (key, owner, now) => acquireConnection.run(key, owner, now + 120_000, now).changes > 0,
     renewConnection: (key, owner, now) => renewConnection.run(now + 120_000, key, owner, now).changes > 0,
