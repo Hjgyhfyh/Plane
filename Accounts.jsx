@@ -528,7 +528,7 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
           </div>
         )}
       </main>
-      <dialog ref={dialog} aria-labelledby="account-dialog-title" className={mode === "add" ? "add-dialog" : undefined}
+      <dialog ref={dialog} aria-labelledby="account-dialog-title" className={mode === "add" ? "add-dialog" : mode === "settings" ? "api-settings-dialog" : undefined}
         data-dragging={dialogDragging}
         onDragOver={(event) => {
           if (!hasFiles(event)) return;
@@ -574,7 +574,9 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
         )}
         {mode === "settings" && (
           <>
-            <h2 id="account-dialog-title">Настройки Telegram API</h2>
+            <div className="api-settings-header">
+              <h2 id="account-dialog-title">Настройки Telegram API</h2>
+            </div>
             <ApiSettings onBusy={setBusy} onSaved={() => {
               dialog.current.close();
               toast("Настройки сохранены");

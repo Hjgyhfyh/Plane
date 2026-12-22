@@ -932,6 +932,23 @@ dialog h2 {
   font-size: 23px;
   margin-top: 12px;
 }
+.api-settings-dialog .remove {
+  top: 36px;
+  right: 36px;
+}
+.api-settings-header {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: 16px;
+  padding-right: 56px;
+}
+.api-settings-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.35;
+}
 p {
   color: #ccc;
   line-height: 1.6;
@@ -1169,6 +1186,10 @@ button:disabled {
 @media (max-width: 420px) {
   dialog {
     padding: 24px;
+  }
+  .api-settings-dialog .remove {
+    top: 24px;
+    right: 24px;
   }
 }
 output {
