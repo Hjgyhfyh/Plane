@@ -37,19 +37,20 @@ function stableVersion(tag) {
   return version && !semver.prerelease(version) ? version : null;
 }
 
-/** @param {Iterable<{ version?: unknown, publishedAt?: unknown, notes?: unknown }>} records @returns {ReleaseRecord[]} */
+/** @param {Iterable<{ version?: unknown, publishedAt?: unknown, notes?: unknown } | null | undefined>} records @returns {ReleaseRecord[]} */
 function normalizeHistory(records) {
   /** @type {ReleaseRecord[]} */
   const releases = [];
   const seen = new Set();
   for (const item of Array.from(records).slice(0, historyLimit + 1)) {
-    const version = stableVersion(item.version);
-    if (!version || seen.has(version) || !timestamp(item.publishedAt)) continue;
+    const version = stableVersion(item?.version);
+    const publishedAt = item?.publishedAt;
+    if (!version || seen.has(version) || !timestamp(publishedAt)) continue;
     seen.add(version);
     releases.push({
       version,
-      publishedAt: item.publishedAt,
-      notes: typeof item.notes === "string" ? item.notes.slice(0, notesLimit) : "",
+      publishedAt,
+      notes: typeof item?.notes === "string" ? item.notes.slice(0, notesLimit) : "",
     });
   }
   return releases.sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, historyLimit);
