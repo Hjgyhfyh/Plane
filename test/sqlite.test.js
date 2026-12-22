@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { writeStringSession } from "@mtcute/core/utils.js";
 import { openBackups } from "../backups.js";
@@ -205,4 +207,93 @@ test("does not keep a database transaction or lock while waiting for Telegram", 
     release();
     await server.shutdown();
   }
+});
+
+test("maintenance keeps a global unknown pause after retry_at expires while resume_after is set", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const now = 1_000_000;
+  const expected = { scope: "global", code: "FLOOD_WAIT_UNKNOWN", retryAt: null, resumeAfter: now + 600_000 };
+  let store = openBackups(directory);
+  try {
+    store.setUnknownPause(now + 600_000);
+    store.setPause("global", "FLOOD_WAIT", now + 60_000);
+    assert.deepEqual(store.pause("global", now + 120_000), expected);
+    assert.deepEqual(store.maintenance(now + 120_000), { connections: 0, pauses: 0 });
+    assert.deepEqual(store.pause("global", now + 120_000), expected);
+  } finally {
+    store.close();
+  }
+
+  let server;
+  server = await startPlane({ directory, assets: directory, port: 0, queueOptions: { now: () => now + 120_000 } });
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const response = await fetch(origin + "/api/config", { headers: { Origin: origin } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).pause, expected);
+  } finally {
+    await server.shutdown();
+  }
+
+  store = openBackups(directory);
+  try {
+    assert.deepEqual(store.pause("global", now + 120_000), expected);
+    assert.equal(store.clearUnknownPause(now + 600_000).changes, 1);
+    assert.equal(store.pause("global", now + 600_000), null);
+    assert.deepEqual(store.maintenance(now + 600_000), { connections: 0, pauses: 1 });
+  } finally {
+    store.close();
+  }
+  const raw = new Database(join(directory, "accounts.sqlite"), { readonly: true });
+  try {
+    assert.equal(raw.prepare("SELECT count(*) FROM network_pauses").pluck().get(), 0);
+  } finally {
+    raw.close();
+  }
+});
+
+test("desktop build stages sqlite-maintenance.js and all relative runtime imports", async (t) => {
+  const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+  const buildSource = await readFile(join(root, "desktop", "build.mjs"), "utf8");
+  const list = /const files = \[([\s\S]*?)\];/.exec(buildSource);
+  assert.ok(list, "desktop/build.mjs must keep an explicit staged file list");
+  const staged = new Set([...list[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+  assert.ok(staged.has("sqlite-maintenance.js"), "sqlite-maintenance.js must be copied into the stage");
+
+  const pending = ["desktop/service.mjs", "desktop/main.mjs", "desktop/preload.cjs", "vault-storage.js"];
+  const seen = new Set();
+  const missing = new Set();
+  while (pending.length) {
+    const file = pending.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!staged.has(file)) missing.add(file);
+    if (!/\.(?:mjs|cjs|js|jsx)$/.test(file)) continue;
+    const source = await readFile(join(root, file), "utf8");
+    const imports = [
+      ...source.matchAll(/\b(?:import|export)\s+(?:[^'"]*?\sfrom\s*)?["'](\.{1,2}\/[^"']+)["']/g),
+      ...source.matchAll(/\b(?:import|require)\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g),
+    ];
+    for (const match of imports) {
+      const target = relative(root, resolve(root, dirname(file), match[1])).replaceAll("\\", "/");
+      if (target.startsWith("..")) continue;
+      if (!seen.has(target)) pending.push(target);
+    }
+  }
+  assert.deepEqual([...missing], [], "staged files are missing relative runtime modules");
+  assert.ok(seen.has("sqlite-maintenance.js"));
+  assert.ok(seen.has("vault-storage.js"));
+
+  const stage = await mkdtemp(join(root, ".desktop-stage-"));
+  t.after(() => rm(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  for (const file of staged) {
+    const destination = join(stage, file);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(join(root, file), destination);
+  }
+  const stagedVault = await import(pathToFileURL(join(stage, "vault-storage.js")).href);
+  assert.equal(typeof stagedVault.openProtectedBackups, "function");
+  assert.equal(typeof stagedVault.snapshotCipherDatabase, "function");
+  const stagedKey = await import(pathToFileURL(join(stage, "desktop", "vault-key.mjs")).href);
+  assert.equal(typeof stagedKey.unlockVaultKey, "function");
 });
