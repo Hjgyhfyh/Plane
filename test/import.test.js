@@ -107,6 +107,16 @@ test("rejects ambiguous duplicate archive entries and duplicate tdata folder nam
   }]));
   assert.equal(duplicateFolder.sources.length, 0);
   assert.match(duplicateFolder.issues.join(" "), /неоднозначные дубликаты имён/);
+
+  const mixedCaseFolder = await collectBackupSources(tdata.map((file) => ({
+    originalname: `TData/${file.originalname}`,
+    buffer: file.buffer,
+  })).concat([{
+    originalname: "tdata/KEY_DATAS",
+    buffer: tdata.find((file) => file.originalname === "key_datas").buffer,
+  }]));
+  assert.equal(mixedCaseFolder.sources.length, 0);
+  assert.match(mixedCaseFolder.issues.join(" "), /неоднозначные дубликаты имён/);
 });
 
 test("rejects unsafe archive paths before reading entries", () => {

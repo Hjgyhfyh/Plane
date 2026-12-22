@@ -86,11 +86,23 @@ export function exportPlainSnapshot(db, rawOptions = {}) {
 function checkTables(db) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").pluck().all());
   for (const required of ["accounts", "account_local", "account_sessions", "tags", "account_tags", "account_state",
-    "telegram_credentials", "app_settings", "network_pauses", "account_login_history_settings", "account_login_history"]) {
+    "telegram_credentials", "app_settings", "network_pauses", "account_login_history_settings", "account_login_history",
+    "session_connections"]) {
     if (!tables.has(required)) {
       throw new Error("В резервной копии отсутствуют обязательные таблицы Plane.");
     }
   }
+}
+
+export function replaceNetworkPauses(db, pauses) {
+  if (!Array.isArray(pauses)) return false;
+  const insert = db.prepare(`INSERT INTO network_pauses (scope, code, retry_at, resume_after)
+    VALUES (@scope, @code, @retry_at, @resume_after)`);
+  db.transaction(() => {
+    db.exec("DELETE FROM network_pauses");
+    for (const row of pauses) insert.run(row);
+  }).immediate();
+  return true;
 }
 
 export function validateRestoredSnapshot(db, manifest) {

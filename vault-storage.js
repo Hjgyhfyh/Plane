@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { discardStage, durableCopy, publishRestoredDatabase, stageRestore } from "./backup-restore.js";
 import { bindBackups } from "./backups.js";
+import { replaceNetworkPauses } from "./backup-database.js";
 import { schemaVersion } from "./migrations.js";
 import { databaseKind, vaultPaths } from "./vault-paths.js";
 
@@ -198,18 +199,24 @@ export async function restoreProtectedBackups({
   let staged;
   try {
     lock.exec("BEGIN EXCLUSIVE");
+    const currentPauses = readCurrentPauses(paths.database, nativeBinding, key);
     checkSpace(directory, paths.database, backupBytes);
     staged = await stageRestore({ directory, backupPath, password });
     const candidate = join(staged.stagingDirectory, "restored.sqlite");
     legacyExport(staged.snapshotPath, candidate, nativeBinding, key);
     const check = openCipher(candidate, nativeBinding, key);
+    let candidateStore;
     try {
+      if (currentPauses) replaceNetworkPauses(check, currentPauses);
       validate(check);
       if (check.pragma("user_version", { simple: true }) !== schemaVersion) {
         throw new Error("Восстановленная база Plane имеет несовместимую версию схемы.");
       }
+      // Preparing every statement catches missing or incomplete tables before the current database is replaced.
+      candidateStore = bindBackups(check);
     } finally {
-      check.close();
+      if (candidateStore) candidateStore.close();
+      else if (check.open) check.close();
     }
     publishRestoredDatabase({
       currentPath: paths.database, candidatePath: candidate, directory, publish,

@@ -16,11 +16,14 @@ import {
   backupContainer, buildBackupManifest, decryptBackupPayload, encryptBackupPayload, readEncryptedBackupFile,
   writeAtomicVerified, writeEncryptedBackupFile,
 } from "../backup-container.js";
-import { stageRestore, publishRestoredDatabase, discardStage } from "../backup-restore.js";
+import {
+  stageRestore, publishRestoredDatabase, discardStage,
+} from "../backup-restore.js";
 import {
   createPermitGuard, executeExportBackup, executeExportSession,
 } from "../backup-service.js";
-import { schemaVersion } from "../migrations.js";
+import { replaceNetworkPauses } from "../backup-database.js";
+import { migrateAccounts, schemaVersion } from "../migrations.js";
 import { startPlane } from "../plane-server.js";
 import { vaultPaths } from "../vault-paths.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
@@ -460,4 +463,49 @@ test("atomic database publish preserves the current file across disk-full and in
   assert.equal(await readFile(currentPath, "utf8"), "restored-database-bytes");
   assert.equal(await readFile(published.preserved, "utf8"), "current-database-bytes");
   assert.equal(backupContainer.version, 1);
+});
+
+test("restore rejects a snapshot missing required tables before replacing the current database", async (t) => {
+  const { directory, backups } = await fixtureStore(t);
+  const exported = backups.exportSnapshot();
+  const brokenPath = join(directory, "missing-table.sqlite");
+  await writeFile(brokenPath, exported.snapshot);
+  const db = new Database(brokenPath);
+  try {
+    db.exec("DROP TABLE session_connections");
+  } finally {
+    db.close();
+  }
+  const brokenSnapshot = await readFile(brokenPath);
+  const backupPath = join(directory, "missing-table.planebackup");
+  await writeContainer(backupPath, brokenSnapshot, {
+    options: exported.options, counts: exported.counts,
+  });
+  const dataDirectory = await temporaryDirectory(t);
+  const currentPath = join(dataDirectory, "accounts.sqlite");
+  const currentBytes = Buffer.from("synthetic current encrypted database bytes");
+  await writeFile(currentPath, currentBytes);
+  await assert.rejects(() => stageRestore({ directory: dataDirectory, backupPath, password }), /обязательные таблицы/);
+  assert.deepEqual(await readFile(currentPath), currentBytes);
+  assert.equal((await readdir(dataDirectory)).some((name) => name.startsWith(".plane-restore-")), false);
+});
+
+test("restore pause replacement keeps current pauses when provided and snapshot pauses otherwise", () => {
+  const db = new Database(":memory:");
+  try {
+    migrateAccounts(db);
+    db.prepare("INSERT INTO network_pauses (scope, code, retry_at, resume_after) VALUES (?, ?, ?, ?)")
+      .run("global", "FLOOD_WAIT", 90_000, null);
+    assert.equal(replaceNetworkPauses(db, [{
+      scope: "global", code: "FLOOD_WAIT", retry_at: 999_000, resume_after: null,
+    }]), true);
+    assert.deepEqual(db.prepare("SELECT scope, code, retry_at, resume_after FROM network_pauses").all(),
+      [{ scope: "global", code: "FLOOD_WAIT", retry_at: 999_000, resume_after: null }]);
+    assert.equal(replaceNetworkPauses(db, null), false);
+    assert.equal(db.prepare("SELECT retry_at FROM network_pauses WHERE scope = 'global'").pluck().get(), 999_000);
+    assert.equal(replaceNetworkPauses(db, []), true);
+    assert.equal(db.prepare("SELECT count(*) FROM network_pauses").pluck().get(), 0);
+  } finally {
+    db.close();
+  }
 });

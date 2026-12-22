@@ -28,7 +28,7 @@ function serviceError(error) {
   return errors[error.code] || (error.code ? "Не удалось открыть локальное хранилище Plane." : error.message);
 }
 
-process.on("message", async (message) => {
+process.once("message", async (message) => {
   let key;
   try {
     const { token, keyBytes, recover, restore } = message ?? {};

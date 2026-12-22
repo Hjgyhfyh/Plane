@@ -130,7 +130,7 @@ async function* archiveFiles(buffer, budget, issues, state) {
         issues.push("В ZIP найдены дубликаты имён файлов. Пересоберите архив.");
         if (type === "tdata") {
           const split = path.lastIndexOf("/");
-          (state.ambiguousParents ??= new Set()).add(split < 0 ? "" : path.slice(0, split));
+          (state.ambiguousParents ??= new Set()).add((split < 0 ? "" : path.slice(0, split)).toLowerCase());
         }
         continue;
       }
@@ -204,7 +204,7 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
           issues.push("Найдены дубликаты имён файлов. Выберите каждый файл один раз.");
           if (type === "tdata") {
             const split = path.lastIndexOf("/");
-            (state.ambiguousParents ??= new Set()).add(split < 0 ? "" : path.slice(0, split));
+            (state.ambiguousParents ??= new Set()).add((split < 0 ? "" : path.slice(0, split)).toLowerCase());
           }
           continue;
         }
@@ -219,8 +219,9 @@ export async function collectBackupSources(files, { budget, now, durationMs } = 
       } else if (type === "tdata") {
         const split = path.lastIndexOf("/");
         const parent = split < 0 ? "" : path.slice(0, split);
-        if (!folders.has(parent)) folders.set(parent, { files: [], names: new Map(), ambiguous: false });
-        const folder = folders.get(parent);
+        const folderKey = parent.toLowerCase();
+        if (!folders.has(folderKey)) folders.set(folderKey, { files: [], names: new Map(), ambiguous: false });
+        const folder = folders.get(folderKey);
         const shortName = path.slice(split + 1);
         const key = shortName.toLowerCase();
         if (folder.names.has(key)) {
