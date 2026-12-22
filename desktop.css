@@ -34,7 +34,7 @@
   border: 1px solid var(--glass-edge);
   border-radius: 24px;
   backdrop-filter: blur(18px) saturate(1.15);
-  box-shadow: var(--glass-light), 0 10px 24px #0b0d1a42;
+  box-shadow: var(--glass-light), var(--shadow-sidebar);
 }
 .plane-desktop nav {
   max-height: none;
@@ -47,7 +47,7 @@
   font-size: 13px;
 }
 .plane-desktop nav .account-item[aria-pressed="true"] {
-  border-color: #eee7ff43;
+  border-color: var(--selected-border);
 }
 .plane-desktop nav .avatar {
   width: 36px;
@@ -59,7 +59,7 @@
   color: var(--text-muted);
 }
 .plane-desktop nav .inactive-label {
-  color: #ffb3c1;
+  color: var(--danger);
 }
 .plane-desktop aside h1 {
   margin: 8px 3px 12px;
@@ -119,17 +119,17 @@
   border-radius: 10px;
 }
 .window-controls button:last-child:hover {
-  border-color: #ffc0ca43;
-  background: #ff6c8230;
-  color: #ffe4e8;
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 .window-controls svg {
   width: 13px;
   height: 13px;
 }
 .release-trigger[data-available="true"] {
-  border-color: #9cdbbc7d;
-  color: #b8efcf;
+  border-color: var(--success-border);
+  color: var(--success);
 }
 .release-dialog {
   width: min(490px, calc(100vw - 32px));
@@ -207,8 +207,8 @@
   box-shadow: var(--glass-light);
 }
 .plane-desktop section .remove:hover {
-  color: #ffc2ce;
-  border-color: #ffc2ce50;
+  color: var(--danger);
+  border-color: var(--danger-border);
 }
 .plane-desktop section .id {
   margin: 8px 0 17px;
