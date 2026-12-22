@@ -31,6 +31,7 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { formatStars } from "./catalog-values.js";
+import { DesktopSettings } from "./DesktopSettings.jsx";
 import { applyLocale, failureMessage, hasTextKey } from "./i18n.js";
 import { validLanguage } from "./language.js";
 import { changeLanguage } from "./language-change.js";
@@ -463,6 +464,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     <div className="app-tools">
       <LanguageMenu locale={locale} saving={savingLanguage} error={languageError ? t("language.saveError") : ""}
         onSelect={selectLanguage} />
+      {desktop && (
+        <button type="button" className="api-settings-button desktop-settings-button"
+          aria-label={t("accounts.desktopSettings")} title={t("accounts.desktopSettings")}
+          onClick={() => modal("desktop-settings")}><SlidersHorizontal aria-hidden="true" /></button>
+      )}
       {configured && (
         <button type="button" className="api-settings-button" aria-label={t("api.settingsTitle")}
           title={t("api.settingsTitle")} onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
@@ -891,6 +897,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               dialog.current.close();
               toast(t("api.saved"));
             }} />
+          </>
+        )}
+        {mode === "desktop-settings" && (
+          <>
+            <h2 id="account-dialog-title">{t("accounts.desktopSettings")}</h2>
+            <DesktopSettings />
           </>
         )}
         <div role="status">{note}</div>

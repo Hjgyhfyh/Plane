@@ -61,6 +61,7 @@ try {
     "login-events.js", "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
     "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
     "desktop/locked.html", "desktop/locked.css", "desktop/locked.js",
+    "desktop/app-settings.mjs", "desktop/login-notify.mjs", "desktop/tray.mjs",
     "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];
