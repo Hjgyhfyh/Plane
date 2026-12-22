@@ -78,3 +78,26 @@ test("failed checks retain the last successful history and can be retried explic
   const restarted = createReleaseChecker({ currentVersion: "1.1.0", cacheFile });
   assert.equal((await restarted.status()).lastCheckedAt, null);
 });
+
+test("the newest stable release remains available when pre-releases fill the recent history page", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const requests = [];
+  let limited = false;
+  const checker = createReleaseChecker({
+    currentVersion: "1.1.0", cacheFile,
+    fetcher: async (url) => {
+      requests.push(new URL(url).pathname);
+      if (url.endsWith("/latest")) {
+        return limited ? new Response(null, { status: 429 }) : Response.json(release("v1.2.0"));
+      }
+      return Response.json(Array.from({ length: 20 }, (_, number) => release(`v2.0.0-rc.${number}`, { prerelease: true })));
+    },
+  });
+  const found = await checker.check();
+  assert.equal(found.availableVersion, "1.2.0");
+  assert.deepEqual(found.releases.map(({ version }) => version), ["1.2.0"]);
+  limited = true;
+  assert.deepEqual(await checker.check(), { ...found, error: "limited" });
+  const path = "/repos/Hjgyhfyh/Plane/releases";
+  assert.deepEqual(requests, [path, `${path}/latest`, path, `${path}/latest`]);
+});

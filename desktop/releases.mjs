@@ -5,7 +5,7 @@ const historyLimit = 20;
 const replyLimit = 2 * 1024 * 1024;
 const notesLimit = 12_000;
 export const releasesPage = "https://github.com/Hjgyhfyh/Plane/releases";
-const releasesApi = `https://api.github.com/repos/Hjgyhfyh/Plane/releases?per_page=${historyLimit}`;
+const releasesApi = "https://api.github.com/repos/Hjgyhfyh/Plane/releases";
 
 function timestamp(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
@@ -14,7 +14,7 @@ function timestamp(value) {
 function normalizeHistory(records) {
   const releases = [];
   const seen = new Set();
-  for (const record of records.slice(0, historyLimit)) {
+  for (const record of records.slice(0, historyLimit + 1)) {
     const tag = record?.version;
     const version = typeof tag === "string" && tag.length <= 128 && semver.valid(tag);
     if (!version || semver.prerelease(version) || seen.has(version) || !timestamp(record.publishedAt)) continue;
@@ -25,10 +25,10 @@ function normalizeHistory(records) {
       notes: typeof record.notes === "string" ? record.notes.slice(0, notesLimit) : "",
     });
   }
-  return releases.sort((a, b) => semver.rcompare(a.version, b.version));
+  return releases.sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, historyLimit);
 }
 
-async function readReleaseList(response) {
+async function readReleaseBody(response) {
   const reader = response.body.getReader();
   const chunks = [];
   let bytes = 0;
@@ -44,16 +44,34 @@ async function readReleaseList(response) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  const records = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  if (!Array.isArray(records) || records.some((item) => typeof item?.tag_name !== "string" ||
-    typeof item.draft !== "boolean" || typeof item.prerelease !== "boolean")) {
-    throw new Error("Invalid release list");
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+const isRelease = (item) => typeof item?.tag_name === "string" && typeof item.draft === "boolean" &&
+  typeof item.prerelease === "boolean";
+
+async function requestReleases(fetcher, url, signal, allowMissing = false) {
+  let response;
+  try {
+    response = await fetcher(url, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "Plane" },
+      credentials: "omit", redirect: "error", cache: "no-store", signal,
+    });
+  } catch {
+    return { error: signal.aborted ? "timeout" : "unavailable" };
   }
-  return normalizeHistory(records.filter((item) => !item.draft && !item.prerelease).map((item) => ({
-    version: item.tag_name,
-    publishedAt: typeof item.published_at === "string" ? Date.parse(item.published_at) : NaN,
-    notes: item.body,
-  })));
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    if (allowMissing && response.status === 404) return { missing: true };
+    const limited = response.status === 429 || (response.status === 403 &&
+      (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
+    return { error: limited ? "limited" : "unavailable" };
+  }
+  try {
+    return { data: await readReleaseBody(response) };
+  } catch {
+    return { error: signal.aborted ? "timeout" : "invalid" };
+  }
 }
 
 export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetch, now = Date.now }) {
@@ -84,26 +102,24 @@ export function createReleaseChecker({ currentVersion, cacheFile, fetcher = fetc
   async function check() {
     const prior = await status();
     const signal = AbortSignal.timeout(8_000);
-    let response;
-    try {
-      response = await fetcher(releasesApi, {
-        headers: { Accept: "application/vnd.github+json", "User-Agent": "Plane" },
-        credentials: "omit", redirect: "error", cache: "no-store", signal,
-      });
-    } catch {
-      return { ...prior, error: signal.aborted ? "timeout" : "unavailable" };
+    const recent = await requestReleases(fetcher, `${releasesApi}?per_page=${historyLimit}`, signal);
+    if (recent.error) return { ...prior, error: recent.error };
+    if (!Array.isArray(recent.data) || !recent.data.every(isRelease)) return { ...prior, error: "invalid" };
+    const records = recent.data.slice(0, historyLimit);
+    if (records.length === historyLimit) {
+      // A full page can hide the latest stable release behind pre-releases.
+      const latest = await requestReleases(fetcher, `${releasesApi}/latest`, signal, true);
+      if (latest.error) return { ...prior, error: latest.error };
+      if (!latest.missing) {
+        if (!isRelease(latest.data) || latest.data.draft || latest.data.prerelease) return { ...prior, error: "invalid" };
+        records.unshift(latest.data);
+      }
     }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      const limited = response.status === 429 || (response.status === 403 &&
-        (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
-      return { ...prior, error: limited ? "limited" : "unavailable" };
-    }
-    try {
-      releases = await readReleaseList(response);
-    } catch {
-      return { ...prior, error: signal.aborted ? "timeout" : "invalid" };
-    }
+    releases = normalizeHistory(records.filter((item) => !item.draft && !item.prerelease).map((item) => ({
+      version: item.tag_name,
+      publishedAt: typeof item.published_at === "string" ? Date.parse(item.published_at) : NaN,
+      notes: item.body,
+    })));
     lastCheckedAt = now();
     try {
       const pending = cacheFile + ".tmp";
