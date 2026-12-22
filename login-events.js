@@ -6,15 +6,15 @@ const codeHeadings = [
   /^(?:your\s+)?(?:telegram\s+)?(?:login|sign[ -]?in)\s+code\s*[:：]/iu,
   /^(?:ваш\s+)?код\s+(?:для\s+)?входа(?:\s+в\s+(?:telegram|телеграм|аккаунт(?:\s+telegram)?))?\s*[:：]/iu,
   /^(?:(?:tu|su)\s+)?código\s+de\s+(?:inicio\s+de\s+sesión|acceso)(?:\s+(?:en|a|de)\s+telegram)?\s*[:：]/iu,
-  /^(?:您的|你的)?(?:telegram\s*)?登录(?:验证码|代码|码)\s*[:：]/iu,
+  /^(?:您的|你的)?\s*(?:telegram\s*)?登录(?:验证码|代码|码)\s*[:：]/iu,
 ];
 
 const noticeHeadings = {
-  new_login: /^(?:new login|новый вход|вход с нового устройства|nuevo inicio de sesión|新的?登录(?:提醒)?)(?=$|[.!:。！：\r\n])/iu,
-  settings_changed: /^(?:two-step verification (?:settings )?(?:changed|updated)|(?:настройки )?двухэтапн(?:ой|ая) проверк(?:и|а) изменен[аы]|se (?:cambió|actualizó) la verificación en dos pasos|verificación en dos pasos actualizada|两步验证设置已更改)(?=$|[.!:。！：\r\n])/iu,
+  new_login: /^(?:new login(?:\s+(?:from|to|on)\s+[^.!:。！：\r\n]*)?|новый вход(?:\s+в\s+[^.!:。！：\r\n]*)?|вход(?:\s+в\s+аккаунт)?\s+с\s+нового\s+устройства|nuevo inicio de sesión(?:\s+(?:en|desde|de)\s+[^.!:。！：\r\n]*)?|新(?:的)?(?:设备)?登录(?:提醒)?)(?=$|[.!:。！：\r\n])/iu,
+  settings_changed: /^(?:two-step verification (?:settings )?(?:(?:was|were|has been|have been)\s+)?(?:changed|updated)|(?:настройк(?:и|а)\s+)?двухэтапн(?:ой|ая)\s+проверк(?:и|а)(?:\s+были)?\s+изменен[аы]|se\s+(?:(?:cambió|actualizó)|(?:ha|han)\s+(?:cambiado|actualizado))\s+(?:la\s+)?(?:configuración\s+de\s+)?(?:la\s+)?verificación\s+en\s+dos\s+pasos|(?:la\s+)?verificación\s+en\s+dos\s+pasos\s+(?:(?:fue|se)\s+)?(?:actualizada|cambiada)|两步验证(?:设置|配置)?已(?:更改|更新|变更|修改))(?=$|[.!:。！：\r\n])/iu,
 };
 
-const codeToken = /^[\t\p{Zs}]*((?:[0-9]-*){5,7})(?=$|[\t\p{Zs}]*(?:[\r\n]|[.!。！](?=$|\s|\p{L})))/u;
+const codeToken = /^[\t\p{Zs}]*([0-9](?:-?[0-9]){4,6})(?=$|[\t\p{Zs}]*(?:[\r\n]|[.!。！](?=$|\s|\p{L})))/u;
 const historyLimit = 100;
 
 export function messageId(value) {
