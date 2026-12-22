@@ -308,9 +308,9 @@ test("the locked screen reuses the main window controls and only minimizes or cl
       close: await hoverControl(page, "Закрыть Plane"),
       minimize: await hoverControl(page, "Свернуть"),
     };
-    assert.equal(lockHover.close.background, "rgba(255, 108, 130, 0.19) none repeat scroll 0% 0% / auto padding-box border-box");
-    assert.equal(lockHover.close.border, "rgba(255, 192, 202, 0.263)");
-    assert.equal(lockHover.close.color, "rgb(255, 228, 232)");
+    assert.equal(lockHover.close.background, "rgba(255, 107, 122, 0.12) none repeat scroll 0% 0% / auto padding-box border-box");
+    assert.equal(lockHover.close.border, "rgba(255, 157, 167, 0.35)");
+    assert.equal(lockHover.close.color, "rgb(255, 157, 167)");
     assert.notDeepEqual(lockHover.close, lockHover.minimize);
 
     await app.evaluate(({ BrowserWindow }) => {
@@ -327,7 +327,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     assert.equal(await page.evaluate(() => document.activeElement?.id), "close");
     const lockCloseFocus = (await controlSnapshot(page)).focus;
     assert.equal(lockCloseFocus.visible, true);
-    assert.equal(lockCloseFocus.outline, "rgb(201, 193, 255) solid 2px");
+    assert.equal(lockCloseFocus.outline, "rgb(255, 255, 255) solid 2px");
     assert.equal(lockCloseFocus.offset, "-2px");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "minimize");
@@ -733,6 +733,8 @@ test("the installed application persists the appearance theme on the lock screen
     assert.match(await windowColor(app), /11121e/);
     assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { theme: "violet" });
 
+    await dialog.getByRole("button", { name: "Закрыть", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
     await page.waitForURL(/\/locked\.html$/);
     assert.equal(await pageTheme(page), "violet");
@@ -856,7 +858,7 @@ test("the installed app shows neutral sign-in notifications only after opt-in an
   try {
     const page = await app.firstWindow();
     await unlock(page, true);
-    await page.getByRole("heading", { name: "Аккаунты Telegram" }).waitFor();
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
     await app.evaluate(({ Notification }) => {
       globalThis.loginToasts = [];
       Notification.isSupported = () => true;
@@ -906,7 +908,7 @@ test("the installed app keeps the tray opt-in, closes to a locked tray window an
   try {
     const page = await app.firstWindow();
     await unlock(page, true);
-    await page.getByRole("heading", { name: "Аккаунты Telegram" }).waitFor();
+    await page.getByRole("heading", { name: "Подключить Telegram" }).waitFor();
     assert.equal((await page.evaluate(() => window.planeDesktop.desktopSettings())).trayEnabled, false);
     const enabled = await page.evaluate(() => window.planeDesktop.setDesktopSetting("trayEnabled", true));
     assert.equal(enabled.error, undefined);
