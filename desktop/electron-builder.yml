@@ -17,8 +17,4 @@ nsis:
   oneClick: true
   perMachine: false
   createDesktopShortcut: true
-publish:
-  provider: github
-  owner: Hjgyhfyh
-  repo: Plane
-  private: false
+publish: null

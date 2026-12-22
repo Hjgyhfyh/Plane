@@ -127,6 +127,61 @@
   width: 13px;
   height: 13px;
 }
+.release-trigger[data-available="true"] {
+  border-color: #9cdbbc7d;
+  color: #b8efcf;
+}
+.release-dialog {
+  width: min(490px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+.release-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 14px;
+  font-size: 13px;
+}
+.release-status dt, .release-history time {
+  color: var(--text-secondary);
+}
+.release-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.release-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.release-actions svg {
+  width: 15px;
+  height: 15px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.release-history h3 {
+  margin: 18px 0 8px;
+  font-size: 15px;
+}
+.release-history details {
+  padding: 8px 0;
+  border-top: 1px solid var(--glass-edge);
+}
+.release-history summary {
+  cursor: pointer;
+}
+.release-history time {
+  display: inline-block;
+  margin-inline-start: 10px;
+  font-size: 12px;
+}
+.release-history p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
 .plane-desktop .workspace > section {
   width: auto;
   min-height: 0;

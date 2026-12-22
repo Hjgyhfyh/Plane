@@ -47,6 +47,8 @@ function accountStore(db) {
   const readSetting = db.prepare("SELECT value FROM app_settings WHERE name = ?").pluck();
   const insertSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO NOTHING`);
+  const writeSetting = db.prepare(`INSERT INTO app_settings (name, value) VALUES (?, ?)
+    ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
   const importSettings = db.transaction((settings) => {
     if (readSetting.get("legacy-settings-imported")) return;
     const apiId = Number(settings.TELEGRAM_API_ID);
@@ -174,6 +176,7 @@ function accountStore(db) {
     credentials: () => credentials.get(),
     saveCredentials: (apiId, apiHash) => saveCredentials.run(apiId, apiHash),
     setting: (name) => readSetting.get(name),
+    saveSetting: (name, value) => writeSetting.run(name, value),
     importSettings,
     save: (data, session, freshness) => save(data, session, freshness).profile,
     beginAccountWrite,

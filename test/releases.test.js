@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createReleaseChecker } from "../desktop/releases.mjs";
+import { temporaryDirectory } from "./fixtures.js";
+
+const publishedAt = "2026-01-02T10:00:00Z";
+const release = (tag_name, fields = {}) => ({
+  tag_name, draft: false, prerelease: false, published_at: publishedAt, body: "", ...fields,
+});
+
+test("release status is offline and a manual check uses stable semantic versions with plain notes", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const now = () => Date.parse("2026-01-03T11:00:00Z");
+  const requests = [];
+  const note = '<img src="https://example.invalid/test">\n[Download](https://example.invalid/test)';
+  const options = {
+    currentVersion: "1.9.9", cacheFile, now,
+    fetcher: async (url, init) => {
+      requests.push({ url, init });
+      return Response.json([
+        release("v1.9.8"), release("v1.10.0", { body: note, html_url: "https://example.invalid/" }),
+        release("v8.0.0-beta.1", { prerelease: true }), release("v9.0.0", { draft: true }),
+        release("v7.0.0-rc.1"), release("continuous"), release("v6.0.0", { published_at: null }),
+      ]);
+    },
+  };
+  const checker = createReleaseChecker(options);
+  assert.deepEqual(await checker.status(), {
+    currentVersion: "1.9.9", lastCheckedAt: null, availableVersion: null, releases: [],
+  });
+  assert.equal(requests.length, 0);
+  const first = checker.check();
+  assert.equal(checker.check(), first);
+  const state = await first;
+  assert.equal(state.availableVersion, "1.10.0");
+  assert.equal(state.lastCheckedAt, now());
+  assert.deepEqual(state.releases, [
+    { version: "1.10.0", publishedAt: Date.parse(publishedAt), notes: note },
+    { version: "1.9.8", publishedAt: Date.parse(publishedAt), notes: "" },
+  ]);
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(request.url, "https://api.github.com/repos/Hjgyhfyh/Plane/releases?per_page=20");
+  assert.equal(request.init.credentials, "omit");
+  assert.equal(request.init.redirect, "error");
+  assert.equal(new Headers(request.init.headers).has("Authorization"), false);
+
+  const restarted = createReleaseChecker({ ...options, currentVersion: "1.10.0+build.2" });
+  assert.deepEqual(await restarted.status(), { ...state, currentVersion: "1.10.0+build.2", availableVersion: null });
+  assert.equal(requests.length, 1);
+});
+
+test("failed checks retain the last successful history and can be retried explicitly", async (t) => {
+  const cacheFile = join(await temporaryDirectory(t), "releases.json");
+  const responses = [
+    () => Response.json([release("v1.1.0")]),
+    () => { throw new Error("Synthetic network failure"); },
+    () => new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
+    () => Response.json({ message: "Unexpected data" }),
+    () => new Response(Buffer.alloc(2 * 1024 * 1024 + 1)),
+    () => Response.json([]),
+  ];
+  let time = 10;
+  const checker = createReleaseChecker({
+    currentVersion: "1.1.0", cacheFile, now: () => time++, fetcher: () => responses.shift()(),
+  });
+  const first = await checker.check();
+  assert.equal(first.availableVersion, null);
+  for (const error of ["unavailable", "limited", "invalid", "invalid"]) {
+    assert.deepEqual(await checker.check(), { ...first, error });
+  }
+  assert.deepEqual(await checker.check(), {
+    currentVersion: "1.1.0", availableVersion: null, lastCheckedAt: 11, releases: [],
+  });
+  await writeFile(cacheFile, "Invalid synthetic cache");
+  const restarted = createReleaseChecker({ currentVersion: "1.1.0", cacheFile });
+  assert.equal((await restarted.status()).lastCheckedAt, null);
+});

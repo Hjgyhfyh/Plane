@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Copy, LockKeyhole, Minus, Square, X } from "lucide-react";
+import { ReleaseUpdates } from "./ReleaseUpdates.jsx";
 
-export function WindowControls() {
+export function WindowControls({ locale }) {
   const [maximized, setMaximized] = useState(false);
   const controls = window.planeDesktop;
   useEffect(() => controls.onMaximized(setMaximized), [controls]);
@@ -10,6 +11,7 @@ export function WindowControls() {
     <>
       <div className="desktop-drag" aria-hidden="true" />
       <div className="window-controls" role="group" aria-label="Управление окном">
+        <ReleaseUpdates locale={locale} controls={controls} />
         <button type="button" onClick={controls.lock} aria-label="Заблокировать хранилище" title="Заблокировать хранилище">
           <LockKeyhole aria-hidden="true" />
         </button>

@@ -13,7 +13,7 @@
 1. 从最新版本中下载并运行 `Plane-Setup-…-x64.exe`。
 2. 创建至少 12 个字符的主密码。Plane 会迁移已有账号和设置。全新安装时，请输入 API ID 和 API Hash。[获取 Telegram API 密钥](https://core.telegram.org/api/obtaining_api_id/)
 
-安装包包含运行所需的依赖。Plane 会在后台下载 GitHub Releases 中的新版本，并在关闭应用时安装已下载的更新。
+安装包包含运行所需的依赖。打开更新对话框，即可手动检查新版本、查看上次成功检查的时间和版本历史。更新时，请在对话框中打开官方 GitHub Releases 页面，等当前操作完成后再运行下载的安装程序。
 
 ## 管理账号
 

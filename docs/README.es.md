@@ -13,7 +13,7 @@ Una aplicación local para gestionar tus cuentas de Telegram en Windows.
 1. Descarga y ejecuta `Plane-Setup-…-x64.exe` desde la última versión.
 2. Crea una contraseña maestra de al menos 12 caracteres. Plane migrará las cuentas y los ajustes existentes. En una instalación nueva, introduce el API ID y el API Hash. [Cómo obtener las claves de la API de Telegram](https://core.telegram.org/api/obtaining_api_id/)
 
-El instalador incluye todas las dependencias. Plane descarga en segundo plano las nuevas versiones publicadas en GitHub y aplica la actualización al cerrar la aplicación.
+El instalador incluye todas las dependencias. Abre el cuadro de actualizaciones para buscar una nueva versión, ver la última comprobación correcta o consultar el historial. Para actualizar, abre la página oficial de GitHub Releases desde ese cuadro y ejecuta el instalador cuando hayan terminado las operaciones en curso.
 
 ## Gestionar cuentas
 

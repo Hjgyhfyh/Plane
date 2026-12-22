@@ -5,6 +5,7 @@ import { MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/no
 import { Long } from "@mtcute/core";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
+import { validLanguage } from "./language.js";
 import { isCalendarDate } from "./premium.js";
 import { inactiveSession } from "./session-health.js";
 import { RequestError } from "./request-error.js";
@@ -132,11 +133,21 @@ export function telegramRoutes({
   const batch = createRefreshJobs({ backups, queue, refresh });
 
   api.use((_, res, next) => closing ? res.status(423).json({ error: "Хранилище Plane закрывается." }) : next());
-  api.get("/config", (_, res) => res.json({
-    configured: validCredentials(credentials),
-    version: process.env.PLANE_VERSION || null,
-    pause: queue.pause(),
-  }));
+  api.get("/config", (_, res) => {
+    const locale = backups.setting("language");
+    res.json({
+      configured: validCredentials(credentials),
+      version: process.env.PLANE_VERSION || null,
+      pause: queue.pause(),
+      locale: validLanguage(locale) ? locale : "ru",
+    });
+  });
+  api.post("/preferences/language", json({ limit: "1kb" }), (req, res) => {
+    const locale = req.body?.locale;
+    if (!validLanguage(locale)) throw new RequestError(400, "Язык не поддерживается.");
+    backups.saveSetting("language", locale);
+    res.sendStatus(204);
+  });
   api.post("/telegram/pause/acknowledge", json({ limit: "4kb" }), (req, res) => {
     if (req.body?.confirm !== true) throw new RequestError(400, "Подтвердите ручное возобновление запросов.");
     const now = queue.now();

@@ -49,6 +49,15 @@ test("local API enforces desktop token, Host, Origin and input limits", async (t
   assert.equal((await config({ apiId: "-1", apiHash: "bad" })).status, 400);
   assert.equal((await config({ ...fixtureCredentials, extra: "x".repeat(5000) })).status, 400);
   assert.equal((await config(fixtureCredentials)).status, 200);
+  assert.equal(JSON.parse((await http(port, "/api/config", { headers })).text).locale, "ru");
+  const setLanguage = (locale, writeOrigin = origin) => http(port, "/api/preferences/language", {
+    method: "POST", headers: { ...headers, Origin: writeOrigin, "Content-Type": "application/json" },
+    body: JSON.stringify({ locale }),
+  });
+  assert.equal((await setLanguage("zh-CN", "http://example.test")).status, 403);
+  assert.equal((await setLanguage("fr")).status, 400);
+  assert.equal((await setLanguage("zh-CN")).status, 204);
+  assert.equal(JSON.parse((await http(port, "/api/config", { headers })).text).locale, "zh-CN");
   const invalidDate = await http(port, "/api/accounts/101/premium-end", {
     method: "POST", headers: { ...headers, Origin: origin, "Content-Type": "application/json" },
     body: JSON.stringify({ date: "2026-02-30" }),

@@ -25,7 +25,8 @@ async function updateConfig() {
     return;
   }
   version = config.version ?? version;
-  root.render(<Accounts configured={config.configured} pause={config.pause} onPauseAcknowledged={updateConfig} />);
+  root.render(<Accounts configured={config.configured} pause={config.pause} initialLocale={config.locale}
+    onPauseAcknowledged={updateConfig} />);
 }
 
 async function checkConfig() {

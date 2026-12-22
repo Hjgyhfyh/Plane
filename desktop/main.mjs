@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, safeStorage, session, shell } from "electron";
-import updater from "electron-updater";
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, session, shell } from "electron";
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
+import { createReleaseChecker, releasesPage } from "./releases.mjs";
 import { unlockVaultKey } from "./vault-key.mjs";
 
 const data = planeDataDirectory(true);
@@ -29,6 +29,10 @@ let quitting = false;
 const icon = fileURLToPath(new URL("./icon.ico", import.meta.url));
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const lockedPage = new URL("./locked.html", import.meta.url).href;
+const releaseChecker = createReleaseChecker({
+  currentVersion: app.getVersion(), cacheFile: join(desktopData, "releases.json"),
+  fetcher: (url, options) => net.fetch(url, options),
+});
 
 function isAppPage(url) {
   return typeof url === "string" && Boolean(origin) && (url === origin || url.startsWith(origin + "/"));
@@ -38,17 +42,6 @@ function trustedFrame(event, page) {
   const contents = window?.webContents;
   return Boolean(contents && event.sender === contents && event.senderFrame &&
     event.senderFrame === contents.mainFrame && page(event.senderFrame.url));
-}
-
-function checkUpdates() {
-  if (!app.isPackaged || process.platform !== "win32" || process.env.PLANE_DATA_DIR) return;
-  const { autoUpdater } = updater;
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on("error", () => {});
-  const check = () => { void autoUpdater.checkForUpdates().catch(() => {}); };
-  setTimeout(check, 10_000).unref();
-  setInterval(check, 10 * 60_000).unref();
 }
 
 function startService(desktopToken, key, recover) {
@@ -224,7 +217,6 @@ async function openWindow() {
     if (origin && Date.now() - lastActivity >= 300_000) lock();
   }, 5_000).unref();
   await window.loadURL(lockedPage);
-  checkUpdates();
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -249,6 +241,12 @@ if (!app.requestSingleInstanceLock()) {
   });
   ipcMain.on("plane:lock", (event) => {
     if (trustedFrame(event, isAppPage)) void lockVault().catch(() => {});
+  });
+  ipcMain.handle("plane:release-status", (event) => trustedFrame(event, isAppPage) ? releaseChecker.status() : null);
+  ipcMain.handle("plane:check-releases", (event) => trustedFrame(event, isAppPage) ? releaseChecker.check() : null);
+  ipcMain.handle("plane:open-releases", async (event) => {
+    if (!trustedFrame(event, isAppPage)) return false;
+    return shell.openExternal(releasesPage).then(() => true, () => false);
   });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;

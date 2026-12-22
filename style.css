@@ -1404,3 +1404,18 @@ nav button:focus-visible {
     backdrop-filter: none;
   }
 }
+.app-tools {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.app-language {
+  padding: 5px 4px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 9px;
+  background: var(--glass-clear);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  -webkit-app-region: no-drag;
+}

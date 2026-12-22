@@ -55,11 +55,11 @@ try {
   ]);
   const files = [
     "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js", "migrations.js",
-    "backup-import.js", "import-formats.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
+    "backup-import.js", "import-formats.js", "language.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
     "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
     "vault-paths.js", "vault-storage.js", "desktop/vault-key.mjs",
     "desktop/locked.html", "desktop/locked.css", "desktop/locked.js",
-    "desktop/main.mjs", "desktop/preload.cjs",
+    "desktop/main.mjs", "desktop/preload.cjs", "desktop/releases.mjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];
   await Promise.all(files.map((file) => copyFile(join(project, file), join(stage, file))));

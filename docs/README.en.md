@@ -13,7 +13,7 @@ A local Windows app for managing your Telegram accounts.
 1. Download `Plane-Setup-…-x64.exe` from the latest release and run it.
 2. Create a master password of at least 12 characters. Plane migrates existing accounts and settings. On a new installation, enter your API ID and API Hash. [Get Telegram API keys](https://core.telegram.org/api/obtaining_api_id/)
 
-The installer includes everything Plane needs to run. When a new GitHub release is ready, Plane downloads it in the background and applies the update when you close the app.
+The installer includes everything Plane needs to run. Open the updates dialog to check for a new version, see the last successful check, or read the release notes. To install an update, open the official GitHub Releases page from the dialog and run the installer after your current operations finish.
 
 ## Manage accounts
 

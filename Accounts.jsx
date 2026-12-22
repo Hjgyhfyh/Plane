@@ -28,11 +28,12 @@ import { AccountRefresh, TelegramPause, useAccountRefresh } from "./AccountRefre
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
 import { compareStars, formatStars } from "./catalog-values.js";
+import { languages, validLanguage } from "./language.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
 import { WindowControls } from "./WindowControls.jsx";
-import { deleteInactive, deleteProfile, downloadBackup, listProfiles } from "./profiles.js";
+import { deleteInactive, deleteProfile, downloadBackup, listProfiles, post } from "./profiles.js";
 
 function Username({ user }) {
   return (
@@ -77,8 +78,10 @@ function Avatar({ user }) {
     </span>
   );
 }
-export function Accounts({ configured: initialConfigured, pause, onPauseAcknowledged }) {
+export function Accounts({ configured: initialConfigured, pause, initialLocale, onPauseAcknowledged }) {
   const desktop = Boolean(window.planeDesktop);
+  const [locale, setLocale] = useState(validLanguage(initialLocale) ? initialLocale : "ru");
+  const [savingLanguage, setSavingLanguage] = useState(false);
   const [configured, setConfigured] = useState(initialConfigured);
   const [list, set] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -254,9 +257,30 @@ export function Accounts({ configured: initialConfigured, pause, onPauseAcknowle
       setBusy(false);
     }
   }
-  const settings = configured && (
-    <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
-      title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
+  const language = languages.find((entry) => entry.locale === locale);
+  async function changeLanguage(event) {
+    const next = event.target.value;
+    setSavingLanguage(true);
+    try {
+      await post("preferences/language", { locale: next });
+      setLocale(next);
+    } catch {
+      toast(language.saveError);
+    } finally {
+      setSavingLanguage(false);
+    }
+  }
+  const settings = (
+    <div className="app-tools">
+      <select className="app-language" lang={locale} aria-label={language.label} title={language.label} value={locale}
+        onChange={changeLanguage} disabled={savingLanguage}>
+        {languages.map((language) => <option key={language.locale} lang={language.locale} value={language.locale}>{language.name}</option>)}
+      </select>
+      {configured && (
+        <button type="button" className="api-settings-button" aria-label="Настройки Telegram API"
+          title="Настройки Telegram API" onClick={() => modal("settings")}><Settings aria-hidden="true" /></button>
+      )}
+    </div>
   );
   return (
     <>
@@ -278,7 +302,7 @@ export function Accounts({ configured: initialConfigured, pause, onPauseAcknowle
           if (dragDepth.current > 0 && --dragDepth.current === 0) setDragging(false);
         }}
         onDrop={(event) => dropFiles(event)}>
-        {desktop ? <WindowControls /> : <header className="plane-header"><PlaneBrand />{settings}</header>}
+        {desktop ? <WindowControls locale={locale} /> : <header className="plane-header"><PlaneBrand />{settings}</header>}
         {desktop && (!configured || loading || !list.length) && (
           <div className="desktop-empty-brand"><PlaneBrand />{settings}</div>
         )}

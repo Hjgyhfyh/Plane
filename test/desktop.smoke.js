@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { access, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { test } from "node:test";
 import { _electron as electron } from "playwright";
@@ -147,6 +147,65 @@ test("the packaged empty catalogue can acknowledge an unknown Telegram pause wit
     await resume.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(async () => (await (await fetch("/api/config")).json()).pause), null);
     assert.deepEqual(writes, ["/api/telegram/pause/acknowledge"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the installed application shows plain release history only after a manual check", {
+  skip: process.platform !== "win32",
+  timeout: 55_000,
+}, async (t) => {
+  const executablePath = resolve(process.env.PLANE_TEST_EXECUTABLE ?? "release/win-unpacked/Plane.exe");
+  await assert.rejects(access(join(dirname(executablePath), "resources", "app-update.yml")), { code: "ENOENT" });
+  const directory = await temporaryDirectory(t);
+  const app = await electron.launch({
+    executablePath, env: { ...process.env, PLANE_DATA_DIR: directory }, timeout: 25_000,
+  });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ session, shell }) => {
+      const observed = globalThis.releaseSmoke = { requests: [], opened: [] };
+      session.defaultSession.protocol.handle("https", (request) => {
+        observed.requests.push(request.url);
+        if (observed.requests.length > 1) return new Response(null, { status: 503 });
+        return Response.json([
+          { tag_name: "v90.0.0", draft: false, prerelease: false, published_at: "2026-01-02T10:00:00Z",
+            body: '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)' },
+          { tag_name: "v1.0.0", draft: false, prerelease: false, published_at: "2026-01-01T10:00:00Z",
+            body: "Earlier release" },
+        ]);
+      });
+      shell.openExternal = async (url) => { observed.opened.push(url); };
+    });
+    assert.equal(await page.evaluate(() => window.planeDesktop.checkReleases()), null);
+    await unlock(page, true);
+    const language = page.getByRole("combobox");
+    await language.selectOption("en");
+    await page.getByRole("button", { name: "Plane updates", exact: true }).click();
+    const modal = page.getByRole("dialog", { name: "Plane updates" });
+    await modal.getByText("Never checked").waitFor();
+    assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke.requests), []);
+    await modal.getByRole("button", { name: "Check for updates" }).click();
+    await modal.getByRole("heading", { name: "Version history" }).waitFor();
+    assert.equal(await modal.locator(".release-history p").first().textContent(),
+      '<img src="https://example.invalid/release">\n[Link](https://example.invalid/)');
+    assert.equal(await modal.locator(".release-history img, .release-history a").count(), 0);
+    await modal.getByText("1.0.0", { exact: true }).click();
+    await modal.getByText("Earlier release").waitFor();
+    const checkedAt = await modal.locator(".release-status dd").last().textContent();
+    await modal.getByRole("button", { name: "Check for updates" }).click();
+    await modal.getByRole("alert").getByText("Could not reach GitHub. Try again later.").waitFor();
+    assert.equal(await modal.locator(".release-status dd").last().textContent(), checkedAt);
+    await modal.getByRole("button", { name: "Open GitHub Releases" }).click();
+    await modal.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await unlock(page, false);
+    await page.getByRole("button", { name: "Update available" }).waitFor();
+    assert.deepEqual(await app.evaluate(() => globalThis.releaseSmoke), {
+      requests: Array(2).fill("https://api.github.com/repos/Hjgyhfyh/Plane/releases?per_page=20"),
+      opened: ["https://github.com/Hjgyhfyh/Plane/releases"],
+    });
   } finally {
     await app.close();
   }
