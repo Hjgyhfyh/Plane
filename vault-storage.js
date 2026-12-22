@@ -6,6 +6,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { bindBackups } from "./backups.js";
+import { removeLegacyProxySetting } from "./legacy-settings.js";
 import { schemaVersion } from "./migrations.js";
 import { databaseKind, vaultPaths } from "./vault-paths.js";
 
@@ -201,6 +202,11 @@ export function openProtectedBackups({
     const db = openCipher(paths.database, nativeBinding, key);
     store = bindBackups(db);
     if (!existsSync(paths.marker)) writeFileSync(paths.marker, "1\n", { flag: "wx", mode: 0o600, flush: true });
+    try {
+      removeLegacyProxySetting(join(directory, ".env"));
+    } catch {
+      // The proxy is already in the protected store; retry cleanup on the next unlock.
+    }
     return {
       ...store,
       close() {

@@ -1,3 +1,16 @@
+async function parseResponse(response, fallback) {
+  if (response.status === 204) return;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(result.error || fallback);
+    Object.assign(error, {
+      status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope,
+    });
+    throw error;
+  }
+  return result;
+}
+
 export async function post(path, body) {
   const isForm = body instanceof FormData;
   const response = await fetch("/api/" + path, {
@@ -5,14 +18,15 @@ export async function post(path, body) {
     headers: isForm ? {} : { "Content-Type": "application/json" },
     body: isForm ? body : JSON.stringify(body),
   });
-  if (response.status === 204) return;
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(result.error || "Не удалось связаться с Plane.");
-    Object.assign(error, { status: response.status, code: result.code, retryAt: result.retryAt, scope: result.scope });
-    throw error;
-  }
-  return result;
+  return parseResponse(response, "Не удалось связаться с Plane.");
+}
+
+export async function get(path) {
+  return parseResponse(await fetch("/api/" + path), "Не удалось связаться с Plane.");
+}
+
+export async function del(path) {
+  return parseResponse(await fetch("/api/" + path, { method: "DELETE" }), "Не удалось связаться с Plane.");
 }
 
 async function accountRequest(path = "", options) {

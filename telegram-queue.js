@@ -69,7 +69,7 @@ export function temporaryFailure(error) {
 export function createTelegramQueue({
   backups, now = Date.now, interval = 3_500, jitter = () => Math.floor(Math.random() * 1_000),
   wait = (ms, signal) => delay(ms, undefined, { signal }),
-  onPause,
+  onPause, proxyFailure,
 }) {
   const jobs = new Map();
   let tail = Promise.resolve();
@@ -112,6 +112,8 @@ export function createTelegramQueue({
         }
         signal.throwIfAborted();
         const failure = requestSignal.aborted ? requestSignal.reason : error;
+        const routeFailure = proxyFailure?.(failure);
+        if (routeFailure) throw routeFailure;
         if (!temporaryFailure(failure)) throw failure;
         if (index >= retries) {
           throw new TelegramFailure(502, "NETWORK_UNAVAILABLE", "Не удалось получить ответ от Telegram.", { transient: true });

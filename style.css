@@ -1033,6 +1033,78 @@ dialog::backdrop {
   width: min(320px, 100%);
   margin-inline: auto;
 }
+.proxy-form {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--glass-edge);
+  text-align: left;
+}
+.proxy-heading {
+  display: grid;
+  gap: 4px;
+}
+.proxy-heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.proxy-heading p,
+.proxy-note,
+.proxy-current,
+.proxy-warning,
+.proxy-notice,
+.proxy-result-ok,
+.proxy-result-warn {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.proxy-heading p,
+.proxy-note,
+.proxy-current {
+  color: var(--text-muted);
+}
+.proxy-current code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.proxy-warning,
+.proxy-result-warn {
+  color: #ffe2a8;
+}
+.proxy-result-ok {
+  color: #cfe8d6;
+}
+.proxy-note {
+  font-size: 12px;
+}
+.proxy-actions {
+  display: grid;
+  gap: 8px;
+}
+.proxy-actions button {
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-clear);
+  box-shadow: var(--glass-light);
+  font-size: 13px;
+}
+.proxy-actions button:hover:not(:disabled) {
+  border-color: var(--glass-edge-hover);
+}
+.proxy-actions .primary {
+  color: #251b39;
+}
+.proxy-actions .proxy-remove {
+  color: #ffd2d2;
+}
 .setup-icon {
   display: grid;
   place-items: center;

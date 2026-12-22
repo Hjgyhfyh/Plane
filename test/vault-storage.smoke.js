@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { renameSync } from "node:fs";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import Database from "better-sqlite3";
@@ -49,6 +49,9 @@ async function allFiles(directory) {
 test("migrates v0 and restores the encrypted snapshot while preserving current Telegram pauses", allow, async (t) => {
   const directory = await temporaryDirectory(t);
   const paths = fixtureLegacy(directory);
+  const legacyEnvironment = join(directory, ".env");
+  await writeFile(legacyEnvironment, "PLANE_PORT=5174\nTELEGRAM_API_HASH=fixture\n"
+    + `PLANE_TELEGRAM_PROXY=${settings.PLANE_TELEGRAM_PROXY}\n`);
   const key = randomBytes(32);
   t.after(() => key.fill(0));
   const options = { directory, nativeBinding, key, settings };
@@ -59,6 +62,11 @@ test("migrates v0 and restores the encrypted snapshot while preserving current T
     assert.equal(store.profile("101").notes, "Existing memo");
     assert.deepEqual(store.credentials(), { apiId: 12345, apiHash: fixtureCredentials.apiHash });
     assert.equal(store.setting("telegram-proxy"), settings.PLANE_TELEGRAM_PROXY);
+    const migratedEnvironment = await readFile(legacyEnvironment, "utf8");
+    assert.equal(migratedEnvironment.includes("PLANE_TELEGRAM_PROXY"), false);
+    assert.equal(migratedEnvironment.includes(secondCanary), false);
+    assert.match(migratedEnvironment, /PLANE_PORT=5174/);
+    assert.match(migratedEnvironment, /TELEGRAM_API_HASH=fixture/);
     assert.throws(() => openProtectedBackups(options), { code: "SQLITE_BUSY" });
     store.save({ id: "102", name: "After migration" }, "synthetic-second-session");
     store.setUnknownPause(60_000);

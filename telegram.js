@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Router, json } from "express";
 import multer from "multer";
-import { MemoryStorage, TelegramClient, proxyTransportFromUrl } from "@mtcute/node";
+import {
+  HttpProxyConnectionError, HttpProxyTcpTransport, MemoryStorage, MtProxyTcpTransport,
+  SocksProxyConnectionError, SocksProxyTcpTransport, TelegramClient, proxyTransportFromUrl,
+} from "@mtcute/node";
 import { Long } from "@mtcute/core";
 import { desktopBackup, telethonBackup } from "./backups.js";
 import { BackupInputError, collectBackupSources, uploadBackups } from "./backup-import.js";
@@ -9,6 +12,10 @@ import { readSavedFilters, validateSavedFilters, validateTags } from "./filters.
 import { validLanguage } from "./language.js";
 import { canRevealLoginCode, loginServiceId, messageId, recognizeLoginEvent } from "./login-events.js";
 import { isCalendarDate } from "./premium.js";
+import { checkProxyConnection } from "./proxy-check.js";
+import {
+  invalidProxyView, parseProxyUrl, ProxyProfileError, publicProxyView,
+} from "./proxy-profile.js";
 import { inactiveSession } from "./session-health.js";
 import { RequestError } from "./request-error.js";
 import { desktopSessions, readSession } from "./session-import.js";
@@ -19,19 +26,78 @@ import {
 } from "./telegram-queue.js";
 import { sessionKey, withOwnedSession } from "./telegram-session.js";
 
+const proxyUnavailable = () => new TelegramFailure(502, "PROXY_UNAVAILABLE",
+  "Не удалось подключиться к Telegram через прокси. Проверьте настройки прокси; прямое подключение не используется.", {
+    scope: "global",
+  });
+
+function proxyInputFailure(error) {
+  if (error instanceof ProxyProfileError) return new TelegramFailure(400, error.code || "PROXY_INVALID", error.message);
+  return new TelegramFailure(400, "PROXY_INVALID", "Не удалось создать транспорт прокси. Проверьте адрес прокси.");
+}
+
+function isProxyNetworkError(error) {
+  if (error instanceof SocksProxyConnectionError || error instanceof HttpProxyConnectionError) return true;
+  const code = String(error?.code || error?.text || error?.message || "");
+  if (error?.name === "TimeoutError" || error?.name === "MtTimeoutError" || error?.name === "ConnectionClosedError") {
+    return true;
+  }
+  return /TIMEOUT|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ERR_TLS|CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|DEPTH_ZERO|Connection closed/i.test(code);
+}
+
+function createProxyTransport(profile) {
+  let transport;
+  try {
+    transport = proxyTransportFromUrl(profile.url);
+  } catch {
+    throw new ProxyProfileError(
+      profile.protocol === "mtproxy"
+        ? "Не удалось разобрать секрет MTProxy. Проверьте ссылку MTProxy."
+        : "Не удалось создать транспорт прокси. Проверьте адрес прокси.",
+      "PROXY_INVALID",
+    );
+  }
+  if (profile.protocol === "socks4" || profile.protocol === "socks5") {
+    if (!(transport instanceof SocksProxyTcpTransport)) {
+      throw new ProxyProfileError("Не удалось создать транспорт SOCKS.", "PROXY_INVALID");
+    }
+    transport.proxy.user = profile.username;
+    transport.proxy.password = profile.password;
+  } else if (profile.protocol === "http" || profile.protocol === "https") {
+    if (!(transport instanceof HttpProxyTcpTransport) || transport.proxy.tls !== (profile.protocol === "https")) {
+      throw new ProxyProfileError("Не удалось создать транспорт HTTP-прокси.", "PROXY_INVALID");
+    }
+    transport.proxy.user = profile.username;
+    transport.proxy.password = profile.password;
+  } else if (profile.protocol === "mtproxy") {
+    if (!(transport instanceof MtProxyTcpTransport)) {
+      throw new ProxyProfileError("Не удалось создать транспорт MTProxy.", "PROXY_INVALID");
+    }
+  } else {
+    throw new ProxyProfileError("Протокол прокси не поддерживается встроенным транспортом Plane.", "PROXY_UNSUPPORTED");
+  }
+  return transport;
+}
+
 /**
  * @param {any} error
+ * @param {boolean} [proxyActive]
  * @returns {RequestError & {code?: string, retryAt?: number|null, scope?: string|null, transient?: boolean, resumeAfter?: number|null}}
  */
-function telegramError(error) {
+function telegramError(error, proxyActive = false) {
   if (error instanceof RequestError || error instanceof BackupInputError) return /** @type {any} */ (error);
   const code = error?.text || error?.message || "";
   const inactive = inactiveSession(error);
   if (inactive) return new RequestError(401, `${inactive.reason} (${inactive.code})`);
-  if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code))
+  if (proxyActive && isProxyNetworkError(error)) return proxyUnavailable();
+  if (error?.name === "TimeoutError" || /\b(TIMEOUT|ETIMEDOUT)\b/i.test(code)) {
+    if (proxyActive) return proxyUnavailable();
     return new RequestError(504, "Сервер Plane не дождался ответа от Telegram. Проверьте подключение и повторите попытку.");
-  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(error?.code || code))
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH/.test(error?.code || code)) {
+    if (proxyActive) return proxyUnavailable();
     return new RequestError(502, "Сервер Plane не смог подключиться к Telegram. Проверьте доступ к Telegram с этого компьютера.");
+  }
   if (/PHONE_NUMBER_BANNED/.test(code))
     return new RequestError(403, "Этот номер заблокирован Telegram.");
   const floodSeconds = code.match(/\bFLOOD_(?:PREMIUM_)?WAIT_(\d+)\b/)?.[1];
@@ -76,13 +142,35 @@ const loginSnapshotLifetime = 90_000;
 
 export function telegramRoutes({
   backups, environmentCredentials, proxyUrl, clientFactory = (options) => new TelegramClient(options),
-  queueOptions, allowCodeReveal = false,
+  queueOptions, allowCodeReveal = false, proxyCheck = checkProxyConnection, proxyCheckOptions = {},
 }) {
   const api = Router();
   let credentials = backups.credentials() ?? environmentCredentials;
+  const environmentProxy = typeof proxyUrl === "string" && proxyUrl.trim() ? proxyUrl.trim() : null;
+  function resolveProxyRoute() {
+    if (backups.setting("telegram-proxy-mode") === "direct") return { raw: null, profile: null, error: null };
+    const raw = backups.setting("telegram-proxy") ?? environmentProxy;
+    if (!raw) return { raw: null, profile: null, error: null };
+    try {
+      const profile = parseProxyUrl(raw);
+      createProxyTransport(profile);
+      return { raw, profile, error: null };
+    } catch (error) {
+      return {
+        raw, profile: null,
+        error: error instanceof ProxyProfileError
+          ? error
+          : new ProxyProfileError("Сохранённый прокси настроен неверно.", "PROXY_INVALID"),
+      };
+    }
+  }
+  let proxyRoute = resolveProxyRoute();
+  const proxyActive = () => Boolean(proxyRoute.raw);
+  const proxyFailure = (error) => proxyActive() && isProxyNetworkError(error) ? proxyUnavailable() : null;
+  const readableError = (error) => telegramError(error, proxyActive());
   const flows = new Map();
   const queue = createTelegramQueue({
-    ...queueOptions, backups,
+    ...queueOptions, backups, proxyFailure,
     onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
   });
   const loginSnapshots = new Map();
@@ -93,14 +181,46 @@ export function telegramRoutes({
   const lifetime = 5 * 60_000;
   let activeImports = 0;
   let closing = false;
-  const makeClient = () => clientFactory({
-    ...credentials,
-    ...(proxyUrl ? { transport: proxyTransportFromUrl(proxyUrl) } : {}),
-    storage: new MemoryStorage(),
-    disableUpdates: true,
-    logLevel: 0,
-    initConnectionOptions: { deviceModel: "Plane" },
-  });
+  let proxyChecking = false;
+  const updatesRoute = Object.freeze({ mode: "manual", usesTelegramProxy: false });
+
+  function proxyView() {
+    if (!proxyRoute.raw) return { ...publicProxyView(null), updates: updatesRoute };
+    if (!proxyRoute.profile) {
+      return { ...invalidProxyView(proxyRoute.error?.message || "Сохранённый прокси настроен неверно."), updates: updatesRoute };
+    }
+    return { ...publicProxyView(proxyRoute.profile), updates: updatesRoute };
+  }
+
+  function validateProxyInput(raw) {
+    let profile;
+    try {
+      profile = parseProxyUrl(raw);
+      createProxyTransport(profile);
+    } catch (error) {
+      throw proxyInputFailure(error);
+    }
+    return profile;
+  }
+
+  const makeClient = () => {
+    const route = proxyRoute;
+    const options = {
+      ...credentials,
+      storage: new MemoryStorage(),
+      disableUpdates: true,
+      logLevel: 0,
+      initConnectionOptions: { deviceModel: "Plane" },
+    };
+    if (route.raw) {
+      if (!route.profile) {
+        throw new TelegramFailure(400, route.error?.code || "PROXY_INVALID",
+          route.error?.message || "Сохранённый прокси настроен неверно.", { scope: "global" });
+      }
+      options.transport = createProxyTransport(route.profile);
+    }
+    return clientFactory(options);
+  };
 
   function owned(session, key, context, work) {
     return withOwnedSession({ backups, makeClient, session, key, context }, work);
@@ -117,7 +237,7 @@ export function telegramRoutes({
       try {
         update = await owned(stored.session, key, ctx, async (client, context) => {
           const value = await getProfile(client, context, {
-            expectedId: id, readPrevious: () => previous, fields, readableError: telegramError,
+            expectedId: id, readPrevious: () => previous, fields, readableError,
           });
           context.assertCurrent();
           const saved = backups.updateProfile(id, version, value.profile, value.health, value.freshness);
@@ -126,7 +246,7 @@ export function telegramRoutes({
         });
       } catch (error) {
         ctx.signal.throwIfAborted();
-        const failure = telegramError(error);
+        const failure = readableError(error);
         const health = sessionStatus(previous?.sessionHealth, ctx.now(), false, failure);
         if (!backups.updateProfile(id, version, {}, health, {})) throw staleSession();
         return {
@@ -212,8 +332,51 @@ export function telegramRoutes({
     }
     backups.saveCredentials(next.apiId, next.apiHash);
     credentials = next;
-    await Promise.all([batch.stop(), queue.cancelAll(), ...Array.from(flows.keys(), (id) => closeFlow(id))]);
+    await stopActiveWork();
     res.json({ configured: true });
+  });
+  api.get("/proxy", (_, res) => res.json(proxyView()));
+  api.post("/proxy", json({ limit: "8kb" }), async (req, res) => {
+    const raw = req.body?.url;
+    if (typeof raw !== "string") throw new RequestError(400, "Вставьте адрес прокси.");
+    const profile = validateProxyInput(raw);
+    const oldRaw = proxyRoute.raw;
+    backups.saveSetting("telegram-proxy", profile.url);
+    backups.saveSetting("telegram-proxy-mode", "proxy");
+    proxyRoute = resolveProxyRoute();
+    if (oldRaw !== proxyRoute.raw) await stopActiveWork();
+    res.json(proxyView());
+  });
+  api.delete("/proxy", async (_, res) => {
+    const oldRaw = proxyRoute.raw;
+    backups.deleteSetting("telegram-proxy");
+    backups.saveSetting("telegram-proxy-mode", "direct");
+    proxyRoute = resolveProxyRoute();
+    if (oldRaw !== proxyRoute.raw) await stopActiveWork();
+    res.json(proxyView());
+  });
+  api.post("/proxy/check", json({ limit: "8kb" }), async (req, res) => {
+    const body = req.body ?? {};
+    if (body.url !== undefined && typeof body.url !== "string") {
+      throw new RequestError(400, "Укажите адрес прокси строкой.");
+    }
+    let profile;
+    if (typeof body.url === "string" && body.url.trim()) {
+      profile = validateProxyInput(body.url);
+    } else if (proxyRoute.raw) {
+      if (!proxyRoute.profile) throw proxyInputFailure(proxyRoute.error);
+      profile = proxyRoute.profile;
+    } else {
+      profile = null;
+    }
+    if (proxyChecking) throw new RequestError(409, "Проверка прокси уже выполняется.");
+    proxyChecking = true;
+    try {
+      const result = await proxyCheck(profile, proxyCheckOptions);
+      res.json({ ...result, warning: profile?.warning ?? null });
+    } finally {
+      proxyChecking = false;
+    }
   });
   api.get("/accounts", (_, res) => res.json(backups.list()));
   api.get("/accounts/health", (_, res) => res.json(backups.health()));
@@ -342,7 +505,7 @@ export function telegramRoutes({
         const inactive = inactiveSession(error);
         if (inactive && !ctx.signal.aborted) {
           const profile = backups.profile(id);
-          const failure = telegramError(error);
+          const failure = readableError(error);
           backups.updateProfile(id, stored.version, {}, sessionStatus(profile?.sessionHealth, ctx.now(), false, failure), {});
         }
         throw error;
@@ -408,7 +571,7 @@ export function telegramRoutes({
 
   async function saveEnteredProfile(client, context, write) {
     const value = await getProfile(client, context, {
-      fields: Object.keys(profileFields), readableError: telegramError,
+      fields: Object.keys(profileFields), readableError,
       readPrevious(id) {
         if (!write.isCurrent(id)) throw staleSession();
         return backups.profile(id);
@@ -459,7 +622,7 @@ export function telegramRoutes({
         profiles.set(result.profile.id, result);
         failures = result.failures.map(({ failure }) => failure);
       } catch (error) {
-        lastFailure = telegramError(error);
+        lastFailure = readableError(error);
         skipped++;
         failures = [lastFailure];
       }
@@ -510,7 +673,7 @@ export function telegramRoutes({
         try {
           jobs.push(...await desktopSessions(source.files, passcode));
         } catch (error) {
-          issues.push(telegramError(error).message);
+          issues.push(readableError(error).message);
         }
       }
     }
@@ -526,6 +689,14 @@ export function telegramRoutes({
     if (cancel) flow.controller.abort(interrupted());
     clearTimeout(flow.timer);
     return disposeFlow(flow);
+  }
+
+  async function stopActiveWork() {
+    await Promise.all([
+      batch.stop(),
+      queue.cancelAll(),
+      ...Array.from(flows.keys(), (id) => closeFlow(id)),
+    ]);
   }
 
   function disposeFlow(flow) {
@@ -625,7 +796,7 @@ export function telegramRoutes({
         flow.attempts = 0;
         return { id, stage: flow.stage };
       }
-      const failure = telegramError(error);
+      const failure = readableError(error);
       if (failure.status === 410 || failure.scope === "global" || flow.attempts >= 5 || flow.closed) {
         await closeFlow(id);
         if (flow.attempts >= 5 && failure.status === 400) {
@@ -643,7 +814,7 @@ export function telegramRoutes({
 
   api.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);
-    let failure = telegramError(error);
+    let failure = telegramError(error, proxyActive());
     if (error instanceof multer.MulterError) {
       failure = new RequestError(400, "Не удалось принять файлы. Проверьте формат и размер.");
     } else if (error.type?.startsWith("entity.")) {
