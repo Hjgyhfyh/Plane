@@ -17,6 +17,7 @@ export async function readSettings(file) {
 
 export async function startPlane({
   directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory, queueOptions, protectedStore,
+  proxyCheck, proxyCheckOptions,
 } = {}) {
   const settings = await readSettings(settingsFile);
   const backups = protectedStore ?? openBackups(directory);
@@ -25,6 +26,8 @@ export async function startPlane({
     backups,
     clientFactory,
     queueOptions,
+    proxyCheck,
+    proxyCheckOptions,
     allowCodeReveal: Boolean(desktopToken),
     proxyUrl: backups.setting("telegram-proxy") ?? settings.PLANE_TELEGRAM_PROXY,
     environmentCredentials: {
