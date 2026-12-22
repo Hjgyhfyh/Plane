@@ -26,6 +26,7 @@ import "./style.css";
 import { AddAccount } from "./AddAccount.jsx";
 import { ApiSettings } from "./ApiSettings.jsx";
 import { droppedBackups } from "./backup-files.js";
+import { compareStars, formatStars } from "./catalog-values.js";
 import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
@@ -48,25 +49,6 @@ function Username({ user }) {
 const names = new Intl.Collator("ru", { sensitivity: "base", numeric: true });
 const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 const isInactive = (profile) => profile?.sessionHealth?.state === "inactive";
-
-function starsValue(balance) {
-  return BigInt(balance.amount) * 1_000_000_000n + BigInt(balance.nanos);
-}
-
-function compareStars(first, second) {
-  if (!first.stars || !second.stars) return Number(Boolean(second.stars)) - Number(Boolean(first.stars));
-  const delta = starsValue(second.stars) - starsValue(first.stars);
-  return delta > 0n ? 1 : delta < 0n ? -1 : 0;
-}
-
-function formatStars(balance) {
-  if (!balance) return "Недоступно";
-  const total = starsValue(balance);
-  const absolute = total < 0n ? -total : total;
-  const whole = (absolute / 1_000_000_000n).toLocaleString("ru-RU");
-  const fraction = String(absolute % 1_000_000_000n).padStart(9, "0").replace(/0+$/, "");
-  return (total < 0n ? "−" : "") + whole + (fraction ? "," + fraction : "");
-}
 
 function PlaneBrand() {
   return (

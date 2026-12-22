@@ -1,15 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { CalendarDays, Check, Sparkles, X } from "lucide-react";
 import { accountPremium, post } from "./profiles.js";
+import { daysUntil } from "./catalog-values.js";
 
 const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
 const monthsLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "month", unitDisplay: "long" });
 const daysLabel = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
-
-function daysUntil(date, now = new Date()) {
-  const utcDay = (value) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
-  return Math.round((utcDay(date) - utcDay(now)) / 86_400_000);
-}
 
 export function PremiumDetails({ user, enabled, onProfileChange }) {
   const [details, setDetails] = useState(null);

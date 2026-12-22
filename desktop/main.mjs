@@ -1,13 +1,13 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import updater from "electron-updater";
+import { planeDataDirectory } from "../plane-paths.js";
 
-const data = join(process.env.LOCALAPPDATA || join(homedir(), ".local", "share"), "Plane");
+const data = planeDataDirectory(true);
 const desktopData = join(data, "desktop");
 mkdirSync(desktopData, { recursive: true });
 app.setPath("userData", desktopData);
@@ -25,7 +25,7 @@ function isAppPage(url) {
 }
 
 function checkUpdates() {
-  if (!app.isPackaged || process.platform !== "win32") return;
+  if (!app.isPackaged || process.platform !== "win32" || process.env.PLANE_DATA_DIR) return;
   const { autoUpdater } = updater;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;

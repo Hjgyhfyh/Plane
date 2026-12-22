@@ -1,10 +1,26 @@
-import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { parseEnv } from "node:util";
 import express from "express";
+import { openBackups } from "./backups.js";
+import { planeDataDirectory } from "./plane-paths.js";
 import { telegramRoutes } from "./telegram.js";
 
-export async function startPlane({ settingsFile = ".env", assets, port, desktopToken } = {}) {
-  if (existsSync(settingsFile)) process.loadEnvFile(settingsFile);
+export async function readSettings(file) {
+  if (!file) return {};
+  try {
+    return parseEnv(await readFile(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+export async function startPlane({
+  directory = planeDataDirectory(false), settingsFile, assets, port, desktopToken, clientFactory,
+} = {}) {
+  const settings = await readSettings(settingsFile);
+  const backups = openBackups(directory);
+  let vite;
 
   const app = express();
   app.disable("x-powered-by");
@@ -22,24 +38,44 @@ export async function startPlane({ settingsFile = ".env", assets, port, desktopT
     res.set("Cache-Control", "no-store");
     const host = req.get("host");
     const localPort = req.socket.localPort;
+    const origin = req.get("origin");
+    const localOrigin = `http://${host}`;
     if ((host !== `127.0.0.1:${localPort}` && host !== `localhost:${localPort}`) ||
-        (req.method !== "GET" && req.get("origin") !== `http://${host}`)) {
+        (origin && origin !== localOrigin) ||
+        (!["GET", "HEAD"].includes(req.method) && origin !== localOrigin)) {
       return res.status(403).json({ error: "Откройте Plane на локальном адресе." });
     }
     next();
   }, telegramRoutes({
-    apiId: Number(process.env.TELEGRAM_API_ID),
-    apiHash: process.env.TELEGRAM_API_HASH || "",
+    backups,
+    clientFactory,
+    proxyUrl: settings.PLANE_TELEGRAM_PROXY,
+    environmentCredentials: {
+      apiId: Number(settings.TELEGRAM_API_ID),
+      apiHash: settings.TELEGRAM_API_HASH || "",
+    },
   }));
 
-  if (assets) {
-    app.use(express.static(assets));
-  } else {
-    const { createServer } = await import("vite");
-    const vite = await createServer({ server: { middlewareMode: true } });
-    app.use(vite.middlewares);
+  try {
+    if (assets) {
+      app.use(express.static(assets));
+    } else {
+      const { createServer } = await import("vite");
+      vite = await createServer({ server: { middlewareMode: true } });
+      app.use(vite.middlewares);
+    }
+    const server = await new Promise((resolve, reject) => {
+      const listener = app.listen(port ?? Number(process.env.PLANE_PORT || settings.PLANE_PORT || 5173),
+        "127.0.0.1", (error) => error ? reject(error) : resolve(listener));
+    });
+    server.once("close", () => {
+      backups.close();
+      void vite?.close();
+    });
+    return server;
+  } catch (error) {
+    backups.close();
+    await vite?.close();
+    throw error;
   }
-  const server = app.listen(port ?? Number(process.env.PLANE_PORT || 5173), "127.0.0.1");
-  await once(server, "listening");
-  return server;
 }

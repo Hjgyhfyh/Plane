@@ -15,21 +15,7 @@ if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("Сборка Plane рассчитана на Windows x64.");
 }
 const electron = createRequire(import.meta.url)("electron");
-const { stdout } = await promisify(execFile)(process.env.ComSpec, ["/d", "/c", "Start Plane.cmd", "--runtime-path"], {
-  cwd: project,
-  windowsHide: true,
-  timeout: 180_000,
-});
-const runtime = stdout.trim().split(/\r?\n/).at(-1).replace(/^"|"$/g, "");
-if (dirname(resolve(runtime)).toLowerCase() !== resolve(process.env.LOCALAPPDATA, "Plane", "runtime").toLowerCase()) {
-  throw new Error("Не удалось найти среду Node.js для Plane.");
-}
-const runtimeNode = join(runtime, "node.exe");
-const npm = join(runtime, "node_modules/npm/bin/npm-cli.js");
 const env = { ...process.env };
-const pathName = Object.keys(env).find((key) => key.toLowerCase() === "path") || "Path";
-env[pathName] = runtime + ";" + (env[pathName] || "");
-const stage = await mkdtemp(join(temp, "plane-desktop-"));
 
 function run(node, script, args, cwd) {
   return new Promise((resolve, reject) => {
@@ -42,17 +28,34 @@ function run(node, script, args, cwd) {
   });
 }
 
+const workspace = await mkdtemp(join(temp, "plane-desktop-"));
 try {
+  const { stdout } = await promisify(execFile)(process.env.ComSpec, ["/d", "/c", "Start Plane.cmd", "--runtime-path"], {
+    cwd: project,
+    env: { ...env, LOCALAPPDATA: workspace },
+    windowsHide: true,
+    timeout: 180_000,
+  });
+  const runtime = stdout.trim().split(/\r?\n/).at(-1).replace(/^"|"$/g, "");
+  if (dirname(resolve(runtime)).toLowerCase() !== resolve(workspace, "Plane", "runtime").toLowerCase()) {
+    throw new Error("Не удалось найти среду Node.js для Plane.");
+  }
+  const runtimeNode = join(runtime, "node.exe");
+  const npm = join(runtime, "node_modules/npm/bin/npm-cli.js");
+  const pathName = Object.keys(env).find((key) => key.toLowerCase() === "path") || "Path";
+  env[pathName] = runtime + ";" + (env[pathName] || "");
+  const stage = join(workspace, "app");
   await run(runtimeNode, npm, ["run", "build"], project);
-  await mkdir(join(stage, "desktop"));
+  await mkdir(join(stage, "desktop"), { recursive: true });
   await mkdir(join(stage, "runtime"));
   await Promise.all([
     copyFile(runtimeNode, join(stage, "runtime", "node.exe")),
     copyFile(join(runtime, "LICENSE"), join(stage, "runtime", "LICENSE")),
   ]);
   const files = [
-    "package.json", "package-lock.json", "plane-server.js", "telegram.js", "backups.js",
-    "backup-import.js", "import-formats.js", "premium.js", "session-health.js", "desktop/main.mjs", "desktop/preload.cjs",
+    "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js",
+    "backup-import.js", "import-formats.js", "premium.js", "session-health.js", "session-import.js", "request-error.js",
+    "desktop/main.mjs", "desktop/preload.cjs",
     "desktop/icon.ico", "desktop/electron-builder.yml", "desktop/service.mjs",
   ];
   await Promise.all(files.map((file) => copyFile(join(project, file), join(stage, file))));
@@ -65,5 +68,5 @@ try {
     `--config.directories.output=${join(project, "release")}`,
   ], stage);
 } finally {
-  if (dirname(stage) === temp) await rm(stage, { recursive: true, force: true, maxRetries: 3 });
+  if (dirname(workspace) === temp) await rm(workspace, { recursive: true, force: true, maxRetries: 3 });
 }

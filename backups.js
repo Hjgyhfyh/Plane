@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import Database from "better-sqlite3";
@@ -7,8 +6,7 @@ import { convertToTdata } from "@mtcute/convert";
 import { readStringSession } from "@mtcute/core/utils.js";
 import { ZipArchive } from "archiver";
 
-export function openBackups() {
-  const directory = join(process.env.LOCALAPPDATA || join(homedir(), ".local", "share"), "Plane");
+export function openBackups(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new Database(join(directory, "accounts.sqlite"));
   db.pragma("secure_delete = ON");
@@ -31,6 +29,9 @@ export function openBackups() {
     ON CONFLICT(key) DO UPDATE SET owner = excluded.owner, expires = excluded.expires
     WHERE session_connections.expires < ?`);
   return {
+    close() {
+      db.close();
+    },
     credentials() {
       return db.prepare("SELECT apiId, apiHash FROM telegram_credentials WHERE id = 1").get();
     },

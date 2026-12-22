@@ -202,7 +202,7 @@ async function stopServer() {
 async function startServer(version) {
   server = fork("server.js", ["--prod"], {
     cwd: join(versions, version),
-    env: { ...process.env, PLANE_ENV_FILE: settings, PLANE_PORT: String(port), PLANE_VERSION: version },
+    env: { ...shellEnv, PLANE_DATA_DIR: data, PLANE_ENV_FILE: settings, PLANE_PORT: String(port), PLANE_VERSION: version },
     windowsHide: true,
   });
   let spawnError;
