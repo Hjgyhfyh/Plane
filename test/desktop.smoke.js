@@ -27,6 +27,11 @@ async function lockLocale(page) {
   return page.evaluate(() => document.documentElement.lang);
 }
 
+function localizedStrings(locale, section) {
+  const entry = uiText[locale] ?? uiText.ru;
+  return entry[section];
+}
+
 async function unlock(page, setup) {
   await page.waitForURL(/\/locked\.html$/);
   const locale = await lockLocale(page);
@@ -85,8 +90,8 @@ async function eventually(check, message, attempts = 50) {
   assert.fail(message);
 }
 
-async function controlSnapshot(page) {
-  return page.evaluate(() => {
+async function controlSnapshot(page, labels) {
+  return page.evaluate(({ minimize, close }) => {
     const group = document.querySelector(".window-controls");
     const find = (label) => [...group.querySelectorAll("button")]
       .find((button) => button.getAttribute("aria-label") === label);
@@ -120,8 +125,8 @@ async function controlSnapshot(page) {
         right: window.innerWidth - rect.right,
         rect: [rect.width, rect.height],
       },
-      minimize: readButton(find("Свернуть")),
-      close: readButton(find("Закрыть Plane")),
+      minimize: readButton(find(minimize)),
+      close: readButton(find(close)),
       active: active?.id || active?.tagName,
       focus: {
         visible: Boolean(active?.matches?.(":focus-visible")),
@@ -129,7 +134,7 @@ async function controlSnapshot(page) {
         offset: activeStyle.outlineOffset,
       },
     };
-  });
+  }, labels);
 }
 
 async function hoverControl(page, label) {
@@ -258,12 +263,15 @@ test("the locked screen reuses the main window controls and only minimizes or cl
   try {
     const page = await app.firstWindow();
     await page.waitForURL(/\/locked\.html$/);
+    const locale = await lockLocale(page);
+    const lock = localizedStrings(locale, "lock");
+    const lockLabels = { minimize: lock.minimize, close: lock.close };
     const controls = page.locator(".window-controls");
     await controls.waitFor();
-    assert.equal(await page.getByRole("group", { name: "Управление окном" }).count(), 1);
+    assert.equal(await page.getByRole("group", { name: lock.controls }).count(), 1);
     assert.deepEqual(
       await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
-      ["Свернуть", "Закрыть Plane"],
+      [lock.minimize, lock.close],
     );
     assert.equal(await page.locator("header button").count(), 2);
     assert.equal(await page.locator("header").getByRole("button", { name: /Заблокировать|Развернуть|Восстановить|обновлен|Plane updates/ }).count(), 0);
@@ -291,7 +299,7 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     });
     assert.deepEqual(freeHeader, { region: "drag", free: true, group: "no-drag", buttons: ["no-drag", "no-drag"] });
 
-    const firstLock = await controlSnapshot(page);
+    const firstLock = await controlSnapshot(page, lockLabels);
     assert.deepEqual(firstLock.minimize.rect, [30, 27]);
     assert.deepEqual(firstLock.close.rect, [30, 27]);
     assert.deepEqual(firstLock.group.rect, [70, 35]);
@@ -305,8 +313,8 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     assert.equal(firstLock.minimize.svg["stroke-width"], "1.7px");
 
     const lockHover = {
-      close: await hoverControl(page, "Закрыть Plane"),
-      minimize: await hoverControl(page, "Свернуть"),
+      close: await hoverControl(page, lock.close),
+      minimize: await hoverControl(page, lock.minimize),
     };
     assert.equal(lockHover.close.background, "rgba(255, 107, 122, 0.12) none repeat scroll 0% 0% / auto padding-box border-box");
     assert.equal(lockHover.close.border, "rgba(255, 157, 167, 0.35)");
@@ -325,13 +333,13 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     await page.waitForFunction(() => document.activeElement?.id === "password");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "close");
-    const lockCloseFocus = (await controlSnapshot(page)).focus;
+    const lockCloseFocus = (await controlSnapshot(page, lockLabels)).focus;
     assert.equal(lockCloseFocus.visible, true);
     assert.equal(lockCloseFocus.outline, "rgb(255, 255, 255) solid 2px");
     assert.equal(lockCloseFocus.offset, "-2px");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "minimize");
-    const lockMinimizeFocus = (await controlSnapshot(page)).focus;
+    const lockMinimizeFocus = (await controlSnapshot(page, lockLabels)).focus;
     assert.deepEqual(lockMinimizeFocus, lockCloseFocus);
 
     await page.keyboard.press("Enter");
@@ -351,7 +359,11 @@ test("the locked screen reuses the main window controls and only minimizes or cl
     await unlock(page, true);
     await page.locator(".window-controls").waitFor();
     await wait(300);
-    const main = await controlSnapshot(page);
+    const mainLocale = await page.evaluate(() => document.documentElement.lang || "ru");
+    assert.ok(Object.hasOwn(uiText, mainLocale), `unexpected main window locale ${mainLocale}`);
+    const mainWindow = localizedStrings(mainLocale, "window");
+    const mainLabels = { minimize: mainWindow.minimize, close: mainWindow.close };
+    const main = await controlSnapshot(page, mainLabels);
     const withoutFocus = ({ active, focus, ...snapshot }) => snapshot;
     const { group: firstGroup, ...firstButtons } = withoutFocus(firstLock);
     const { group: mainGroup, ...mainButtons } = withoutFocus(main);
@@ -361,32 +373,36 @@ test("the locked screen reuses the main window controls and only minimizes or cl
       { ...mainGroup, rect: mainGroup.rect[1] },
     );
     const mainHover = {
-      close: await hoverControl(page, "Закрыть Plane"),
-      minimize: await hoverControl(page, "Свернуть"),
+      close: await hoverControl(page, mainWindow.close),
+      minimize: await hoverControl(page, mainWindow.minimize),
     };
     assert.deepEqual(lockHover, mainHover);
 
     await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
     let focused = "";
-    for (let index = 0; index < 10 && focused !== "Свернуть"; index++) {
+    for (let index = 0; index < 10 && focused !== mainWindow.minimize; index++) {
       await page.keyboard.press("Tab");
       focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || "");
     }
-    assert.equal(focused, "Свернуть");
-    assert.deepEqual((await controlSnapshot(page)).focus, lockMinimizeFocus);
+    assert.equal(focused, mainWindow.minimize);
+    assert.deepEqual((await controlSnapshot(page, mainLabels)).focus, lockMinimizeFocus);
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Закрыть Plane");
-    assert.deepEqual((await controlSnapshot(page)).focus, lockCloseFocus);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), mainWindow.close);
+    assert.deepEqual((await controlSnapshot(page, mainLabels)).focus, lockCloseFocus);
 
-    await page.getByRole("button", { name: "Заблокировать хранилище" }).click();
+    await page.getByRole("button", { name: mainWindow.lock }).click();
     await page.waitForURL(/\/locked\.html$/);
+    const relockLocale = await lockLocale(page);
+    const relock = localizedStrings(relockLocale, "lock");
+    const relockLabels = { minimize: relock.minimize, close: relock.close };
     await page.locator(".window-controls").waitFor();
+    assert.equal(await page.getByRole("group", { name: relock.controls }).count(), 1);
     assert.deepEqual(
       await controls.locator("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
-      ["Свернуть", "Закрыть Plane"],
+      [relock.minimize, relock.close],
     );
-    assert.deepEqual(withoutFocus(await controlSnapshot(page)), withoutFocus(firstLock));
+    assert.deepEqual(withoutFocus(await controlSnapshot(page, relockLabels)), withoutFocus(firstLock));
 
     const process = app.process();
     const closed = new Promise((resolve) => process.once("exit", resolve));

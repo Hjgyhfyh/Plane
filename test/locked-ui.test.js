@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
+import { uiText } from "../ui-text.js";
 
 const ids = [
   "unlock", "title", "password", "password-label", "confirm", "confirm-label", "submit", "recover", "error",
@@ -24,6 +25,9 @@ function element(id) {
   const dataset = {};
   if (i18nKeys[id]) dataset.i18n = i18nKeys[id];
   if (ariaKeys[id]) dataset.i18nAria = ariaKeys[id];
+  const attributes = id === "minimize" || id === "close"
+    ? { title: id === "minimize" ? "Свернуть" : "Закрыть Plane" }
+    : {};
   return {
     id,
     hidden: false,
@@ -34,10 +38,11 @@ function element(id) {
     autocomplete: "",
     focused: false,
     dataset,
-    attributes: {},
+    attributes,
     listeners: {},
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+    hasAttribute(name) { return Object.hasOwn(this.attributes, name); },
     addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
     focus() { this.focused = true; },
     scrollIntoView() {},
@@ -56,6 +61,8 @@ async function mount(state, overrides = {}) {
   const documentTitle = element("document-title");
   documentTitle.dataset.i18n = "documentTitle";
   const titleNode = documentTitle;
+  const controlsNode = element("window-controls");
+  controlsNode.dataset.i18nAria = "controls";
   const document = {
     documentElement: { lang: "ru" },
     getElementById(id) {
@@ -64,7 +71,7 @@ async function mount(state, overrides = {}) {
       return found;
     },
     querySelectorAll(selector) {
-      const nodes = [...Object.values(elements), titleNode];
+      const nodes = [...Object.values(elements), titleNode, controlsNode];
       if (selector === "[data-i18n]") return nodes.filter((node) => node.dataset.i18n);
       if (selector === "[data-i18n-aria]") return nodes.filter((node) => node.dataset.i18nAria);
       return [];
@@ -104,6 +111,7 @@ async function mount(state, overrides = {}) {
     calls,
     document,
     titleNode,
+    controls: controlsNode,
     async submitPassword({ value = "Synthetic master password", confirmation = value, submitter = elements.submit } = {}) {
       elements.password.value = value;
       elements.confirm.value = confirmation;
@@ -379,6 +387,7 @@ const englishLock = {
   opening: "Opening vault…",
   setupMismatch: "Master passwords do not match.",
   serviceUnavailable: "The Plane service is unavailable.",
+  controls: "Window controls",
   minimize: "Minimize",
   close: "Close Plane",
 };
@@ -401,6 +410,8 @@ test("the lock screen consumes the i18n contract for labels, aria, state and err
   assert.equal(elements.legacy.textContent, englishLock.legacyHint);
   assert.equal(elements.submit.textContent, "Unlock");
   assert.equal(elements.recover.textContent, "Restore migration copy");
+  assert.equal(ui.controls.getAttribute("aria-label"), "Window controls");
+  assert.equal(ui.controls.hasAttribute("title"), false);
   assert.equal(elements.minimize.getAttribute("aria-label"), "Minimize");
   assert.equal(elements.minimize.getAttribute("title"), "Minimize");
   assert.equal(elements.close.getAttribute("aria-label"), "Close Plane");
@@ -425,24 +436,30 @@ test("the lock screen consumes the i18n contract for labels, aria, state and err
   assert.equal(creation.elements["hello-submit"].textContent, "Skip and use Windows Hello");
 });
 
-test("window control tooltips follow the selected locale", async () => {
+test("window control tooltips and the controls group label follow the selected locale", async () => {
   const cases = {
-    en: ["Minimize", "Close Plane"],
-    es: ["Minimizar", "Cerrar Plane"],
-    "zh-CN": ["最小化", "关闭 Plane"],
+    ru: { controls: "Управление окном", minimize: "Свернуть", close: "Закрыть Plane" },
+    en: { controls: "Window controls", minimize: "Minimize", close: "Close Plane" },
+    es: { controls: "Controles de la ventana", minimize: "Minimizar", close: "Cerrar Plane" },
+    "zh-CN": { controls: "窗口控制", minimize: "最小化", close: "关闭 Plane" },
   };
-  for (const [locale, [minimize, close]] of Object.entries(cases)) {
+  for (const [locale, expected] of Object.entries(cases)) {
+    assert.equal(uiText[locale].lock.controls, expected.controls, locale);
+    assert.equal(uiText[locale].lock.minimize, expected.minimize, locale);
+    assert.equal(uiText[locale].lock.close, expected.close, locale);
     const state = {
       ...lockedPasswordState,
       locale,
-      text: { lock: { ...englishLock, minimize, close }, errors: {} },
+      text: { lock: uiText[locale].lock, errors: {} },
     };
     const ui = await mount(state);
     assert.equal(ui.document.documentElement.lang, locale);
-    assert.equal(ui.elements.minimize.getAttribute("aria-label"), minimize, locale);
-    assert.equal(ui.elements.minimize.getAttribute("title"), minimize, locale);
-    assert.equal(ui.elements.close.getAttribute("aria-label"), close, locale);
-    assert.equal(ui.elements.close.getAttribute("title"), close, locale);
+    assert.equal(ui.controls.getAttribute("aria-label"), expected.controls, locale);
+    assert.equal(ui.controls.hasAttribute("title"), false, locale);
+    assert.equal(ui.elements.minimize.getAttribute("aria-label"), expected.minimize, locale);
+    assert.equal(ui.elements.minimize.getAttribute("title"), expected.minimize, locale);
+    assert.equal(ui.elements.close.getAttribute("aria-label"), expected.close, locale);
+    assert.equal(ui.elements.close.getAttribute("title"), expected.close, locale);
   }
 });
 
@@ -479,6 +496,7 @@ test("locked page keeps the strict CSP, i18n keys and existing warnings", async 
   assert.match(html, /data-i18n="setupHint"/);
   assert.match(html, /data-i18n="legacyHint"/);
   assert.match(html, /data-i18n="recover"/);
+  assert.match(html, /<div class="window-controls" role="group" aria-label="Управление окном" data-i18n-aria="controls">/);
   assert.match(script, /Plane не сможет восстановить пароль/);
   assert.match(script, /В старом файле \.env могут оставаться реквизиты Telegram и прокси/);
   assert.match(script, /Восстановить копию миграции/);

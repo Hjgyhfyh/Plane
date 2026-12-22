@@ -50,7 +50,7 @@ test("the locked desktop header reuses the main window controls within strict CS
   const header = html.match(/<header>([\s\S]*?)<\/header>/)?.[1];
   assert.ok(header, "locked.html must keep its header");
   assert.match(header, /<strong>Plane<\/strong>/);
-  assert.match(header, /<div class="window-controls" role="group" aria-label="Управление окном">/);
+  assert.match(header, /<div class="window-controls" role="group" aria-label="Управление окном" data-i18n-aria="controls">/);
   const buttons = [...header.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
   assert.equal(buttons.length, 2);
   const expected = [
