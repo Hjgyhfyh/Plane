@@ -6,11 +6,21 @@ import { test } from "node:test";
 import { _electron as electron } from "playwright";
 import { openBackups } from "../backups.js";
 import { uiText } from "../ui-text.js";
+import { languages } from "../language.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
 import { fixtureCredentials, fixtureSession, temporaryDirectory } from "./fixtures.js";
 import { writeStringSession } from "@mtcute/core/utils.js";
 
 const masterPassword = "Synthetic Windows test password";
+
+async function chooseLanguage(page, locale) {
+  const name = languages.find((entry) => entry.locale === locale)?.name ?? locale;
+  await page.locator(".app-language").click();
+  await page.getByRole("menuitemradio", { name, exact: true }).click();
+  await page.waitForFunction(({ locale: expected, name: text }) =>
+    document.documentElement.lang === expected && document.querySelector(".app-language")?.textContent?.trim() === text,
+  { locale, name });
+}
 
 async function lockLocale(page) {
   await page.waitForFunction(() => document.documentElement.lang && !document.getElementById("submit").disabled);
@@ -190,8 +200,7 @@ test("the installed application shows plain release history only after a manual 
     });
     assert.equal(await page.evaluate(() => window.planeDesktop.checkReleases()), null);
     await unlock(page, true);
-    const language = page.getByRole("combobox");
-    await language.selectOption("en");
+    await chooseLanguage(page, "en");
     await page.getByRole("button", { name: "Plane updates", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Plane updates" });
     await modal.getByText("Never checked").waitFor();
@@ -262,9 +271,15 @@ test("the packaged sign-in tab only reveals a selected code briefly and cancels 
 
     await unlock(page, true);
     await page.getByRole("heading", { name: "Synthetic sign-in profile" }).waitFor();
-    const language = page.locator(".app-language");
+    await page.locator(".app-language").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.getByRole("menuitemradio").count(), 4);
+    await page.getByRole("menuitemradio", { name: "RU", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("app-language")), true);
     for (const [locale, title] of [["es", "Eventos de inicio de sesión"], ["zh-CN", "登录事件"], ["en", "Sign-in events"]]) {
-      await language.selectOption(locale);
+      await chooseLanguage(page, locale);
       await page.getByRole("button", { name: title, exact: true }).waitFor();
     }
     await page.getByRole("button", { name: "Sign-in events" }).click();
