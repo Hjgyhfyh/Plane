@@ -22,14 +22,15 @@ function parsePublishedAt(value) {
 }
 
 function stableVersion(tag) {
-  const version = typeof tag === "string" && tag.length <= 128 && semver.valid(tag);
+  if (typeof tag !== "string" || tag.length > 128 || tag !== tag.trim()) return null;
+  const version = semver.valid(tag);
   return version && !semver.prerelease(version) ? version : null;
 }
 
 function normalizeHistory(records) {
   const releases = [];
   const seen = new Set();
-  for (const record of records.slice(0, historyLimit + 1)) {
+  for (const record of records) {
     const version = stableVersion(record?.version);
     if (!version || seen.has(version) || !timestamp(record.publishedAt)) continue;
     seen.add(version);
@@ -55,13 +56,22 @@ function stableHistory(items) {
   return normalizeHistory(records);
 }
 
+class ReleaseStreamError extends Error {}
+
 async function readReleaseBody(response) {
+  if (!response.body) throw new Error("Release reply has no body");
   const reader = response.body.getReader();
   const chunks = [];
   let bytes = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch {
+        throw new ReleaseStreamError("Could not read the release reply");
+      }
+      const { done, value } = chunk;
       if (done) break;
       bytes += value.byteLength;
       if (bytes > replyLimit) throw new Error("Release list exceeds size limit");
@@ -71,7 +81,11 @@ async function readReleaseBody(response) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new Error("Invalid release JSON");
+  }
 }
 
 const isRelease = (item) => typeof item?.tag_name === "string" && typeof item.draft === "boolean" &&
@@ -96,8 +110,9 @@ async function requestReleases(fetcher, url, signal, allowMissing = false) {
   }
   try {
     return { data: await readReleaseBody(response) };
-  } catch {
-    return { error: signal.aborted ? "timeout" : "invalid" };
+  } catch (error) {
+    if (signal.aborted) return { error: "timeout" };
+    return { error: error instanceof ReleaseStreamError ? "unavailable" : "invalid" };
   }
 }
 
