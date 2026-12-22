@@ -212,20 +212,18 @@ function accountStore(db) {
       JSON.stringify({ ...JSON.parse(current.freshness), ...freshness }));
     return decode(getAccount.get(id));
   }).immediate;
-  const writeFavorite = db.transaction((id, favorite) => {
-    if (updateFavorite.run(favorite ? 1 : 0, id).changes === 0) return null;
-    const row = getAccount.get(id);
-    return row ? decode(row) : null;
-  }).immediate;
-  const writeTags = db.transaction((id, tags) => {
+  const writeLocal = db.transaction((id, changes) => {
     if (!getAccount.get(id)) return null;
-    const normalized = validateTags(tags);
-    clearAccountTags.run(id);
-    for (const tag of normalized) {
-      insertTagName.run(tag);
-      linkAccountTag.run(id, tag);
+    if (changes.favorite !== undefined) updateFavorite.run(changes.favorite ? 1 : 0, id);
+    if (changes.tags !== undefined) {
+      const normalized = validateTags(changes.tags);
+      clearAccountTags.run(id);
+      for (const tag of normalized) {
+        insertTagName.run(tag);
+        linkAccountTag.run(id, tag);
+      }
+      pruneUnusedTags.run();
     }
-    pruneUnusedTags.run();
     const row = getAccount.get(id);
     return row ? decode(row) : null;
   }).immediate;
@@ -247,8 +245,9 @@ function accountStore(db) {
       if (date !== null && !isCalendarDate(date)) return false;
       return setPremiumEnd.run(date, date ? "manual" : null, id).changes > 0;
     },
-    setFavorite: (id, favorite) => writeFavorite(id, favorite),
-    setTags: (id, tags) => writeTags(id, tags),
+    setFavorite: (id, favorite) => writeLocal(id, { favorite }),
+    setTags: (id, tags) => writeLocal(id, { tags }),
+    setLocal: (id, changes) => writeLocal(id, changes),
     health: () => readHealth.all().map(({ id, health }) => ({ id, health: health ? JSON.parse(health) : null })),
     acquireConnection: (key, owner, now) => acquireConnection.run(key, owner, now + 120_000, now).changes > 0,
     renewConnection: (key, owner, now) => renewConnection.run(now + 120_000, key, owner, now).changes > 0,

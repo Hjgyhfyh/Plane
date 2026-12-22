@@ -40,8 +40,10 @@ import {
   applyLocalProfileChange,
   countActiveFilters,
   createRequestGuard,
+  createSavedFiltersController,
   defaultFilters,
   filterAccounts,
+  filterPanelMaxHeight,
   mergeImported,
   normalizeFilters,
   selectedProfile,
@@ -118,6 +120,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   const [premiumOnly, setPremiumOnly] = useState(false);
   const [filters, setFilters] = useState(() => normalizeFilters(defaultFilters));
   const [savedFilters, setSavedFilters] = useState([]);
+  const [filtersStore] = useState(() => createSavedFiltersController({
+    load: listSavedFilters,
+    save: saveSavedFilters,
+    onChange: (rows) => setSavedFilters(rows),
+  }));
   const [filterName, setFilterName] = useState("");
   const [savingFilter, setSavingFilter] = useState(false);
   const [tagInput, setTagInput] = useState("");
@@ -138,6 +145,20 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   ])).sort((first, second) => first.localeCompare(second, "ru"));
   const nav = useRef();
   const filtersPanel = useRef();
+  const fitFiltersPanel = useCallback(() => {
+    const panel = filtersPanel.current;
+    if (!panel?.open) return;
+    const main = panel.closest(".plane-window");
+    const body = panel.querySelector(".account-filters-body");
+    if (!main || !body) return;
+    const container = main.getBoundingClientRect();
+    const summary = panel.getBoundingClientRect();
+    body.style.maxHeight = `${filterPanelMaxHeight(container.bottom, summary.bottom)}px`;
+  }, []);
+  useEffect(() => {
+    window.addEventListener("resize", fitFiltersPanel);
+    return () => window.removeEventListener("resize", fitFiltersPanel);
+  }, [fitFiltersPanel]);
   function navigate(e) {
     const buttons = Array.from(nav.current.querySelectorAll(".account-item"));
     const i = buttons.indexOf(e.target);
@@ -177,12 +198,8 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
     set((rows) => applyLocalProfileChange(rows, accountId, field, value));
   }, [guard]);
   useEffect(() => {
-    let active = true;
-    listSavedFilters().then((rows) => {
-      if (active) setSavedFilters(rows);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, []);
+    void filtersStore.load();
+  }, [filtersStore]);
   useEffect(() => {
     setTagInput("");
   }, [id]);
@@ -305,11 +322,12 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
   async function persistFilterList(next) {
     setSavingFilter(true);
     try {
-      setSavedFilters(await saveSavedFilters(next));
+      const result = await filtersStore.persist(next);
+      if (!result.ok) {
+        toast(errorMessage(result.error));
+        return false;
+      }
       return true;
-    } catch (error) {
-      toast(errorMessage(error));
-      return false;
     } finally {
       setSavingFilter(false);
     }
@@ -542,7 +560,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                     nav.current.scrollTop = 0;
                   }}><Star aria-hidden="true" />Premium</button>
               </div>
-              <details className="account-filters" ref={filtersPanel}>
+              <details className="account-filters" ref={filtersPanel} onToggle={(event) => {
+                if (!event.currentTarget.open) return;
+                fitFiltersPanel();
+                requestAnimationFrame(fitFiltersPanel);
+              }}>
                 <summary>
                   <SlidersHorizontal aria-hidden="true" />Фильтры{activeFilterCount ? ` · ${activeFilterCount}` : ""}
                 </summary>

@@ -25,6 +25,14 @@ test("favorite, tags and addition order survive profile refresh, reimport and re
     assert.deepEqual(backups.setTags("101", ["work", "vip", "work"]).tags, ["vip", "work"]);
     assert.equal(backups.setFavorite("999", true), null);
     assert.equal(backups.setTags("999", ["x"]), null);
+    assert.equal(backups.setLocal("999", { favorite: true }), null);
+    assert.equal(backups.setLocal("101", { favorite: false }).favorite, false);
+    assert.equal(backups.setLocal("101", { favorite: true }).favorite, true);
+    assert.deepEqual(backups.setLocal("101", { tags: ["z", "a", "z"] }).tags, ["a", "z"]);
+    assert.throws(() => backups.setLocal("101", { favorite: false, tags: ["bad\u0000"] }), TypeError);
+    assert.equal(backups.profile("101").favorite, true);
+    assert.deepEqual(backups.profile("101").tags, ["a", "z"]);
+    assert.deepEqual(backups.setTags("101", ["work", "vip", "work"]).tags, ["vip", "work"]);
 
     const entry = backups.sessionEntry("101");
     const refreshed = backups.updateProfile("101", entry.version, { name: "Refreshed", twoFactor: false },
@@ -194,6 +202,34 @@ test("local favorite, tag and saved-filter API works without Telegram credential
       assert.equal((await current.api("/api/accounts/101/tags", { method: "POST", data })).status, 400, JSON.stringify(data));
     }
     assert.equal((await current.api("/api/accounts/999/tags", { method: "POST", data: { tags: ["x"] } })).status, 404);
+
+    const patched = await current.api("/api/accounts/101/local", {
+      method: "PATCH", data: { favorite: false, tags: ["  qa ", "vip", "qa"] },
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.body.profile.favorite, false);
+    assert.deepEqual(patched.body.profile.tags, ["qa", "vip"]);
+    assert.equal(patched.body.profile.addedAt, originalAddedAt);
+    const patchedTags = await current.api("/api/accounts/101/local", { method: "PATCH", data: { tags: ["work"] } });
+    assert.equal(patchedTags.body.profile.favorite, false);
+    assert.deepEqual(patchedTags.body.profile.tags, ["work"]);
+    const restored = await current.api("/api/accounts/101/local", {
+      method: "PATCH", data: { favorite: true, tags: ["vip", "work"] },
+    });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.body.profile.favorite, true);
+    assert.deepEqual(restored.body.profile.tags, ["vip", "work"]);
+    for (const data of [{}, { favorite: "yes" }, { tags: "bad" }, { favorite: false, tags: ["x".repeat(33)] }, []]) {
+      assert.equal((await current.api("/api/accounts/101/local", { method: "PATCH", data })).status, 400, JSON.stringify(data));
+    }
+    assert.equal((await current.api("/api/accounts/101/local", {
+      method: "PATCH", data: { favorite: true }, writeOrigin: "http://example.test",
+    })).status, 403);
+    assert.equal((await current.api("/api/accounts/999/local", { method: "PATCH", data: { favorite: true } })).status, 404);
+    assert.equal((await current.api("/api/accounts/abc/local", { method: "PATCH", data: { favorite: true } })).status, 404);
+    const afterPatch = (await current.api("/api/accounts")).body.find(({ id }) => id === "101");
+    assert.equal(afterPatch.favorite, true);
+    assert.deepEqual(afterPatch.tags, ["vip", "work"]);
 
     assert.deepEqual((await current.api("/api/preferences/filters")).body, { filters: [] });
     const saved = [{

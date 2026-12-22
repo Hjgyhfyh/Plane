@@ -279,6 +279,30 @@ export function telegramRoutes({
     if (!profile) throw new RequestError(404, "Аккаунт не найден.");
     res.json({ profile });
   });
+  api.patch("/accounts/:id/local", json({ limit: "4kb" }), (req, res) => {
+    const { id } = req.params;
+    if (!accountId(id)) throw new RequestError(404, "Аккаунт не найден.");
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    /** @type {{favorite?: boolean, tags?: string[]}} */
+    const changes = {};
+    if (Object.hasOwn(body, "favorite")) {
+      if (typeof body.favorite !== "boolean") throw new RequestError(400, "Укажите состояние избранного.");
+      changes.favorite = body.favorite;
+    }
+    if (Object.hasOwn(body, "tags")) {
+      try {
+        changes.tags = validateTags(body.tags);
+      } catch (error) {
+        throw new RequestError(400, error instanceof Error ? error.message : "Проверьте список тегов.");
+      }
+    }
+    if (changes.favorite === undefined && changes.tags === undefined) {
+      throw new RequestError(400, "Укажите избранное или теги.");
+    }
+    const profile = backups.setLocal(id, changes);
+    if (!profile) throw new RequestError(404, "Аккаунт не найден.");
+    res.json({ profile });
+  });
 
   api.post("/accounts/refresh", json({ limit: "32kb" }), (req, res) => {
     if (!validCredentials(credentials)) throw new RequestError(503, "Добавьте API ID и API Hash в настройках Plane.");

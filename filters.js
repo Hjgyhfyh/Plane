@@ -125,6 +125,19 @@ export function countActiveFilters({ query = "", premiumOnly = false, filters } 
   return count;
 }
 
+export const FILTER_PANEL_MIN_HEIGHT = 120;
+export const FILTER_PANEL_MAX_HEIGHT = 340;
+export const FILTER_PANEL_MARGIN = 8;
+
+/**
+ * @param {number} containerBottom
+ * @param {number} summaryBottom
+ */
+export function filterPanelMaxHeight(containerBottom, summaryBottom) {
+  const available = Math.floor(containerBottom - FILTER_PANEL_MARGIN - (summaryBottom + 4));
+  return Math.max(FILTER_PANEL_MIN_HEIGHT, Math.min(FILTER_PANEL_MAX_HEIGHT, available));
+}
+
 /** @param {number} value */
 function timestamp(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -174,8 +187,7 @@ export function freshnessState(user, now = Date.now()) {
 /** @param {any} user @param {number} now */
 export function attentionState(user, now = Date.now()) {
   const session = sessionState(user);
-  if (session === "inactive") return "yes";
-  if (session === "unknown" && (user?.sessionHealth?.reason || user?.sessionHealth?.code)) return "yes";
+  if (session === "inactive" || user?.sessionHealth?.reason || user?.sessionHealth?.code) return "yes";
   const checked = lastCheckedAt(user);
   if (checked === null) return "unknown";
   if (session === "unknown") return "unknown";
@@ -282,6 +294,40 @@ export function createRequestGuard() {
         return ticket === version ? { ok: true, value } : { ok: false, stale: true };
       } catch (error) {
         return ticket === version ? { ok: false, stale: false, error } : { ok: false, stale: true };
+      }
+    },
+  };
+}
+
+/**
+ * Keeps the saved-filter list consistent when an initial load resolves after a newer save or delete.
+ * @param {{load: () => Promise<any[]>, save: (filters: any[]) => Promise<any[]>, onChange?: (filters: any[]) => void}} options
+ */
+export function createSavedFiltersController({ load, save, onChange }) {
+  const guard = createRequestGuard();
+  /** @type {any[]} */
+  let current = [];
+  /** @param {any[]} value */
+  function commit(value) {
+    current = value;
+    onChange?.(value);
+  }
+  return {
+    values: () => current,
+    async load() {
+      const result = await guard.run(load);
+      if (result.ok) commit(result.value);
+      return result;
+    },
+    /** @param {any[]} next */
+    async persist(next) {
+      guard.invalidate();
+      try {
+        const value = await save(next);
+        commit(value);
+        return { ok: true, value };
+      } catch (error) {
+        return { ok: false, error };
       }
     },
   };

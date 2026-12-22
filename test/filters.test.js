@@ -3,14 +3,19 @@ import { test } from "node:test";
 import { compareStars, formatStars, starsTotal } from "../catalog-values.js";
 import {
   applyLocalProfileChange,
+  attentionState,
   countActiveFilters,
   createRequestGuard,
+  createSavedFiltersController,
   defaultFilters,
   filterAccounts,
+  filterPanelMaxHeight,
+  freshnessState,
   mergeImported,
   normalizeFilters,
   readSavedFilters,
   selectedProfile,
+  sessionState,
   validateSavedFilters,
   validateTags,
 } from "../filters.js";
@@ -239,4 +244,72 @@ test("discards late list responses after local edits, newer reloads and selectio
   assert.deepEqual(await failingOld, { ok: false, stale: true });
   assert.deepEqual(await guard3.run(async () => { throw new Error("current failure"); }),
     { ok: false, stale: false, error: new Error("current failure") });
+});
+
+test("flags partial failures on an active session and fits the filter panel into the window", () => {
+  const partial = {
+    id: "9",
+    sessionHealth: {
+      state: "active", code: "CHECK_FAILED", reason: "Stars unavailable",
+      checkedAt: now, lastSuccessAt: now,
+    },
+    freshness: { profile: now },
+  };
+  assert.equal(sessionState(partial), "active");
+  assert.equal(freshnessState(partial, now), "fresh");
+  assert.equal(attentionState(partial, now), "yes");
+  assert.equal(ids(filterAccounts([partial], { filters: { attention: "yes" }, now })), "9");
+  const healthy = { ...partial, sessionHealth: { state: "active", checkedAt: now, lastSuccessAt: now } };
+  assert.equal(attentionState(healthy, now), "no");
+
+  assert.equal(filterPanelMaxHeight(535, 265), 258);
+  assert.equal(filterPanelMaxHeight(714, 280), 340);
+  assert.equal(filterPanelMaxHeight(200, 250), 120);
+});
+
+test("late initial saved-filter loads cannot revert newer saves or deletions", async () => {
+  let releaseLoad;
+  let stored = [];
+  const updates = [];
+  const controller = createSavedFiltersController({
+    load: () => new Promise((resolve) => { releaseLoad = resolve; }),
+    save: async (next) => {
+      stored = [...next];
+      return stored;
+    },
+    onChange: (value) => updates.push(value),
+  });
+  const saved = [{
+    id: "filter-0001", name: "Работа", query: "", premiumOnly: false, filters: { ...defaultFilters },
+  }];
+
+  const initial = controller.load();
+  assert.deepEqual(await controller.persist(saved), { ok: true, value: saved });
+  assert.deepEqual(controller.values(), saved);
+  releaseLoad([]);
+  assert.deepEqual(await initial, { ok: false, stale: true });
+  assert.deepEqual(controller.values(), saved);
+  assert.deepEqual(updates.at(-1), saved);
+
+  const deleting = controller.load();
+  assert.deepEqual(await controller.persist([]), { ok: true, value: [] });
+  releaseLoad(saved);
+  assert.deepEqual(await deleting, { ok: false, stale: true });
+  assert.deepEqual(controller.values(), []);
+  assert.deepEqual(updates.at(-1), []);
+  assert.equal(stored.length, 0);
+
+  const fresh = controller.load();
+  releaseLoad(saved);
+  assert.deepEqual(await fresh, { ok: true, value: saved });
+  assert.deepEqual(controller.values(), saved);
+
+  const broken = createSavedFiltersController({
+    load: async () => [],
+    save: async () => { throw new Error("synthetic offline"); },
+  });
+  const failure = await broken.persist(saved);
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error.message, "synthetic offline");
+  assert.deepEqual(broken.values(), []);
 });
