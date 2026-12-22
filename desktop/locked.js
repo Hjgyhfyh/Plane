@@ -159,7 +159,10 @@ function applyStrings() {
   for (const node of document.querySelectorAll("[data-i18n-aria]")) {
     const key = node.dataset && node.dataset.i18nAria;
     const value = lock[key];
-    if (typeof value === "string" && typeof node.setAttribute === "function") node.setAttribute("aria-label", value);
+    if (typeof value === "string" && typeof node.setAttribute === "function") {
+      node.setAttribute("aria-label", value);
+      node.setAttribute("title", value);
+    }
   }
 }
 

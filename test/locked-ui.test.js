@@ -402,7 +402,9 @@ test("the lock screen consumes the i18n contract for labels, aria, state and err
   assert.equal(elements.submit.textContent, "Unlock");
   assert.equal(elements.recover.textContent, "Restore migration copy");
   assert.equal(elements.minimize.getAttribute("aria-label"), "Minimize");
+  assert.equal(elements.minimize.getAttribute("title"), "Minimize");
   assert.equal(elements.close.getAttribute("aria-label"), "Close Plane");
+  assert.equal(elements.close.getAttribute("title"), "Close Plane");
   await ui.submitPassword({ value: "Synthetic wrong secret" });
   assert.equal(elements.error.textContent, "Wrong master password or damaged Plane key.");
   assert.equal(elements.error.textContent.includes("Fallback message"), false);
@@ -421,6 +423,27 @@ test("the lock screen consumes the i18n contract for labels, aria, state and err
   assert.equal(creation.elements["hello-title"].textContent, "Skip password creation");
   assert.match(creation.elements["hello-text"].textContent, /Windows Hello will ask/);
   assert.equal(creation.elements["hello-submit"].textContent, "Skip and use Windows Hello");
+});
+
+test("window control tooltips follow the selected locale", async () => {
+  const cases = {
+    en: ["Minimize", "Close Plane"],
+    es: ["Minimizar", "Cerrar Plane"],
+    "zh-CN": ["最小化", "关闭 Plane"],
+  };
+  for (const [locale, [minimize, close]] of Object.entries(cases)) {
+    const state = {
+      ...lockedPasswordState,
+      locale,
+      text: { lock: { ...englishLock, minimize, close }, errors: {} },
+    };
+    const ui = await mount(state);
+    assert.equal(ui.document.documentElement.lang, locale);
+    assert.equal(ui.elements.minimize.getAttribute("aria-label"), minimize, locale);
+    assert.equal(ui.elements.minimize.getAttribute("title"), minimize, locale);
+    assert.equal(ui.elements.close.getAttribute("aria-label"), close, locale);
+    assert.equal(ui.elements.close.getAttribute("title"), close, locale);
+  }
 });
 
 test("new lock-screen copy is available in all four locales", async () => {
@@ -518,6 +541,32 @@ test("the locked panel uses the shared theme variables, header contract and comp
   assert.match(css, /overflow-wrap:\s*anywhere/);
   assert.match(css, /focus-visible/);
   assert.doesNotMatch(css, /(?<![-a-z])(?:width|height)\s*:\s*\d{3,}px/);
+});
+
+test("form button rules stay scoped so shared header and D23 window controls keep their geometry", async () => {
+  const css = await readFile(new URL("../desktop/locked.css", import.meta.url), "utf8");
+  const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [];
+  for (const match of cleaned.matchAll(/([^{}]+)\{/g)) {
+    const prelude = match[1].trim().replace(/\s+/g, " ");
+    if (!prelude || prelude.startsWith("@") || /^(?:from|to|\d+%)$/i.test(prelude)) continue;
+    for (const selector of prelude.split(",")) selectors.push(selector.trim().replace(/\s+/g, " "));
+  }
+  const buttonSelectors = selectors.filter((selector) => /\bbutton\b/.test(selector));
+  assert.ok(buttonSelectors.length > 0);
+  for (const selector of buttonSelectors) {
+    const scopedToForm = /^#unlock\b/.test(selector);
+    const scopedToFallbackHeader = /^header > div:not\(\.window-controls\) button\b/.test(selector);
+    assert.ok(scopedToForm || scopedToFallbackHeader, `button selector must be scoped: ${selector}`);
+  }
+  assert.equal(selectors.some((selector) => /^\.window-controls\b/.test(selector)), false);
+  assert.doesNotMatch(css, /(?:^|\n)button(?:\s|[:.,{])/);
+  const headerButton = css.match(/header > div:not\(\.window-controls\) button \{([^}]*)\}/s)?.[1] ?? "";
+  assert.match(headerButton, /height:\s*27px/);
+  assert.match(headerButton, /min-height:\s*0/);
+  const formButton = css.match(/#unlock button \{([^}]*)\}/s)?.[1] ?? "";
+  assert.match(formButton, /width:\s*100%/);
+  assert.match(formButton, /min-height:\s*36px/);
 });
 
 test("motion is short, non-looping and removed under prefers-reduced-motion", async () => {

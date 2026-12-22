@@ -44,6 +44,7 @@ header > div:not(.window-controls) button {
   place-items: center;
   width: 30px;
   height: 27px;
+  min-height: 0;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 10px;
@@ -52,6 +53,7 @@ header > div:not(.window-controls) button {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
   -webkit-app-region: no-drag;
 }
 header > div:not(.window-controls) button:hover {
@@ -174,7 +176,7 @@ input:hover {
   border-color: var(--text-muted, #919191);
 }
 input:focus-visible,
-button:focus-visible {
+#unlock button:focus-visible {
   outline: 2px solid var(--focus-ring, #ffffff);
   outline-offset: 2px;
 }
@@ -212,7 +214,7 @@ p {
   gap: 8px;
   margin-top: 0;
 }
-button {
+#unlock button {
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
@@ -224,34 +226,34 @@ button {
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 150ms ease;
 }
-button:hover:not(:disabled) {
+#unlock button:hover:not(:disabled) {
   border-color: var(--border, #ffffff26);
 }
-button:active:not(:disabled) {
+#unlock button:active:not(:disabled) {
   transform: scale(0.985);
 }
-button:disabled {
+#unlock button:disabled {
   opacity: 0.55;
   cursor: default;
 }
-button.primary,
+#unlock button.primary,
 #unlock[data-mode="hello"] #hello-submit {
   border-color: transparent;
   background: var(--primary-background, var(--accent, #e8e8e8));
   color: var(--accent-contrast, #161616);
 }
-button.primary:hover:not(:disabled),
+#unlock button.primary:hover:not(:disabled),
 #unlock[data-mode="hello"] #hello-submit:hover:not(:disabled) {
   border-color: transparent;
   background: var(--primary-background-hover, color-mix(in srgb, var(--accent, #e8e8e8) 90%, var(--accent-contrast, #161616)));
 }
-button.secondary {
+#unlock button.secondary {
   border-color: var(--border, #ffffff26);
   background: transparent;
   color: var(--text-secondary, #c2c2c2);
   font-weight: 500;
 }
-button.secondary:hover:not(:disabled) {
+#unlock button.secondary:hover:not(:disabled) {
   background: var(--bg-surface-strong, #262626);
   color: var(--text-primary, #f2f2f2);
 }
