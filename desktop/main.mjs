@@ -7,7 +7,8 @@ import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, safeStorage, se
 import { planeDataDirectory } from "../plane-paths.js";
 import { vaultPaths } from "../vault-paths.js";
 import { createReleaseChecker, releasesPage } from "./releases.mjs";
-import { unlockVaultKey } from "./vault-key.mjs";
+import { createHelloVaultKey, unlockVaultKey, unlockVaultKeyHello, vaultKeyStatus } from "./vault-key.mjs";
+import { windowsHelloProvider } from "./windows-hello.mjs";
 
 const data = planeDataDirectory(true);
 const paths = vaultPaths(data);
@@ -166,6 +167,43 @@ async function unlock(event, password, recover = false) {
   }
 }
 
+async function unlockHello(event) {
+  if (!trustedFrame(event, (url) => url === lockedPage) || unlocking) {
+    return { error: "Разблокировка уже выполняется или окно недоступно." };
+  }
+  unlocking = true;
+  const attempt = generation;
+  let key;
+  try {
+    await stopping;
+    if (attempt !== generation) return {};
+    if (existsSync(paths.key)) {
+      key = await unlockVaultKeyHello({ directory: data, safeStorage, helloProvider: windowsHelloProvider });
+    } else {
+      key = await createHelloVaultKey({ directory: data, safeStorage, helloProvider: windowsHelloProvider, allowCreate: true });
+    }
+    if (attempt !== generation) return {};
+    const desktopToken = randomUUID();
+    const port = await startService(desktopToken, key, false);
+    if (attempt !== generation) return {};
+    token = desktopToken;
+    origin = `http://127.0.0.1:${port}`;
+    lastActivity = Date.now();
+    await window.loadURL(origin);
+    return { ok: true };
+  } catch (error) {
+    const restoreScreen = Boolean(origin);
+    origin = null;
+    token = null;
+    await stopService();
+    if (restoreScreen && window && !window.isDestroyed()) await window.loadURL(lockedPage).catch(() => {});
+    return { error: error.message || "Не удалось открыть хранилище Plane." };
+  } finally {
+    key?.fill(0);
+    unlocking = false;
+  }
+}
+
 async function openWindow() {
   const browserSession = session.fromPartition("plane");
   browserSession.webRequest.onBeforeSendHeaders((details, done) => {
@@ -258,13 +296,28 @@ if (!app.requestSingleInstanceLock()) {
   });
   ipcMain.handle("plane:vault-state", (event) => {
     if (!trustedFrame(event, (url) => url === lockedPage)) return null;
+    const status = vaultKeyStatus(data);
     return {
-      configured: existsSync(paths.key),
-      canRecover: existsSync(paths.key) && existsSync(paths.recovery),
+      configured: status.configured,
+      mode: status.mode,
+      fresh: status.fresh,
+      canRecover: status.mode === "password" && status.configured && existsSync(paths.recovery),
       legacySettings: existsSync(join(data, ".env")),
     };
   });
+  ipcMain.handle("plane:hello-availability", async (event) => {
+    if (!trustedFrame(event, (url) => url === lockedPage)) return { available: false, code: "UNAVAILABLE" };
+    if (unlocking) return { available: false, code: "BUSY" };
+    if (!vaultKeyStatus(data).fresh) return { available: false, code: "NOT_FRESH" };
+    try {
+      const result = await windowsHelloProvider.availability();
+      return result?.available === true ? { available: true } : { available: false, code: result?.code || "UNAVAILABLE" };
+    } catch {
+      return { available: false, code: "UNAVAILABLE" };
+    }
+  });
   ipcMain.handle("plane:unlock", (event, password) => unlock(event, password));
+  ipcMain.handle("plane:unlock-hello", (event) => unlockHello(event));
   ipcMain.handle("plane:recover", (event, password) => unlock(event, password, true));
   app.whenReady().then(openWindow).catch((error) => {
     void stopService();

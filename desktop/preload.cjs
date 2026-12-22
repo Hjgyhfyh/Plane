@@ -11,7 +11,9 @@ contextBridge.exposeInMainWorld("planeDesktop", {
   openReleases: () => ipcRenderer.invoke("plane:open-releases"),
   protectLoginCodes: (enabled) => ipcRenderer.invoke("plane:protect-login-codes", enabled),
   vaultState: () => ipcRenderer.invoke("plane:vault-state"),
+  helloAvailability: () => ipcRenderer.invoke("plane:hello-availability"),
   unlock: (password) => ipcRenderer.invoke("plane:unlock", password),
+  unlockHello: () => ipcRenderer.invoke("plane:unlock-hello"),
   recover: (password) => ipcRenderer.invoke("plane:recover", password),
   onMaximized(callback) {
     const listener = (_, maximized) => callback(maximized);
