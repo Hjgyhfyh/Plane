@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { renameSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync, statSync } from "node:fs";
 import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import Database from "better-sqlite3";
 import { openBackups } from "../backups.js";
 import { schemaVersion } from "../migrations.js";
+import { sqliteInfo } from "../sqlite-maintenance.js";
 import { databaseKind, vaultPaths } from "../vault-paths.js";
-import { openCipher, openProtectedBackups } from "../vault-storage.js";
+import { openCipher, openProtectedBackups, snapshotCipherDatabase } from "../vault-storage.js";
 import { fixtureCredentials, temporaryDirectory } from "./fixtures.js";
 
 const nativeBinding = resolve(process.env.PLANE_TEST_SQLCIPHER ?? "release/win-unpacked/resources/runtime/sqlcipher.node");
@@ -220,5 +221,162 @@ test("keeps the original intact across disk exhaustion and resumes after the swi
     assert.equal(recovered.session("101"), synthetic);
   } finally {
     recovered.close();
+  }
+});
+
+test("exports a consistent SQLCipher snapshot of an active WAL database", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const paths = vaultPaths(directory);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const store = openProtectedBackups({ directory, nativeBinding, key, wal: true });
+  const snapshotPath = join(directory, "active-wal-snapshot.sqlite");
+  const naivePath = join(directory, "naive-main-copy.sqlite");
+  try {
+    store.save({ id: "201", name: "WAL first", sessionHealth: { state: "active", checkedAt: 1 } }, synthetic);
+    store.save({ id: "202", name: "WAL second", sessionHealth: { state: "active", checkedAt: 2 } }, secondCanary);
+    assert.equal(store.profile("202")?.name, "WAL second");
+    assert.equal(databaseKind(paths.database), "protected");
+    assert.ok(statSync(paths.database + "-wal").size > 0, "active WAL journal expected");
+    copyFileSync(paths.database, naivePath);
+    snapshotCipherDatabase(paths.database, snapshotPath, nativeBinding, key);
+  } finally {
+    store.close();
+  }
+
+  const snapshot = openCipher(snapshotPath, nativeBinding, key);
+  try {
+    assert.deepEqual(snapshot.prepare("SELECT id FROM accounts ORDER BY id").pluck().all(), ["201", "202"]);
+    assert.equal(snapshot.prepare("SELECT session FROM account_sessions WHERE account_id = '201'").pluck().get(), synthetic);
+    assert.equal(snapshot.prepare("SELECT session FROM account_sessions WHERE account_id = '202'").pluck().get(), secondCanary);
+    assert.equal(snapshot.pragma("user_version", { simple: true }), schemaVersion);
+    assert.deepEqual(snapshot.pragma("cipher_integrity_check"), []);
+    assert.equal(snapshot.pragma("integrity_check", { simple: true }), "ok");
+    assert.equal(snapshot.pragma("cipher_version", { simple: true }), "4.22.0 community");
+    const info = sqliteInfo(snapshot);
+    assert.equal(info.walResetFixed, true);
+    assert.equal(info.journalMode.toLowerCase(), "delete");
+  } finally {
+    snapshot.close();
+  }
+  const raw = await readFile(snapshotPath);
+  assert.equal(raw.includes(synthetic), false);
+  assert.equal(raw.includes(secondCanary), false);
+
+  const naive = openCipher(naivePath, nativeBinding, key);
+  try {
+    assert.notDeepEqual(naive.prepare("SELECT id FROM accounts ORDER BY id").pluck().all(), ["201", "202"]);
+  } finally {
+    naive.close();
+  }
+});
+
+test("VACUUM is an explicit protected operation with a verified snapshot and free space", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const paths = vaultPaths(directory);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key };
+  let store = openProtectedBackups(options);
+  try {
+    for (let index = 0; index < 120; index++) {
+      store.save({ id: String(300 + index), name: "Vacuum fixture " + "x".repeat(2048) + index }, "fixture-session-" + index);
+    }
+    for (let index = 10; index < 120; index++) store.remove(String(300 + index));
+    assert.equal(store.list().length, 10);
+  } finally {
+    store.close();
+  }
+  const before = statSync(paths.database).size;
+  store = openProtectedBackups(options);
+  let result;
+  try {
+    result = store.vacuum();
+    assert.deepEqual(store.list().map(({ id }) => id).sort(), Array.from({ length: 10 }, (_, index) => String(300 + index)));
+    assert.equal(store.session("309"), "fixture-session-9");
+  } finally {
+    store.close();
+  }
+  const after = statSync(paths.database).size;
+  assert.ok(after < before, `expected VACUUM to shrink the database (${before} -> ${after})`);
+  assert.match(result.snapshot, /accounts-before-vacuum-.*\.sqlite$/);
+  const snapshot = openCipher(result.snapshot, nativeBinding, key);
+  try {
+    assert.equal(snapshot.prepare("SELECT count(*) FROM accounts").pluck().get(), 10);
+    assert.deepEqual(snapshot.pragma("cipher_integrity_check"), []);
+    assert.equal(snapshot.pragma("integrity_check", { simple: true }), "ok");
+    assert.equal(snapshot.prepare("SELECT count(*) FROM account_sessions").pluck().get(), 10);
+  } finally {
+    snapshot.close();
+  }
+  const raw = await readFile(result.snapshot);
+  assert.equal(raw.includes("fixture-session-9"), false);
+  assert.throws(() => openBackups(directory), /защищено/);
+});
+
+test("uses checked WAL by default for protected storage and keeps wal:false in rollback mode", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const disabledDirectory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+
+  const store = openProtectedBackups({ directory, nativeBinding, key });
+  try {
+    store.save({ id: "601", name: "Default WAL" }, synthetic);
+    assert.ok(existsSync(vaultPaths(directory).database + "-wal"));
+    assert.ok(statSync(vaultPaths(directory).database + "-wal").size > 0);
+  } finally {
+    store.close();
+  }
+  const raw = openCipher(vaultPaths(directory).database, nativeBinding, key);
+  try {
+    assert.equal(String(raw.pragma("journal_mode", { simple: true })).toLowerCase(), "wal");
+    assert.equal(raw.prepare("SELECT session FROM account_sessions WHERE account_id = '601'").pluck().get(), synthetic);
+  } finally {
+    raw.close();
+  }
+
+  const disabled = openProtectedBackups({ directory: disabledDirectory, nativeBinding, key, wal: false });
+  try {
+    disabled.save({ id: "602", name: "Rollback journal" }, secondCanary);
+    assert.equal(existsSync(vaultPaths(disabledDirectory).database + "-wal"), false);
+  } finally {
+    disabled.close();
+  }
+  const rollback = openCipher(vaultPaths(disabledDirectory).database, nativeBinding, key);
+  try {
+    assert.equal(String(rollback.pragma("journal_mode", { simple: true })).toLowerCase(), "delete");
+    assert.equal(rollback.prepare("SELECT session FROM account_sessions WHERE account_id = '602'").pluck().get(), secondCanary);
+  } finally {
+    rollback.close();
+  }
+});
+
+test("VACUUM also works on an opt-in WAL database and checkpoints the journal", allow, async (t) => {
+  const directory = await temporaryDirectory(t);
+  const key = randomBytes(32);
+  t.after(() => key.fill(0));
+  const options = { directory, nativeBinding, key, wal: true };
+  let store = openProtectedBackups(options);
+  let result;
+  try {
+    store.save({ id: "401", name: "WAL vacuum" }, synthetic);
+    result = store.vacuum();
+    assert.equal(store.session("401"), synthetic);
+    assert.equal(store.setting("language"), undefined);
+  } finally {
+    store.close();
+  }
+  const snapshot = openCipher(result.snapshot, nativeBinding, key);
+  try {
+    assert.equal(snapshot.prepare("SELECT session FROM account_sessions WHERE account_id = '401'").pluck().get(), synthetic);
+  } finally {
+    snapshot.close();
+  }
+  store = openProtectedBackups(options);
+  try {
+    assert.equal(store.session("401"), synthetic);
+  } finally {
+    store.close();
   }
 });

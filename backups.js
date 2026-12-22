@@ -87,6 +87,15 @@ function accountStore(db) {
   const cleanupLoginHistories = (now) => {
     for (const id of enabledHistoryAccounts.all()) loginHistory(id, now);
   };
+  const pruneConnections = db.prepare("DELETE FROM session_connections WHERE expires < ?");
+  const pruneExpiredPauses = db.prepare(`DELETE FROM network_pauses
+    WHERE retry_at IS NOT NULL AND retry_at <= ? AND NOT (scope = 'global' AND resume_after IS NOT NULL)`);
+  const maintenance = db.transaction((now) => {
+    const connections = pruneConnections.run(now).changes;
+    const pauses = pruneExpiredPauses.run(now).changes;
+    cleanupLoginHistories(now);
+    return { connections, pauses };
+  }).immediate;
   const importSettings = db.transaction((settings) => {
     if (readSetting.get("legacy-settings-imported")) return;
     const apiId = Number(settings.TELEGRAM_API_ID);
@@ -239,6 +248,8 @@ function accountStore(db) {
     loginHistory,
     setLoginHistory,
     cleanupLoginHistories,
+    maintenance,
+    optimize: () => db.pragma("optimize"),
     importSettings,
     save: (data, session, freshness) => save(data, session, freshness).profile,
     beginAccountWrite,

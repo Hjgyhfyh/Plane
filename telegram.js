@@ -174,10 +174,13 @@ export function telegramRoutes({
     onPause: () => Promise.all(Array.from(flows).filter(([, flow]) => !flow.busy).map(([id]) => closeFlow(id))),
   });
   const loginSnapshots = new Map();
-  if (allowCodeReveal) backups.cleanupLoginHistories(queue.now());
-  const historyCleanup = allowCodeReveal && setInterval(() => {
-    try { backups.cleanupLoginHistories(queue.now()); } catch { /* Retry cleanup on the next access. */ }
-  }, 60 * 60_000).unref();
+  const runMaintenance = () => {
+    try {
+      backups.maintenance(queue.now());
+    } catch { /* Retry cleanup on the next access. */ }
+  };
+  runMaintenance();
+  const historyCleanup = setInterval(runMaintenance, 60 * 60_000).unref();
   const lifetime = 5 * 60_000;
   let activeImports = 0;
   let closing = false;

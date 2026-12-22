@@ -56,6 +56,7 @@ try {
   ]);
   const files = [
     "package.json", "package-lock.json", "plane-paths.js", "plane-server.js", "telegram.js", "backups.js", "migrations.js",
+    "sqlite-maintenance.js",
     "backup-import.js", "import-formats.js", "language.js", "premium.js", "proxy-profile.js", "proxy-check.js",
     "legacy-settings.js", "session-health.js", "session-import.js", "request-error.js",
     "login-events.js", "refresh-jobs.js", "telegram-profile.js", "telegram-queue.js", "telegram-session.js",
