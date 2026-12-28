@@ -1460,10 +1460,11 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
             account={user}
             onBusy={setBusy}
             onClose={() => dialog.current?.close()}
-            onSaved={(wasEnabled) => {
-              changeProfile(user.id, "twoFactor", true);
+            onSaved={(outcome) => {
+              changeProfile(user.id, "twoFactor", outcome !== "removed");
               dialog.current?.close();
-              toast(t(wasEnabled ? "twoFactor.savedChanged" : "twoFactor.savedEnabled"));
+              toast(t(outcome === "enabled" ? "twoFactor.savedEnabled"
+                : outcome === "changed" ? "twoFactor.savedChanged" : "twoFactor.savedDisabled"));
             }}
           />
         ) : mode === "add" && (

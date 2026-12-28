@@ -1263,6 +1263,15 @@ dialog::backdrop {
 .two-factor-form .form-error {
   align-items: flex-start;
 }
+.two-factor-warning {
+  margin-bottom: 12px;
+}
+.two-factor-disable-toggle {
+  justify-self: center;
+  padding: 6px 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
 .api-welcome {
   padding: 27px 20px 30px;
   gap: 10px;
