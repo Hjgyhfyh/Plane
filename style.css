@@ -604,6 +604,28 @@ nav .account-item {
 .account-details .two-factor-status[data-enabled="false"] {
   color: var(--danger);
 }
+.account-details > div.account-two-factor-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.two-factor-manage {
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 8px;
+  background: var(--glass-clear);
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.two-factor-manage:hover:not(:disabled) {
+  border-color: var(--glass-edge-hover);
+  background: var(--glass-control);
+}
+.two-factor-manage svg {
+  width: 13px;
+  height: 13px;
+}
 .account-details .account-phone-row {
   padding: 5px 8px 5px 12px;
 }
@@ -1224,6 +1246,22 @@ dialog::backdrop {
 }
 .account-form .primary {
   width: 100%;
+}
+.two-factor-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.two-factor-requirement {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.two-factor-form .form-error {
+  align-items: flex-start;
 }
 .api-welcome {
   padding: 27px 20px 30px;

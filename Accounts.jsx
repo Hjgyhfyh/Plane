@@ -48,6 +48,7 @@ import { LoginMessages } from "./LoginMessages.jsx";
 import { PhoneFlag } from "./PhoneFlag.jsx";
 import { PlaneBackup } from "./PlaneBackup.jsx";
 import { PremiumDetails } from "./PremiumDetails.jsx";
+import { TwoFactorSettings } from "./TwoFactorSettings.jsx";
 import { WindowControls } from "./WindowControls.jsx";
 import {
   applyLocalProfileChange,
@@ -1270,12 +1271,22 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
                         ) : t("accounts.unavailablePhone")}
                       </dd>
                     </div>
-                    <div>
+                    <div className="account-two-factor-row">
                       <dt><Shield aria-hidden="true" />2FA</dt>
                       <dd className="two-factor-status" data-enabled={user.twoFactor ?? undefined}>
                         {user.twoFactor == null ? t("common.unavailable")
                           : user.twoFactor ? t("accounts.twoFactorOn") : t("accounts.twoFactorOff")}
                       </dd>
+                      <button
+                        type="button"
+                        className="two-factor-manage"
+                        aria-label={user.twoFactor ? t("twoFactor.changeAria") : t("twoFactor.setupAria")}
+                        disabled={busy}
+                        onClick={() => modal("two-factor")}
+                      >
+                        <KeyRound aria-hidden="true" />
+                        {user.twoFactor ? t("twoFactor.changeAction") : t("twoFactor.setupAction")}
+                      </button>
                     </div>
                     <div>
                       <dt><Star className="balance-star" aria-hidden="true" />Telegram Stars</dt>
@@ -1443,6 +1454,18 @@ export function Accounts({ configured: initialConfigured, pause, initialLocale, 
               </>
             )}
           </div>
+        ) : mode === "two-factor" && user ? (
+          <TwoFactorSettings
+            key={user.id}
+            account={user}
+            onBusy={setBusy}
+            onClose={() => dialog.current?.close()}
+            onSaved={(wasEnabled) => {
+              changeProfile(user.id, "twoFactor", true);
+              dialog.current?.close();
+              toast(t(wasEnabled ? "twoFactor.savedChanged" : "twoFactor.savedEnabled"));
+            }}
+          />
         ) : mode === "add" && (
           <AddAccount initialFiles={initialFiles} onDropHandled={() => setInitialFiles(null)} busy={busy} setBusy={setBusy} onAdded={added} />
         )}
