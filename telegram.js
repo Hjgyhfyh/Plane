@@ -25,6 +25,7 @@ import {
   createTelegramQueue, interrupted, maxBatchNetworkFailures, pauseFailure, staleSession, TelegramFailure,
 } from "./telegram-queue.js";
 import { sessionKey, withOwnedSession } from "./telegram-session.js";
+import { parseTwoFactorRequest, twoFactorStatusFrom } from "./two-factor.js";
 
 /**
  * @typedef {import("./types/contracts.js").BackupStore} BackupStore
@@ -138,6 +139,8 @@ function telegramError(error, proxyActive = false) {
     return new RequestError(400, "CODE_INVALID");
   if (/PASSWORD_HASH_INVALID/.test(code))
     return new RequestError(400, "PASSWORD_INVALID");
+  if (/SRP_ID_INVALID/.test(code))
+    return new RequestError(409, "TWO_FACTOR_RETRY");
   if (/PHONE_NUMBER_INVALID|PHONE_NUMBER_UNOCCUPIED|sign.?up/i.test(code))
     return new RequestError(400, "PHONE_INVALID");
   if (/PHONE_CODE_EXPIRED|PHONE_CODE_HASH_INVALID/.test(code))
@@ -732,6 +735,77 @@ export function telegramRoutes({
     if (closing || backups.sessionVersion(id) !== stored.version) throw staleSession();
     return result;
   }
+
+  /**
+   * @param {string} id
+   * @param {SessionEntry} stored
+   * @param {ExpressResponse} res
+   * @param {string} operation
+   * @param {(client: any, context: QueueContext & { assertCurrent: () => void }) => Promise<any>} work
+   * @returns {Promise<any>}
+   */
+  function twoFactorOperation(id, stored, res, operation, work) {
+    const key = sessionKey(stored.session);
+    return queue.run({
+      key: JSON.stringify(["two-factor", id, stored.version, operation]), target: key, accountId: id, signal: requestSignal(res),
+    }, async (ctx) => {
+      if (backups.sessionVersion(id) !== stored.version) throw staleSession();
+      try {
+        return await owned(stored.session, key, ctx, work);
+      } catch (error) {
+        const inactive = inactiveSession(error);
+        if (inactive && !ctx.signal.aborted) {
+          const profile = backups.profile(id);
+          const failure = readableError(error);
+          backups.updateProfile(id, stored.version, {}, sessionStatus(profile?.sessionHealth, ctx.now(), false, failure), {});
+        }
+        throw error;
+      }
+    });
+  }
+
+  api.get("/accounts/:id/two-factor", async (req, res) => {
+    const { id } = req.params;
+    const stored = loginSession(id);
+    const status = await twoFactorOperation(id, stored, res, "status", async (client, ctx) => {
+      const password = await ctx.read((options) => client.withParams(options).call({ _: "account.getPassword" }));
+      return twoFactorStatusFrom(password);
+    });
+    if (closing || backups.sessionVersion(id) !== stored.version) throw staleSession();
+    if (!res.destroyed) res.json(status);
+  });
+
+  api.post("/accounts/:id/two-factor", async (req, res) => {
+    const { id } = req.params;
+    const started = Date.now();
+    const stored = loginSession(id);
+    const parsed = parseTwoFactorRequest(req.body);
+    if (!parsed.ok || !parsed.value) {
+      throw new RequestError(400, parsed.code ?? "TWO_FACTOR_ACTION_INVALID", parsed.params ?? {});
+    }
+    const input = parsed.value;
+    const status = await twoFactorOperation(id, stored, res, `update:${randomUUID()}`, async (client, ctx) => {
+      const password = await ctx.read((options) => client.withParams(options).call({ _: "account.getPassword" }));
+      const current = twoFactorStatusFrom(password);
+      if (input.action === "enable") {
+        if (current.enabled) throw new TelegramFailure(409, "TWO_FACTOR_ALREADY_ENABLED");
+        await ctx.call((options) => client.withParams(options).enableCloudPassword({
+          password: input.password, hint: input.hint,
+        }));
+      } else {
+        if (!current.enabled) throw new TelegramFailure(409, "TWO_FACTOR_NOT_ENABLED");
+        await ctx.call((options) => client.withParams(options).changeCloudPassword({
+          currentPassword: input.currentPassword, newPassword: input.password, hint: input.hint,
+        }));
+      }
+      return { ...current, enabled: true, hint: input.hint };
+    });
+    backups.updateProfile(id, stored.version, { twoFactor: true }, undefined, { twoFactor: queue.now() });
+    observe({
+      module: "telegram", event: "TWO_FACTOR_UPDATE", result: "OK", count: 1, durationMs: elapsed(started),
+    });
+    if (!res.destroyed) res.json(status);
+  });
 
   api.post("/accounts/:id/login-messages", async (req, res) => {
     const { id } = req.params;
