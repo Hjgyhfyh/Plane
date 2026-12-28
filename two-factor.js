@@ -13,7 +13,8 @@ export const twoFactorLimits = Object.freeze({
 
 /**
  * @typedef {{ action: "enable", password: string, hint: string }
- *   | { action: "change", password: string, currentPassword: string, hint: string }} TwoFactorRequest
+ *   | { action: "change", password: string, currentPassword: string, hint: string }
+ *   | { action: "remove", currentPassword: string }} TwoFactorRequest
  * @typedef {{ enabled: boolean, hint: string, hasRecovery: boolean }} TwoFactorStatus
  * @typedef {{ ok: boolean, code?: string, params?: Record<string, number>, value?: TwoFactorRequest }} TwoFactorParseResult
  */
@@ -42,7 +43,19 @@ export function parseTwoFactorRequest(body) {
   const value = body && typeof body === "object" && !Array.isArray(body)
     ? /** @type {Record<string, unknown>} */ (body) : {};
   const action = value.action;
-  if (action !== "enable" && action !== "change") return { ok: false, code: "TWO_FACTOR_ACTION_INVALID" };
+  if (action !== "enable" && action !== "change" && action !== "remove") {
+    return { ok: false, code: "TWO_FACTOR_ACTION_INVALID" };
+  }
+  const currentPassword = value.currentPassword;
+  if (action !== "enable") {
+    if (typeof currentPassword !== "string" || currentPassword.length === 0) {
+      return { ok: false, code: "PASSWORD_INPUT_REQUIRED" };
+    }
+    if (byteLength(currentPassword) > twoFactorLimits.maxCurrentPasswordBytes) {
+      return { ok: false, code: "PASSWORD_TOO_LONG", params: { max: twoFactorLimits.maxCurrentPasswordBytes } };
+    }
+  }
+  if (action === "remove") return { ok: true, value: { action: "remove", currentPassword: /** @type {string} */ (currentPassword) } };
   const password = value.password;
   if (typeof password !== "string" || password.length === 0) return { ok: false, code: "TWO_FACTOR_PASSWORD_REQUIRED" };
   if ([...password].length < twoFactorLimits.minPasswordLength) {
@@ -60,12 +73,5 @@ export function parseTwoFactorRequest(body) {
     return { ok: false, code: "TWO_FACTOR_HINT_LONG", params: { max: twoFactorLimits.maxHintLength } };
   }
   if (action === "enable") return { ok: true, value: { action: "enable", password, hint } };
-  const currentPassword = value.currentPassword;
-  if (typeof currentPassword !== "string" || currentPassword.length === 0) {
-    return { ok: false, code: "PASSWORD_INPUT_REQUIRED" };
-  }
-  if (byteLength(currentPassword) > twoFactorLimits.maxCurrentPasswordBytes) {
-    return { ok: false, code: "PASSWORD_TOO_LONG", params: { max: twoFactorLimits.maxCurrentPasswordBytes } };
-  }
-  return { ok: true, value: { action: "change", password, currentPassword, hint } };
+  return { ok: true, value: { action: "change", password, currentPassword: /** @type {string} */ (currentPassword), hint } };
 }

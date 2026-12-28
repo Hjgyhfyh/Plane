@@ -59,6 +59,14 @@ function fakeTwoFactorClient(state) {
             state.operations.push({ method: "change", params });
             state.hint = params.hint ?? "";
           },
+          async removeCloudPassword(password) {
+            if (password !== state.currentPassword) {
+              throw Object.assign(new Error("PASSWORD_HASH_INVALID"), { code: 400, text: "PASSWORD_HASH_INVALID" });
+            }
+            state.operations.push({ method: "remove", params: { password } });
+            state.hasPassword = false;
+            state.hint = "";
+          },
         };
       },
     };
@@ -163,6 +171,34 @@ test("2FA dialog enables and changes the password through the account card", { t
       const response = await fetch(`${url}/api/accounts`);
       const profiles = await response.json();
       assert.equal(profiles[0].twoFactor, true);
+
+      await page.locator(".two-factor-manage").click();
+      await dialog.waitFor();
+      await dialog.getByRole("heading", { name: "Смена пароля 2FA" }).waitFor();
+      await dialog.getByRole("button", { name: "Отключить 2FA" }).click();
+      await dialog.getByRole("heading", { name: "Отключение 2FA" }).waitFor();
+      await dialog.getByRole("button", { name: "Назад" }).click();
+      await dialog.getByRole("heading", { name: "Смена пароля 2FA" }).waitFor();
+      await dialog.getByRole("button", { name: "Отключить 2FA" }).click();
+      await dialog.getByRole("heading", { name: "Отключение 2FA" }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("name")), "currentPassword");
+
+      await dialog.locator('input[name="currentPassword"]').fill("wrong-current");
+      await dialog.getByRole("button", { name: "Отключить 2FA" }).click();
+      await dialog.getByRole("alert").getByText("Неверный пароль двухэтапной проверки.").waitFor();
+      assert.equal(await dialog.locator('input[name="currentPassword"]').inputValue(), "wrong-current");
+      assert.equal(state.hasPassword, true);
+
+      await dialog.locator('input[name="currentPassword"]').fill(state.currentPassword);
+      await dialog.getByRole("button", { name: "Отключить 2FA" }).click();
+      await page.locator("output", { hasText: "Двухэтапная проверка отключена." }).waitFor();
+      await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+      assert.deepEqual(state.operations.at(-1), { method: "remove", params: { password: state.currentPassword } });
+      assert.equal(state.hasPassword, false);
+      assert.equal(await page.locator(".two-factor-status").textContent(), "Выключена");
+      assert.equal(await page.locator(".two-factor-manage").getAttribute("aria-label"), "Настроить 2FA");
+      const afterRemove = await (await fetch(`${url}/api/accounts`)).json();
+      assert.equal(afterRemove[0].twoFactor, false);
     } finally {
       await context.close();
     }

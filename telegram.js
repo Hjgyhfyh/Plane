@@ -792,15 +792,19 @@ export function telegramRoutes({
         await ctx.call((options) => client.withParams(options).enableCloudPassword({
           password: input.password, hint: input.hint,
         }));
-      } else {
-        if (!current.enabled) throw new TelegramFailure(409, "TWO_FACTOR_NOT_ENABLED");
+        return { ...current, enabled: true, hint: input.hint };
+      }
+      if (!current.enabled) throw new TelegramFailure(409, "TWO_FACTOR_NOT_ENABLED");
+      if (input.action === "change") {
         await ctx.call((options) => client.withParams(options).changeCloudPassword({
           currentPassword: input.currentPassword, newPassword: input.password, hint: input.hint,
         }));
+        return { ...current, enabled: true, hint: input.hint };
       }
-      return { ...current, enabled: true, hint: input.hint };
+      await ctx.call((options) => client.withParams(options).removeCloudPassword(input.currentPassword));
+      return { ...current, enabled: false, hint: "" };
     });
-    backups.updateProfile(id, stored.version, { twoFactor: true }, undefined, { twoFactor: queue.now() });
+    backups.updateProfile(id, stored.version, { twoFactor: status.enabled }, undefined, { twoFactor: queue.now() });
     observe({
       module: "telegram", event: "TWO_FACTOR_UPDATE", result: "OK", count: 1, durationMs: elapsed(started),
     });

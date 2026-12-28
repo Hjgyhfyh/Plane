@@ -86,6 +86,19 @@ function fakeTwoFactorClient(state) {
             state.operations.push({ method: "change", params });
             state.hint = params.hint ?? "";
           },
+          async removeCloudPassword(password) {
+            options.abortSignal.throwIfAborted();
+            state.calls.push("removeCloudPassword");
+            if (state.srpInvalid) {
+              throw Object.assign(new Error("SRP_ID_INVALID"), { code: 400, text: "SRP_ID_INVALID" });
+            }
+            if (password !== state.currentPassword) {
+              throw Object.assign(new Error("PASSWORD_HASH_INVALID"), { code: 400, text: "PASSWORD_HASH_INVALID" });
+            }
+            state.operations.push({ method: "remove", params: { password } });
+            state.hasPassword = false;
+            state.hint = "";
+          },
         };
       },
     };
@@ -130,6 +143,13 @@ test("two-factor request parsing and status conversion enforce limits and strip 
   assert.equal(parseTwoFactorRequest({ action: "enable", password: "😀".repeat(65) }).code, "TWO_FACTOR_PASSWORD_LONG");
   assert.deepEqual(parseTwoFactorRequest({ action: "change", password: "new-password", currentPassword: "old-password" }), {
     ok: true, value: { action: "change", password: "new-password", currentPassword: "old-password", hint: "" },
+  });
+  assert.deepEqual(parseTwoFactorRequest({ action: "remove", currentPassword: "old-password", password: "ignored" }), {
+    ok: true, value: { action: "remove", currentPassword: "old-password" },
+  });
+  assert.equal(parseTwoFactorRequest({ action: "remove" }).code, "PASSWORD_INPUT_REQUIRED");
+  assert.deepEqual(parseTwoFactorRequest({ action: "remove", currentPassword: "a".repeat(1025) }), {
+    ok: false, code: "PASSWORD_TOO_LONG", params: { max: twoFactorLimits.maxCurrentPasswordBytes },
   });
   assert.deepEqual(parseTwoFactorRequest({ action: "enable", password: "1234567" }), {
     ok: false, code: "TWO_FACTOR_PASSWORD_SHORT", params: { min: twoFactorLimits.minPasswordLength },
@@ -241,6 +261,42 @@ test("changes 2FA password with the current password and maps Telegram errors", 
   assert.doesNotMatch(contents, /New hint/);
 });
 
+test("disables 2FA with the current password and clears stored state", async (t) => {
+  const plane = await setup(t, { hasPassword: true, hint: "Old hint" });
+  const remove = (body) => plane.api("accounts/101/two-factor", { method: "POST", data: body });
+
+  const missing = await remove({ action: "remove" });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.code, "PASSWORD_INPUT_REQUIRED");
+  assert.deepEqual(plane.state.calls, []);
+
+  const wrong = await remove({ action: "remove", currentPassword: "wrong-password" });
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.body.code, "PASSWORD_INVALID");
+  assert.equal(plane.state.hasPassword, true);
+  assert.deepEqual(plane.state.operations, []);
+
+  const oldPassword = plane.state.currentPassword;
+  const removed = await remove({ action: "remove", currentPassword: oldPassword });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body, { enabled: false, hint: "", hasRecovery: false });
+  assert.equal(plane.state.hasPassword, false);
+  assert.equal(plane.state.hint, "");
+  assert.deepEqual(plane.state.operations, [{ method: "remove", params: { password: oldPassword } }]);
+  assert.deepEqual(plane.state.calls, ["account.getPassword", "removeCloudPassword", "account.getPassword", "removeCloudPassword"]);
+
+  const profiles = await plane.api("accounts");
+  assert.equal(profiles.body[0].twoFactor, false);
+  assert.ok(profiles.body[0].freshness.twoFactor > 0);
+  assert.deepEqual((await plane.api("accounts/101/two-factor")).body, { enabled: false, hint: "", hasRecovery: false });
+
+  const again = await remove({ action: "remove", currentPassword: oldPassword });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, "TWO_FACTOR_NOT_ENABLED");
+  assert.equal(plane.state.operations.length, 1);
+  assert.doesNotMatch(databaseContents(plane.directory), new RegExp(oldPassword));
+});
+
 test("rejects changing password when 2FA is off and requires credentials", async (t) => {
   const disabled = await setup(t);
   const change = await disabled.api("accounts/101/two-factor", {
@@ -248,6 +304,11 @@ test("rejects changing password when 2FA is off and requires credentials", async
   });
   assert.equal(change.status, 409);
   assert.equal(change.body.code, "TWO_FACTOR_NOT_ENABLED");
+  const disable = await disabled.api("accounts/101/two-factor", {
+    method: "POST", data: { action: "remove", currentPassword: "any-password" },
+  });
+  assert.equal(disable.status, 409);
+  assert.equal(disable.body.code, "TWO_FACTOR_NOT_ENABLED");
   assert.deepEqual(disabled.state.operations, []);
 
   const missing = await disabled.api("accounts/999/two-factor");
